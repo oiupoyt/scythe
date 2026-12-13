@@ -1,81 +1,95 @@
-# Scythe (WIP)
+<div align="center">
 
-> High-performance, zero-copy GPU hardware screen recorder and instant replay overlay for Linux (Wayland & X11) and Windows.
+# Scythe
 
-[![Release](https://img.shields.io/github/v/release/oiupoyt/scythe?style=flat-square)](https://github.com/oiupoyt/scythe/releases)
-[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue?style=flat-square)](LICENSE)
+**GPU screen recorder and instant replay for Linux and Windows.**<br>
+ShadowPlay for people who don't own a green GPU.
 
-Scythe is a native, ultra-lightweight alternative to NVIDIA ShadowPlay and GPU Screen Recorder. It records gameplay and desktop screens with near-zero CPU and GPU overhead by leveraging hardware video acceleration and zero-copy direct memory pipelines.
+[![Release](https://img.shields.io/github/v/release/oiupoyt/scythe?style=for-the-badge&label=release&labelColor=14171c&color=76b900)](https://github.com/oiupoyt/scythe/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/oiupoyt/scythe/total?style=for-the-badge&label=downloads&labelColor=14171c&color=76b900)](https://github.com/oiupoyt/scythe/releases)
+[![Stars](https://img.shields.io/github/stars/oiupoyt/scythe?style=for-the-badge&label=stars&labelColor=14171c&color=76b900)](https://github.com/oiupoyt/scythe/stargazers)
+[![Views](https://hits.sh/github.com/oiupoyt/scythe.svg?style=for-the-badge&label=views&labelColor=14171c&color=76b900)](https://hits.sh/github.com/oiupoyt/scythe/)
 
----
+[![Build](https://img.shields.io/github/actions/workflow/status/oiupoyt/scythe/ci.yml?branch=main&style=for-the-badge&label=build&labelColor=14171c)](https://github.com/oiupoyt/scythe/actions/workflows/ci.yml)
+[![Issues](https://img.shields.io/github/issues/oiupoyt/scythe?style=for-the-badge&label=issues&labelColor=14171c&color=3a4048)](https://github.com/oiupoyt/scythe/issues)
+[![Last commit](https://img.shields.io/github/last-commit/oiupoyt/scythe?style=for-the-badge&label=last%20commit&labelColor=14171c&color=3a4048)](https://github.com/oiupoyt/scythe/commits/main)
+[![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-3a4048?style=for-the-badge&labelColor=14171c)](#license)
 
-## Features
+### Download
 
-- **Instant Replay Buffer**: Constantly records gameplay into a high-speed in-memory circular ring buffer. Save the last 15s to 5 minutes of action instantly with one hotkey (`Ctrl+Shift+R`) without writing temporary files to disk.
-- **Zero-Copy Capture Engine**:
-  - **Wayland**: PipeWire DMA-BUF frame-passing directly to hardware encoder surfaces.
-  - **X11**: XCB Shared Memory (MIT-SHM) capture with per-frame pool reuse.
-  - **Windows**: Desktop Duplication API via Direct3D 11 (DXGI) texture binding.
-- **Hardware-Accelerated Encoding**:
-  - NVIDIA NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`) with direct hardware BGR0 input
-  - AMD AMF (`h264_amf`, `hevc_amf`, `av1_amf`) with native hardware format support
-  - Intel QuickSync (`h264_qsv`, `hevc_qsv`, `av1_qsv`)
-  - AMD & Intel VAAPI (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`) with DMA-BUF zero-copy
-  - Universal SIMD-accelerated CPU fallback (`libx264`, `libx265`, `libsvtav1`)
-- **ShadowPlay-Style Stealth Overlay**:
-  - Native GTK 3 Layer-Shell overlay with real background blur for Wayland compositors (Hyprland, Sway, etc.).
-  - Cross-platform hardware-rendered `egui` overlay for Windows, GNOME, KDE, and X11.
-  - Translucent frosted glass HUD dock, centered controls, and contextual dropdowns.
-- **Dynamic Hyprland Integration**: Automatically registers overlay blur rules and binds hotkeys at runtime without modifying `hyprland.conf`.
-- **Multi-Channel Audio Routing**: Record system audio, microphone, or both simultaneously with individual volume controls via native PulseAudio/PipeWire and WASAPI/CPAL.
+[![Windows installer](https://img.shields.io/badge/Windows-installer-76b900?style=for-the-badge&labelColor=14171c)](https://github.com/oiupoyt/scythe/releases/latest/download/scythe-setup.exe)
+[![Windows portable](https://img.shields.io/badge/Windows-portable-76b900?style=for-the-badge&labelColor=14171c)](https://github.com/oiupoyt/scythe/releases/latest/download/scythe.exe)
+[![Linux AppImage](https://img.shields.io/badge/Linux-AppImage-76b900?style=for-the-badge&logo=linux&logoColor=white&labelColor=14171c)](https://github.com/oiupoyt/scythe/releases/latest/download/scythe-x86_64.AppImage)
+[![Linux packages](https://img.shields.io/badge/Linux-deb%20%2F%20rpm%20%2F%20tar.gz-76b900?style=for-the-badge&logo=linux&logoColor=white&labelColor=14171c)](https://github.com/oiupoyt/scythe/releases/latest)
 
----
+</div>
 
-## Default Shortcuts
+Scythe records your screen with the GPU's own video encoder and keeps the last few minutes in memory, so one hotkey saves what just happened. It is one binary: a background recorder, a command line, and an overlay you open over whatever is on screen.
 
-| Action | Shortcut | CLI Command |
+It is a work in progress. Releases are 0.2.x, and the [checklist](TODO_CHECKLIST.md) lists what is known to be broken.
+
+## What it does
+
+- **Instant replay.** Keeps the last 5 seconds to 30 minutes in RAM and writes an MP4 when you press the save hotkey. Nothing touches the disk until then.
+- **Recording.** MP4 with H.264, HEVC or AV1 video and Opus or AAC audio, at 20 to 144 fps.
+- **Audio.** System sound, microphone, or both mixed, each with its own volume.
+- **Overlay.** Opens with `Alt+Z`: replay, record and stream controls, a clip gallery with trimming, screenshots, and settings.
+- **Livestreaming.** RTMP to Twitch, YouTube, Kick or a custom server.
+- **Hyprland.** Registers its hotkeys and window rules at runtime. `hyprland.conf` is not edited.
+- **Laptops.** Can pause the replay buffer on battery and resume on AC.
+- **Updates.** The in-app updater checks every download against the release's `SHA256SUMS`.
+
+| | Capture | Encoders |
 |---|---|---|
-| Open / Close HUD Overlay | `Alt + Z` | `scythe --menu` |
-| Save Instant Replay | `Ctrl + Shift + R` | `scythe --save` |
-| Toggle Normal Recording | `Ctrl + Shift + F9` | `scythe --record` |
-| Toggle Mouse Cursor | `Ctrl + Shift + F10` | `scythe --cursor` |
-| Take Screenshot | `Ctrl + Shift + S` | `scythe --screenshot` |
+| **Linux, Wayland** | xdg-desktop-portal and PipeWire | VA-API (Intel, AMD) |
+| **Linux, X11** | XCB shared memory | VA-API (Intel, AMD) |
+| **Windows** | DXGI Desktop Duplication | NVENC, AMF, Quick Sync, or x264 / x265 / SVT-AV1 on the CPU |
 
----
+Linux has no CPU fallback: without a working VA-API encoder the recorder does not start.
 
-## Installation
+## Shortcuts
 
-### Arch Linux (AUR)
+Every shortcut can be changed in Settings. Each has a command you can bind yourself.
 
-```bash
-git clone https://aur.archlinux.org/scythe-git.git
-cd scythe-git
-makepkg -si
-```
+| Action | Default | Command |
+|---|---|---|
+| Open or close the overlay | `Alt+Z` | `scythe --menu` |
+| Save instant replay | `Ctrl+Shift+R` | `scythe --save` |
+| Start or stop recording | `Ctrl+Shift+F9` | `scythe --record` |
+| Screenshot | `Ctrl+Shift+S` | `scythe --screenshot` |
+| Show or hide the cursor in recordings | `Ctrl+Shift+F10` | `scythe --cursor` |
+| Mute or unmute the microphone | `Ctrl+Shift+M` | `scythe --mute-mic` |
+| Mute or unmute system audio | `Ctrl+Shift+N` | `scythe --mute-sys` |
 
-### Pre-Built Packages (Releases)
+## Install
 
-Download the latest packages directly from [GitHub Releases](https://github.com/oiupoyt/scythe/releases) or [Forgejo Releases](https://git.oiupoyt.space/oiupoyt/scythe/releases):
+### Windows
 
-- **Windows Setup**: `scythe-setup.exe` (Official installer with Start Menu & Desktop shortcuts)
-- **Windows Portable**: `scythe.exe` (Standalone self-contained executable) & `scythe-windows-x86_64.zip`
-- **Debian / Ubuntu / Linux Mint**: `scythe_*_amd64.deb`
-- **Fedora / RHEL / openSUSE**: `*.rpm`
-- **Universal Linux**: `scythe-x86_64.AppImage`
-- **Generic Linux**: `scythe-linux-x86_64.tar.gz`
+- **Installer:** `scythe-setup.exe` adds Start Menu and Desktop shortcuts.
+- **Portable:** `scythe.exe` unpacks itself to `%LOCALAPPDATA%\scythe` and starts.
+- **Zip:** `scythe-windows-x86_64.zip`, with the FFmpeg DLLs next to the executable.
 
-### Build from Source
+### Linux
 
-#### Prerequisites
+All packages are on the [releases page](https://github.com/oiupoyt/scythe/releases/latest), and mirrored on [Forgejo](https://git.oiupoyt.space/oiupoyt/scythe/releases).
 
-- Rust (1.85+, the crate uses the 2024 edition)
-- FFmpeg 6+ / 7+ development libraries (`libavcodec`, `libavformat`, `libavutil`, `libswresample`, `libswscale`)
-- PipeWire (`libpipewire-0.3-dev`)
-- XCB (`libxcb1-dev`, `libxcb-shm0-dev`, `libxcb-xfixes0-dev`)
-- ALSA (`libasound2-dev`)
-- `clang` and `pkg-config` for the FFmpeg bindings
+- **AppImage:** `scythe-x86_64.AppImage` carries its own FFmpeg.
+- **Debian / Ubuntu:** `scythe_*_amd64.deb`, built on Ubuntu 24.04 against FFmpeg 6.1.
+- **Fedora / openSUSE:** `scythe-*.x86_64.rpm`, built from the same binary.
+- **Tarball:** `scythe-linux-x86_64.tar.gz`, the bare binary. It needs the FFmpeg 6.1 libraries.
+- **Arch:** not on the AUR yet. The PKGBUILD is in the repository:
 
-#### Compile & Install
+  ```bash
+  git clone https://github.com/oiupoyt/scythe.git
+  cd scythe/packaging/aur
+  makepkg -si
+  ```
+
+At runtime Scythe uses `parec` for audio, `grim` for screenshots on Wayland, and the `ffmpeg` command for trimming clips and scaling screenshots.
+
+### From source
+
+You need Rust 1.85 or newer, `clang`, `pkg-config`, and the development packages for FFmpeg 6 or newer, PipeWire, XCB (with the SHM and XFixes extensions) and ALSA.
 
 ```bash
 git clone https://github.com/oiupoyt/scythe.git
@@ -83,46 +97,46 @@ cd scythe
 bash install.sh
 ```
 
----
+`install.sh` builds the release binary, installs it to `~/.local/bin`, and sets up a systemd user service.
 
-## CLI Usage
+## Command line
 
 ```bash
-scythe --menu           # Open the interactive overlay UI menu
-scythe --status         # Query background daemon state and metrics
-scythe --save           # Save instant replay clip to disk
-scythe --record         # Toggle normal recording on/off
-scythe --cursor         # Toggle mouse cursor capture
-scythe --reload         # Reload daemon settings
-scythe --quit           # Stop background recording daemon
+scythe                  # open the overlay
+scythe --status         # show what the recorder is doing
+scythe --save           # save the instant replay
+scythe --record         # start or stop a recording
+scythe --stream         # start or stop the livestream
+scythe --screenshot     # take a screenshot
+scythe --reload         # re-read the config
+scythe --quit           # stop the background recorder
+scythe --help           # everything else
 ```
-
----
 
 ## Configuration
 
-Settings are saved in JSON format at `~/.config/scythe/config.json`:
+Settings live in `~/.config/scythe/config.json` on Linux and `%APPDATA%\scythe\config.json` on Windows. The overlay writes this file; you can edit it too, then run `scythe --reload`.
 
 ```json
 {
   "fps": 60,
-  "record_bitrate_kbps": 18000,
+  "record_bitrate_kbps": 20000,
+  "replay_enabled": true,
   "replay_duration_sec": 60,
+  "replay_bitrate_kbps": 18000,
   "video_codec": "h264",
-  "output_directory": "~/Videos",
-  "show_cursor": true,
   "audio_mode": "system",
+  "audio_codec": "opus",
   "mic_volume": 0.6,
   "system_volume": 1.0,
+  "show_cursor": true,
+  "output_directory": "~/Videos",
   "menu_hotkey": "Alt+Z",
   "save_hotkey": "Ctrl+Shift+R",
-  "record_hotkey": "Ctrl+Shift+F9",
-  "cursor_hotkey": "Ctrl+Shift+F10"
+  "record_hotkey": "Ctrl+Shift+F9"
 }
 ```
 
----
-
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT) at your option.
+Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT License](LICENSE-MIT), at your option.
