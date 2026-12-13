@@ -237,7 +237,7 @@ fn use_paused_frame(waited: std::time::Duration, have_fresh_frame: bool) -> bool
 }
 
 /// How long a resumed recorder waits for a fresh frame.
-const RESUME_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+const RESUME_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// How often a paused capture thread checks whether to resume.
 const CAPTURE_PAUSED_POLL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -1203,11 +1203,15 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                 if wanted {
                     resumed_at = std::time::Instant::now();
                 } else {
-                    // What is queued now is stale by the time capture resumes.
-                    while frame_rx.try_recv().is_ok() {}
-                    // Kept for a static screen, where nothing new may come.
-                    // A DMA-BUF frame only borrows a buffer PipeWire reuses.
-                    paused_frame = latest_frame.take().filter(|f| matches!(f, Frame::Raw { .. }));
+                    // What is queued now is stale by the time capture resumes,
+                    // except as the picture of a static screen: the newest
+                    // frame is kept for that. A DMA-BUF frame only borrows a
+                    // buffer PipeWire reuses, so only a raw one is kept.
+                    let mut newest = latest_frame.take();
+                    while let Ok(f) = frame_rx.try_recv() {
+                        newest = Some(f);
+                    }
+                    paused_frame = newest.filter(|f| matches!(f, Frame::Raw { .. }));
                     has_new_frame = false;
                     last_encoded_raw_ptr = 0;
                 }
