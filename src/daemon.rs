@@ -2097,9 +2097,6 @@ mod tests {
     fn test_recorder_keeps_the_paused_frame_for_the_fallback() {
         let head = recorder_loop_head();
         assert!(head.contains("paused_frame = latest_frame.take()"), "pausing throws away the only frame a static screen will have");
-        let src = include_str!("daemon.rs");
-        let body = &src[..src.find("#[cfg(test)]").unwrap()];
-        let _ = body;
         assert!(ticker_arm().contains("use_paused_frame("), "the ticker never falls back to the paused frame");
     }
 
