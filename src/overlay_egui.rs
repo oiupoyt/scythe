@@ -2521,7 +2521,7 @@ impl ScytheOverlayApp {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Frame rate:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                     ui.add_space(2.0);
-                    numeric_input_box(ui, &mut self.fps_input_str, &mut self.target_fps, 15, 360, 5, "FPS", accent);
+                    numeric_input_box(ui, &mut self.fps_input_str, &mut self.target_fps, crate::config::MIN_FPS, crate::config::MAX_FPS, 5, "FPS", accent);
                 });
                 ui.add_space(20.0);
                 ui.vertical(|ui| {
@@ -2628,7 +2628,7 @@ impl ScytheOverlayApp {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Frame rate:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                     ui.add_space(2.0);
-                    numeric_input_box(ui, &mut self.fps_input_str, &mut self.target_fps, 15, 360, 5, "FPS", accent);
+                    numeric_input_box(ui, &mut self.fps_input_str, &mut self.target_fps, crate::config::MIN_FPS, crate::config::MAX_FPS, 5, "FPS", accent);
                 });
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
@@ -2738,7 +2738,7 @@ impl ScytheOverlayApp {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Frame rate:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                     ui.add_space(2.0);
-                    numeric_input_box(ui, &mut self.fps_input_str, &mut self.target_fps, 15, 144, 5, "FPS", accent);
+                    numeric_input_box(ui, &mut self.fps_input_str, &mut self.target_fps, crate::config::MIN_FPS, crate::config::MAX_FPS, 5, "FPS", accent);
                 });
             });
         });

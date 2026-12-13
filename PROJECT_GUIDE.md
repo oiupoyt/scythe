@@ -283,7 +283,7 @@ Implemented in [`src/overlay_egui.rs`](file:///home/oiupoyt/my%20stuff%20yea/pro
   - Quick actions with drop shadow framing.
 - **Settings View**:
   - File Information: Output directory with native folder pickers.
-  - Video Parameters: Resolution scaling, FPS (15 to 360), bitrate (5 to 150 Mbps), codec (H.264, HEVC, AV1), color range (Full vs Limited), low-power recording mode.
+  - Video Parameters: Resolution scaling, FPS (20 to 144, the range the encoders run at), bitrate (5 to 150 Mbps), codec (H.264, HEVC, AV1), color range (Full vs Limited), low-power recording mode.
   - Audio: Mode routing, volume sliders (0-150%), Opus/AAC codec choice, and live verification test suite.
   - Screenshot: Resolution presets (`Native`, `1080p`, `1440p`, `2160p`, `720p`), format (`PNG` vs `JPEG`), and cursor capture toggle.
   - General: Theme accents, 8 global keybinds with interactive recording listener, compact `Reset Hotkeys` button, and typography toggle.

@@ -32,6 +32,12 @@ fn default_mute_mic_hotkey() -> String { "Ctrl+Shift+M".to_string() }
 fn default_mute_sys_hotkey() -> String { "Ctrl+Shift+N".to_string() }
 fn default_screenshot_resolution() -> String { "native".to_string() }
 
+/// Frame rates the encoders are opened at. The config, Settings and the
+/// recorder clock all stay inside this range, so the timestamps the
+/// recorder issues match the time base the encoder was given.
+pub const MIN_FPS: u32 = 20;
+pub const MAX_FPS: u32 = 144;
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ScytheConfig {
     #[serde(default = "default_accent_color")]
@@ -268,6 +274,7 @@ impl ScytheConfig {
                 if cfg.autostart && !cfg.autostart_replay {
                     cfg.autostart_replay = true;
                 }
+                cfg.fps = cfg.fps.clamp(MIN_FPS, MAX_FPS);
                 let _ = cfg.save();
                 return cfg;
         }
@@ -288,6 +295,7 @@ impl ScytheConfig {
         if cfg.autostart && !cfg.autostart_replay {
             cfg.autostart_replay = true;
         }
+        cfg.fps = cfg.fps.clamp(MIN_FPS, MAX_FPS);
         Some(cfg)
     }
 

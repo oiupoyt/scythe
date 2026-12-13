@@ -76,7 +76,7 @@ impl VaapiEncoder {
         color_range: &str,
         low_power: bool,
     ) -> Result<Self, String> {
-        let fps = fps.clamp(20, 144) as i32;
+        let fps = fps.clamp(crate::config::MIN_FPS, crate::config::MAX_FPS) as i32;
         let is_full = color_range.to_lowercase() == "full";
         let is_cbr = quality_mode.to_lowercase() == "cbr";
 
@@ -550,7 +550,7 @@ impl WindowsHwEncoder {
         color_range: &str,
         low_power: bool,
     ) -> Result<Self, String> {
-        let fps = fps.clamp(20, 144) as i32;
+        let fps = fps.clamp(crate::config::MIN_FPS, crate::config::MAX_FPS) as i32;
         let is_full = color_range.to_lowercase() == "full";
         let is_cbr = quality_mode.to_lowercase() == "cbr";
 
