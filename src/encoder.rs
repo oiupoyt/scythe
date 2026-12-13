@@ -977,7 +977,10 @@ impl AudioEncoder {
             if (*self.staging_out_frame).nb_samples < nb_samples {
                 av_frame_unref(self.staging_out_frame);
                 (*self.staging_out_frame).nb_samples = nb_samples.max(8192);
-                (*self.staging_out_frame).format = AVSampleFormat::AV_SAMPLE_FMT_FLTP as i32;
+                // Must be the encoder's own layout. Opus takes interleaved
+                // samples; regrowing this as planar left half the room
+                // swr_convert writes into.
+                (*self.staging_out_frame).format = (*self.codec_ctx).sample_fmt as i32;
                 (*self.staging_out_frame).ch_layout = (*self.codec_ctx).ch_layout;
                 (*self.staging_out_frame).sample_rate = (*self.codec_ctx).sample_rate;
                 av_frame_get_buffer(self.staging_out_frame, 0);
@@ -1138,6 +1141,19 @@ mod tests {
         let total_size: usize = packets.iter().map(|p| unsafe { (*p.ptr).size as usize }).sum();
         println!("Total AAC packet bytes: {}", total_size);
         assert!(total_size > 1000, "AAC packets must not be empty or silence");
+    }
+
+    /// A chunk longer than the staging buffer (8192 frames, 170 ms) makes
+    /// the encoder regrow it. That happens when the recorder was busy and
+    /// the two-source mixer hands over everything it queued at once.
+    #[test]
+    fn test_chunk_larger_than_the_staging_buffer_is_encoded() {
+        for codec in ["opus", "aac"] {
+            let mut enc = AudioEncoder::new_with_codec(48000, 2, codec).expect("AudioEncoder creation");
+            let one_second = vec![0.1f32; 48000 * 2];
+            let packets = enc.encode_pcm(&one_second).expect("encode_pcm");
+            assert!(packets.len() >= 40, "{}: 1 s of audio produced {} packets", codec, packets.len());
+        }
     }
 
     /// Audio that comes back after capture was down must be stamped where
