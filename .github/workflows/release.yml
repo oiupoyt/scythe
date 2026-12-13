@@ -299,6 +299,34 @@ jobs:
           makensis packaging/windows/scythe-standalone.nsi
           Compress-Archive -Path dist/bundle/* -DestinationPath dist/scythe-windows-x86_64.zip -Force
 
+      - name: Verify portable launcher unpacks its bundle
+        # dist/scythe.exe is a self-extracting launcher: it unpacks the bundle
+        # into %LOCALAPPDATA%\scythe and starts the scythe.exe inside it. It
+        # is run here under the file name users download, which is also the
+        # name of the program it unpacks.
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:LOCALAPPDATA 'scythe'
+          if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+
+          $launcher = Start-Process -FilePath dist\scythe.exe -ArgumentList '--help' -PassThru
+          # Without a cached handle, ExitCode stays empty once the process is gone.
+          $null = $launcher.Handle
+          if (-not $launcher.WaitForExit(180000)) {
+            $launcher.Kill()
+            throw 'portable launcher did not exit within 180 s'
+          }
+          Write-Host "portable launcher exit code: $($launcher.ExitCode)"
+
+          $app = Join-Path $target 'scythe.exe'
+          if (-not (Test-Path $app)) {
+            throw "portable launcher exited without unpacking $app"
+          }
+          if (-not (Get-ChildItem $target -Filter 'avcodec-*.dll')) {
+            throw "portable launcher unpacked scythe.exe without the FFmpeg DLLs"
+          }
+          Write-Host "unpacked $((Get-ChildItem $target -File).Count) files into $target"
+
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
