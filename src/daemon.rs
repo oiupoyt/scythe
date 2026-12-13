@@ -77,8 +77,8 @@ fn spawn_overlay_once() {
 /// Assigns presentation timestamps, in frame units, to encoded video frames.
 ///
 /// Timestamps sit on the pipeline timeline (frames since capture started),
-/// which audio shares by counting samples from the same start; the replay
-/// saver pairs the two by absolute time.
+/// which AudioPtsClock keeps audio on as well; the replay saver pairs the
+/// two by absolute time.
 ///
 /// The daemon does not encode while idle. The first frame after an idle
 /// stretch therefore takes its timeline value directly, so the jump across
@@ -117,32 +117,111 @@ impl VideoPtsClock {
     }
 }
 
-/// Assigns presentation timestamps, in samples, to captured audio chunks.
+/// How far audio may sit from the timeline before the clock corrects it.
+const AUDIO_DRIFT_LIMIT_MS: i64 = 60;
+
+/// Assigns presentation timestamps, in samples, to captured audio chunks,
+/// on the timeline video uses (time since the capture pipeline started).
+///
+/// The first chunk is placed by its arrival time. After that chunks follow
+/// each other sample for sample, because arrival times jitter by tens of
+/// milliseconds and a burst arrives all at once after the recorder was
+/// busy. A chunk can arrive late but never early, so the smallest lateness
+/// seen over a second of audio is how far the pts really is from the
+/// timeline. Past the limit, a pts that is behind jumps forward (samples
+/// were lost) and a pts that is ahead waits while chunks are dropped (the
+/// source runs fast).
 struct AudioPtsClock {
-    next: i64,
+    sample_rate: i64,
+    /// pts of the next sample, once the first chunk has been placed.
+    next: Option<i64>,
+    /// No pts below this is issued, so pts keeps increasing across restarts.
+    floor: i64,
+    /// Samples still to drop to bring a pts that ran ahead back in line.
+    shed: i64,
+    window_frames: i64,
+    window_min_lateness: i64,
 }
 
 impl AudioPtsClock {
-    fn new(_sample_rate: u32) -> Self {
-        Self { next: 0 }
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            sample_rate: sample_rate.max(1) as i64,
+            next: None,
+            floor: 0,
+            shed: 0,
+            window_frames: 0,
+            window_min_lateness: i64::MAX,
+        }
+    }
+
+    fn reset_window(&mut self) {
+        self.window_frames = 0;
+        self.window_min_lateness = i64::MAX;
     }
 
     /// `elapsed` is the time since the capture pipeline started, taken when
     /// the chunk of `frames` sample frames arrived. Returns the pts of the
     /// chunk's first sample, or None when the chunk must not be encoded.
-    fn stamp(&mut self, _elapsed: std::time::Duration, frames: usize) -> Option<i64> {
-        let pts = self.next;
-        self.next += frames as i64;
-        Some(pts)
+    fn stamp(&mut self, elapsed: std::time::Duration, frames: usize) -> Option<i64> {
+        let frames = frames as i64;
+        if frames == 0 {
+            return None;
+        }
+        let arrived = (elapsed.as_secs_f64() * self.sample_rate as f64).round() as i64 - frames;
+
+        let Some(mut next) = self.next else {
+            // Captured before the timeline began: it has no position on it.
+            if arrived < 0 {
+                return None;
+            }
+            let pts = arrived.max(self.floor);
+            self.next = Some(pts + frames);
+            self.reset_window();
+            return Some(pts);
+        };
+
+        if self.shed > 0 {
+            self.shed -= frames;
+            return None;
+        }
+
+        self.window_min_lateness = self.window_min_lateness.min(arrived - next);
+        self.window_frames += frames;
+        if self.window_frames >= self.sample_rate {
+            let lateness = self.window_min_lateness;
+            let limit = self.sample_rate * AUDIO_DRIFT_LIMIT_MS / 1000;
+            self.reset_window();
+            if lateness > limit {
+                next += lateness;
+            } else if lateness < -limit {
+                self.shed = -lateness - frames;
+                return None;
+            }
+        }
+
+        self.next = Some(next + frames);
+        Some(next)
     }
 
-    /// Called when audio capture has been stopped and started again.
-    fn restart(&mut self) {}
+    /// Called when audio capture has been stopped and started again: the
+    /// next chunk is placed by its arrival time, like the first one.
+    fn restart(&mut self) {
+        if let Some(next) = self.next.take() {
+            self.floor = next;
+        }
+        self.shed = 0;
+        self.reset_window();
+    }
 }
 
 /// Throws away every audio chunk waiting in `rx` and returns how many there were.
-fn discard_queued_audio(_rx: &crossbeam_channel::Receiver<Vec<f32>>) -> usize {
-    0
+fn discard_queued_audio(rx: &crossbeam_channel::Receiver<Vec<f32>>) -> usize {
+    let mut discarded = 0;
+    while rx.try_recv().is_ok() {
+        discarded += 1;
+    }
+    discarded
 }
 
 /// What the Wayland capture startup should do after a portal failure.
@@ -896,6 +975,10 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         });
 
         let stream_start = std::time::Instant::now();
+        // Audio capture starts before the capture source and the encoder are
+        // set up, so chunks are already queued. They were captured before
+        // this clock started and have no position on the timeline.
+        discard_queued_audio(&audio_rx);
         let (audio_rate, audio_channels) = audio_info.map(|(sr, ch)| (sr, ch as usize)).unwrap_or((48000, 2));
         let mut audio_pts_clock = AudioPtsClock::new(audio_rate);
         let mut video_pts_clock = VideoPtsClock::new();
@@ -1182,6 +1265,9 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                                         None
                                     }
                                 };
+                                // Capture was down while it restarted, or off for
+                                // as long as the mode was muted.
+                                audio_pts_clock.restart();
                                 ticker = crossbeam_channel::tick(std::time::Duration::from_nanos(1_000_000_000 / config.fps.max(1) as u64));
                             },
                             Command::PowerStateChanged(on_ac) => {
@@ -1811,7 +1897,7 @@ mod tests {
         assert_eq!(third - second, 1);
     }
 
-    /// Audio timestamps count samples from pipeline start, and replay save
+    /// Audio timestamps sit on the pipeline timeline, and replay save
     /// pairs audio with the opening keyframe by absolute time. Video must stay
     /// on that same timeline from its very first frame, or a replay picks
     /// audio from before the keyframe and plays out of sync.

@@ -961,8 +961,19 @@ impl AudioEncoder {
     }
 
     /// Encodes `data` with its first sample at `first_pts`, in samples.
+    ///
+    /// Audio that carries straight on from the previous call is encoded
+    /// sample for sample. A `first_pts` beyond that is a gap in capture:
+    /// encoding resumes there, and the unfinished frame from before the gap
+    /// (under one frame of audio) is dropped, not joined to the audio after it.
     pub fn encode_pcm_at(&mut self, first_pts: i64, data: &[f32]) -> Result<Vec<crate::ring::Packet>, String> {
-        let _ = first_pts;
+        unsafe {
+            let contiguous_pts = self.next_pts + av_audio_fifo_size(self.fifo) as i64;
+            if first_pts > contiguous_pts {
+                av_audio_fifo_reset(self.fifo);
+                self.next_pts = first_pts;
+            }
+        }
         self.encode_pcm(data)
     }
 
