@@ -2101,7 +2101,10 @@ mod tests {
     #[test]
     fn test_recorder_keeps_the_paused_frame_for_the_fallback() {
         let head = recorder_loop_head();
-        assert!(head.contains("paused_frame = latest_frame.take()"), "pausing throws away the only frame a static screen will have");
+        assert!(
+            head.contains("let mut newest = latest_frame.take();") && head.contains("paused_frame = newest"),
+            "pausing throws away the only frame a static screen will have"
+        );
         assert!(ticker_arm().contains("use_paused_frame("), "the ticker never falls back to the paused frame");
         // The daemon starts idle, so the first pass pauses capture while the
         // only frame it has is still in the queue. Emptying the queue must
