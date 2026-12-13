@@ -4326,6 +4326,23 @@ mod tests {
     /// Leaving Settings by Back, Escape or a click outside used to drop the
     /// edited fields silently, while the panel kept showing them, so the UI
     /// and the daemon disagreed. Any exit from Settings must apply them.
+    /// Settings offered 15 to 360 fps. The encoders run at 20 to 144, so
+    /// anything outside that recorded at a rate the user had not chosen.
+    #[test]
+    fn test_frame_rate_inputs_offer_only_what_the_encoder_runs_at() {
+        let src = include_str!("overlay_egui.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let inputs: Vec<&str> = body.lines().filter(|l| l.contains("numeric_input_box(") && l.contains("&mut self.target_fps,")).collect();
+        assert_eq!(inputs.len(), 3, "expected the replay, record and stream frame rate inputs");
+        for line in inputs {
+            assert!(
+                line.contains("&mut self.target_fps, crate::config::MIN_FPS, crate::config::MAX_FPS,"),
+                "a frame rate input has its own limits: {}",
+                line.trim()
+            );
+        }
+    }
+
     #[test]
     fn test_leaving_settings_applies_buffered_edits() {
         for leave_to in [ShadowPlayView::MainHud, ShadowPlayView::Gallery] {

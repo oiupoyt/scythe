@@ -623,6 +623,23 @@ mod tests {
         assert_eq!(mode & 0o077, 0, "config mode is {:o}", mode);
     }
 
+    /// The encoders are opened at 20 to 144 fps whatever the config says,
+    /// while the recorder stamped frames with the configured rate. A 10 s
+    /// recording at 240 fps came out with a 16.8 s video track, and at
+    /// 15 fps with a 7.4 s one. The rate has to be in range before
+    /// anything uses it.
+    #[test]
+    fn test_frame_rate_outside_the_encoder_range_is_brought_into_it() {
+        let dir = scratch_dir("fps");
+        let path = dir.join("config.json");
+        for (asked, expected) in [(240u32, 144u32), (15, 20), (0, 20), (20, 20), (60, 60), (144, 144)] {
+            write_config_file(&path, &format!("{{\"fps\": {}}}", asked)).unwrap();
+            let cfg = ScytheConfig::read_primary(&path).expect("config did not load");
+            assert_eq!(cfg.fps, expected, "fps {} in the file loaded as {}", asked, cfg.fps);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn test_config_defaults_and_json() {
         let cfg = ScytheConfig::default();
