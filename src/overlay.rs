@@ -28,16 +28,9 @@ pub fn show_shadowplay_toast(title: &str, subtitle: &str, icon: ToastIcon) {
                 .status();
 
             let cfg = crate::config::ScytheConfig::load();
-            let bg_hex = match cfg.accent_color.to_lowercase().as_str() {
-                "amd" => "DD0031",
-                "intel" => "086DB7",
-                "blue" => "38BDF8",
-                "green" | "nvidia" => "76B900",
-                "yellow" => "FAC015",
-                "purple" => "A855F7",
-                "pink" => "F43F5E",
-                _ => "76B900",
-            };
+            let accent = crate::overlay_egui::resolve_accent_color(&cfg.accent_color);
+            let bg_hex = format!("{:02X}{:02X}{:02X}", accent.r(), accent.g(), accent.b());
+            let bg_hex = bg_hex.as_str();
 
             let (icon_arg, icon_color, bg_color) = match icon {
                 ToastIcon::Record => (Some("record"), "FFFFFF", bg_hex),
