@@ -41,6 +41,8 @@ ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec-daemon
 ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec-ui
 ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec
 install -D -m 0644 packaging/scythe.desktop %{buildroot}%{_datadir}/applications/scythe.desktop
+install -D -m 0644 assets/logo/scythe-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/scythe.png
+install -D -m 0644 assets/logo/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/scythe.svg
 ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applications/vrec.desktop
 
 %files
@@ -52,6 +54,8 @@ ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applicati
 %{_bindir}/vrec
 %{_datadir}/applications/scythe.desktop
 %{_datadir}/applications/vrec.desktop
+%{_datadir}/icons/hicolor/256x256/apps/scythe.png
+%{_datadir}/icons/hicolor/scalable/apps/scythe.svg
 
 %changelog
 * Sun Dec 13 2026 oiupoyt - 0.2.24-1

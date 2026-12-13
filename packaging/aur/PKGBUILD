@@ -32,5 +32,7 @@ package() {
     ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/vrec-ui"
     ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/vrec"
     install -Dm644 packaging/scythe.desktop "$pkgdir/usr/share/applications/scythe.desktop"
+    install -Dm644 assets/logo/scythe-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/scythe.png"
+    install -Dm644 assets/logo/scythe.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/scythe.svg"
     ln -sf "/usr/share/applications/scythe.desktop" "$pkgdir/usr/share/applications/vrec.desktop"
 }

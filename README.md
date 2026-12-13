@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo/scythe.svg" width="112" alt="Scythe logo">
+
 # Scythe
 
 **GPU screen recorder and instant replay for Linux and Windows.**<br>
