@@ -185,6 +185,17 @@ mod tests {
         assert!(body.contains(".set_active(active)"), "the PipeWire stream is never deactivated");
     }
 
+    /// A reconnect replaces the stream. The old one kept its PipeWire loop
+    /// running for the life of the daemon: a second screencast that was
+    /// never paused, seen as a second running node on Hyprland.
+    #[test]
+    fn test_dropping_the_stream_stops_its_pipewire_loop() {
+        let src = include_str!("wayland_stream.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(body.contains("impl Drop for PipeWireStream"), "a replaced stream is never stopped");
+        assert!(body.contains(".quit()"), "the stream's PipeWire loop is never told to quit");
+    }
+
     /// Frames queued before a pause would come out first after it, and
     /// open a recording on a picture from before the user pressed record.
     #[test]
