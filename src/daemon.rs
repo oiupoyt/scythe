@@ -2038,12 +2038,13 @@ mod tests {
         assert!(capture_needed(false, false, true));
     }
 
-    /// The recorder's ticker branch, up to the end of the select! it is in.
+    /// The recorder's ticker branch. Its body is indented further than its
+    /// closing brace, so the first line holding only that brace ends it.
     fn ticker_arm() -> &'static str {
         let src = include_str!("daemon.rs");
         let body = &src[..src.find("#[cfg(test)]").unwrap()];
         let start = body.find("                recv(ticker) -> _ => {").expect("ticker arm");
-        let end = start + body[start..].find("\n            }\n").expect("end of the recorder select");
+        let end = start + body[start..].find("\n                }\n").expect("end of the ticker arm");
         &body[start..end]
     }
 
