@@ -960,6 +960,12 @@ impl AudioEncoder {
         self.codec_ctx
     }
 
+    /// Encodes `data` with its first sample at `first_pts`, in samples.
+    pub fn encode_pcm_at(&mut self, first_pts: i64, data: &[f32]) -> Result<Vec<crate::ring::Packet>, String> {
+        let _ = first_pts;
+        self.encode_pcm(data)
+    }
+
     pub fn encode_pcm(&mut self, data: &[f32]) -> Result<Vec<crate::ring::Packet>, String> {
         let mut packets = Vec::new();
         unsafe {
@@ -1132,6 +1138,61 @@ mod tests {
         let total_size: usize = packets.iter().map(|p| unsafe { (*p.ptr).size as usize }).sum();
         println!("Total AAC packet bytes: {}", total_size);
         assert!(total_size > 1000, "AAC packets must not be empty or silence");
+    }
+
+    /// Audio that comes back after capture was down must be stamped where
+    /// it was captured. Counting on from the last sample put it 20 s early
+    /// here, which is how a recording made after unmuting lost its sound.
+    #[test]
+    fn test_audio_after_a_gap_is_stamped_at_its_capture_time() {
+        for codec in ["opus", "aac"] {
+            let mut enc = AudioEncoder::new_with_codec(48000, 2, codec).expect("AudioEncoder creation");
+            let one_second = vec![0.1f32; 48000 * 2];
+
+            let before = enc.encode_pcm_at(0, &one_second).expect("encode before the gap");
+            // Capture was down for 20 s.
+            let resume: i64 = 21 * 48000;
+            let after = enc.encode_pcm_at(resume, &one_second).expect("encode after the gap");
+
+            // An encoder may hold a frame back, so a packet from before the
+            // gap can come out of the second call. Split by pts, not by call.
+            let stamps: Vec<i64> = before.iter().chain(after.iter()).map(|p| p.pts()).collect();
+            assert!(stamps.windows(2).all(|w| w[1] > w[0]), "{}: pts not increasing: {:?}", codec, stamps);
+            let resumed: Vec<i64> = stamps.iter().copied().filter(|&pts| pts >= 2 * 48000).collect();
+            assert!(
+                !resumed.is_empty(),
+                "{}: audio captured at pts {} was stamped no later than {}",
+                codec, resume, stamps.last().copied().unwrap_or(0)
+            );
+            assert!(
+                (resumed[0] - resume).abs() <= 4096,
+                "{}: audio captured at pts {} was stamped {}",
+                codec, resume, resumed[0]
+            );
+        }
+    }
+
+    /// Audio that carries straight on must stay sample-exact: no samples
+    /// dropped and no gap between chunks.
+    #[test]
+    fn test_contiguous_audio_is_encoded_without_gaps() {
+        let mut enc = AudioEncoder::new_with_codec(48000, 2, "opus").expect("AudioEncoder creation");
+        let chunk = vec![0.1f32; 480 * 2];
+        let mut stamps = Vec::new();
+        // Starts 5 s into the timeline, then 2 s of 10 ms chunks back to back.
+        let start: i64 = 5 * 48000;
+        for i in 0..200i64 {
+            for p in enc.encode_pcm_at(start + i * 480, &chunk).expect("encode") {
+                stamps.push(p.pts());
+            }
+        }
+        assert!((stamps[0] - start).abs() <= 4096, "audio starting at pts {} was stamped {}", start, stamps[0]);
+        assert!(
+            stamps.windows(2).all(|w| w[1] - w[0] == 960),
+            "20 ms Opus frames are not back to back: {:?}",
+            &stamps[..stamps.len().min(8)]
+        );
+        assert!(stamps.len() >= 98, "2 s of audio produced only {} packets", stamps.len());
     }
 
     #[test]

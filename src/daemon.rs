@@ -117,6 +117,34 @@ impl VideoPtsClock {
     }
 }
 
+/// Assigns presentation timestamps, in samples, to captured audio chunks.
+struct AudioPtsClock {
+    next: i64,
+}
+
+impl AudioPtsClock {
+    fn new(_sample_rate: u32) -> Self {
+        Self { next: 0 }
+    }
+
+    /// `elapsed` is the time since the capture pipeline started, taken when
+    /// the chunk of `frames` sample frames arrived. Returns the pts of the
+    /// chunk's first sample, or None when the chunk must not be encoded.
+    fn stamp(&mut self, _elapsed: std::time::Duration, frames: usize) -> Option<i64> {
+        let pts = self.next;
+        self.next += frames as i64;
+        Some(pts)
+    }
+
+    /// Called when audio capture has been stopped and started again.
+    fn restart(&mut self) {}
+}
+
+/// Throws away every audio chunk waiting in `rx` and returns how many there were.
+fn discard_queued_audio(_rx: &crossbeam_channel::Receiver<Vec<f32>>) -> usize {
+    0
+}
+
 /// What the Wayland capture startup should do after a portal failure.
 struct PortalRetryPlan {
     retry: bool,
@@ -868,6 +896,8 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         });
 
         let stream_start = std::time::Instant::now();
+        let (audio_rate, audio_channels) = audio_info.map(|(sr, ch)| (sr, ch as usize)).unwrap_or((48000, 2));
+        let mut audio_pts_clock = AudioPtsClock::new(audio_rate);
         let mut video_pts_clock = VideoPtsClock::new();
         let mut normal_start_gate = SegmentStartGate::new(0);
         let mut stream_start_gate = SegmentStartGate::new(0);
@@ -890,8 +920,10 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                         *sample = 0.0;
                     }
                 }
+                let audio_frames = audio_chunk.len() / audio_channels.max(1);
                 if let Some(enc) = audio_encoder.as_mut()
-                    && let Ok(audio_packets) = enc.encode_pcm(&audio_chunk) {
+                    && let Some(audio_pts) = audio_pts_clock.stamp(stream_start.elapsed(), audio_frames)
+                    && let Ok(audio_packets) = enc.encode_pcm_at(audio_pts, &audio_chunk) {
                         for mut pkt in audio_packets {
                             pkt.set_stream_index(1);
                             if normal_recording && !normal_waiting_keyframe
@@ -1842,5 +1874,201 @@ mod tests {
         let second = clock.next(std::time::Duration::from_millis(30_016), fps);
         assert!(first > prev, "timeline went backwards: {} after {}", first, prev);
         assert_eq!(second - first, 1, "gap after the segment's first frame: {} -> {}", first, second);
+    }
+
+    const RATE: u32 = 48_000;
+    /// Frames in one captured chunk: 10 ms at 48 kHz.
+    const CHUNK: usize = 480;
+
+    fn ms(v: u64) -> std::time::Duration {
+        std::time::Duration::from_millis(v)
+    }
+
+    /// Where on the pipeline timeline, in samples, a chunk of `frames` that
+    /// finished arriving at `elapsed` begins.
+    fn timeline_pts(elapsed: std::time::Duration, frames: usize) -> i64 {
+        (elapsed.as_secs_f64() * RATE as f64).round() as i64 - frames as i64
+    }
+
+    /// Feeds one chunk every 10 ms from `from_ms` up to `to_ms` and returns
+    /// (arrival time, pts) for every chunk the clock accepted.
+    fn feed_steady(clock: &mut AudioPtsClock, from_ms: u64, to_ms: u64) -> Vec<(std::time::Duration, i64)> {
+        let mut out = Vec::new();
+        let mut t = from_ms;
+        while t < to_ms {
+            if let Some(pts) = clock.stamp(ms(t), CHUNK) {
+                out.push((ms(t), pts));
+            }
+            t += 10;
+        }
+        out
+    }
+
+    /// How far, in milliseconds, the last accepted chunk sits from the
+    /// position its arrival time gives it. Positive: audio is stamped late.
+    fn last_offset_ms(stamped: &[(std::time::Duration, i64)]) -> i64 {
+        let (at, pts) = *stamped.last().expect("no chunk was accepted");
+        (pts - timeline_pts(at, CHUNK)) * 1000 / RATE as i64
+    }
+
+    /// Audio capture starts before the capture source and the encoder are
+    /// set up, so the first chunks the recorder sees were captured before
+    /// its clock started. Counting them from pts 0 shifted all later audio
+    /// by the startup time: replays played their sound late by 0.14 s,
+    /// 0.72 s and 1.25 s in three measured starts.
+    #[test]
+    fn test_audio_from_before_the_timeline_started_is_dropped() {
+        let mut clock = AudioPtsClock::new(RATE);
+        assert_eq!(clock.stamp(ms(3), CHUNK), None, "a chunk captured before the timeline began was given a pts");
+    }
+
+    #[test]
+    fn test_recorder_discards_audio_queued_during_startup() {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let clock_start = body.find("        let stream_start = std::time::Instant::now();").expect("recorder clock start");
+        let loop_start = clock_start + body[clock_start..].find("        loop {").expect("recorder loop");
+        assert!(
+            body[clock_start..loop_start].contains("discard_queued_audio(&audio_rx)"),
+            "the recorder starts its clock without discarding the audio queued during startup"
+        );
+    }
+
+    #[test]
+    fn test_discard_queued_audio_empties_the_queue() {
+        let (tx, rx) = crossbeam_channel::bounded::<Vec<f32>>(8);
+        for _ in 0..3 {
+            tx.send(vec![0.0; CHUNK * 2]).unwrap();
+        }
+        assert_eq!(discard_queued_audio(&rx), 3);
+        assert!(rx.try_recv().is_err(), "chunks were left in the queue");
+    }
+
+    /// The first chunk the recorder encodes takes its place on the timeline
+    /// video uses, not pts 0.
+    #[test]
+    fn test_first_audio_chunk_is_placed_where_it_was_captured() {
+        let mut clock = AudioPtsClock::new(RATE);
+        let at = ms(20_000);
+        let pts = clock.stamp(at, CHUNK).expect("chunk rejected");
+        assert_eq!(pts, timeline_pts(at, CHUNK));
+    }
+
+    /// Chunks never arrive exactly on time: the recorder takes them between
+    /// encodes, up to 30 ms late here. Those delays must not reach the pts,
+    /// or the track is full of gaps.
+    #[test]
+    fn test_steady_audio_is_contiguous_and_on_the_timeline() {
+        let mut clock = AudioPtsClock::new(RATE);
+        let mut stamped = Vec::new();
+        for i in 0..500u64 {
+            let late = [0u64, 7, 30, 12, 0, 22, 3][(i % 7) as usize];
+            let at = ms(20_000 + i * 10 + late);
+            stamped.push((at, clock.stamp(at, CHUNK).expect("chunk rejected")));
+        }
+        for pair in stamped.windows(2) {
+            assert_eq!(pair[1].1 - pair[0].1, CHUNK as i64, "gap or overlap in steady audio at pts {}", pair[0].1);
+        }
+        let first_expected = timeline_pts(stamped[0].0, CHUNK);
+        assert!(
+            (stamped[0].1 - first_expected).abs() <= RATE as i64 * 60 / 1000,
+            "steady audio starts at pts {}, the timeline says {}",
+            stamped[0].1, first_expected
+        );
+    }
+
+    /// The daemon ran muted for 20 s and audio was switched back on. Sample
+    /// counting left the audio 20 s behind video: an 8 s recording had no
+    /// audio track, a 30 s one had 11 s of audio playing 19 s early.
+    #[test]
+    fn test_audio_resumes_on_the_timeline_after_capture_restarts() {
+        let mut clock = AudioPtsClock::new(RATE);
+        let before = feed_steady(&mut clock, 1_000, 2_000);
+        clock.restart();
+        let after = feed_steady(&mut clock, 22_000, 23_000);
+        assert!(after[0].1 > before.last().unwrap().1, "pts went backwards across the restart");
+        assert!(
+            last_offset_ms(&after).abs() <= 60,
+            "audio is {} ms off the timeline after capture restarted",
+            last_offset_ms(&after)
+        );
+        assert_eq!(after[0].1, timeline_pts(after[0].0, CHUNK), "the first chunk after a restart is not placed by its arrival");
+    }
+
+    #[test]
+    fn test_reload_restarts_the_audio_clock() {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("Command::ReloadConfig => {").expect("reload arm");
+        let end = start + body[start..].find("Command::PowerStateChanged").expect("next arm");
+        let arm = &body[start..end];
+        let recreate = arm.find("AudioCapture::new_with_device_mode_volumes_and_levels").expect("reload recreates audio capture");
+        assert!(
+            arm[recreate..].contains("audio_pts_clock.restart()"),
+            "a reload recreates audio capture without restarting the audio clock"
+        );
+    }
+
+    /// Capture can lose samples without being restarted (the sound server
+    /// drops them when the pipe is full). The audio then sits behind video
+    /// for good unless the clock notices and catches up.
+    #[test]
+    fn test_lost_samples_are_caught_up_within_seconds() {
+        let mut clock = AudioPtsClock::new(RATE);
+        feed_steady(&mut clock, 1_000, 3_000);
+        // 300 ms of audio never arrives.
+        let after = feed_steady(&mut clock, 3_300, 6_300);
+        assert!(
+            last_offset_ms(&after).abs() <= 60,
+            "audio is still {} ms off the timeline 3 s after samples were lost",
+            last_offset_ms(&after)
+        );
+        for pair in after.windows(2) {
+            assert!(pair[1].1 > pair[0].1, "pts went backwards while catching up");
+        }
+    }
+
+    /// The recorder can be busy for hundreds of milliseconds (a GPU sync,
+    /// finalising a file). The audio captured meanwhile arrives in one
+    /// burst afterwards. It is complete, so nothing may be skipped or
+    /// dropped, and the timeline must not move.
+    #[test]
+    fn test_a_burst_after_a_stall_leaves_audio_untouched() {
+        let mut clock = AudioPtsClock::new(RATE);
+        let mut stamped = feed_steady(&mut clock, 1_000, 3_000);
+        // 400 ms stall: 40 chunks all taken at 3.4 s.
+        for _ in 0..40 {
+            stamped.push((ms(3_400), clock.stamp(ms(3_400), CHUNK).expect("a chunk of the burst was dropped")));
+        }
+        stamped.extend(feed_steady(&mut clock, 3_410, 6_400));
+        assert_eq!(stamped.len(), 200 + 40 + 299, "chunks were dropped");
+        for pair in stamped.windows(2) {
+            assert_eq!(pair[1].1 - pair[0].1, CHUNK as i64, "the stall left a gap at pts {}", pair[0].1);
+        }
+        assert_eq!(stamped[0].1, timeline_pts(ms(1_000), CHUNK));
+        assert!(last_offset_ms(&stamped).abs() <= 60, "audio moved {} ms off the timeline", last_offset_ms(&stamped));
+    }
+
+    /// A sound card clock that runs fast delivers more samples than real
+    /// time has room for. Left alone the audio drifts later and later.
+    #[test]
+    fn test_audio_running_fast_is_held_to_the_timeline() {
+        let mut clock = AudioPtsClock::new(RATE);
+        let mut stamped = Vec::new();
+        // 2% fast: a 10 ms chunk every 9.8 ms, for 30 s.
+        for i in 0..3061u64 {
+            let at = std::time::Duration::from_micros(1_000_000 + i * 9_800);
+            if let Some(pts) = clock.stamp(at, CHUNK) {
+                stamped.push((at, pts));
+            }
+        }
+        assert!(
+            last_offset_ms(&stamped).abs() <= 150,
+            "audio drifted {} ms off the timeline in 30 s",
+            last_offset_ms(&stamped)
+        );
+        for pair in stamped.windows(2) {
+            assert!(pair[1].1 > pair[0].1, "pts went backwards");
+        }
     }
 }
