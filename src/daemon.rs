@@ -224,6 +224,31 @@ fn discard_queued_audio(rx: &crossbeam_channel::Receiver<Vec<f32>>) -> usize {
     discarded
 }
 
+/// Whether the recorder needs frames from the screen.
+fn capture_needed(recording: bool, replay: bool, streaming: bool) -> bool {
+    recording || replay || streaming
+}
+
+/// Whether a resumed recorder should fall back to the frame it held before
+/// the pause: a portal sends nothing until the screen changes, so a static
+/// screen can leave a resumed capture without any frame.
+fn use_paused_frame(waited: std::time::Duration, have_fresh_frame: bool) -> bool {
+    !have_fresh_frame && waited >= RESUME_FRAME_WAIT
+}
+
+/// How long a resumed recorder waits for a fresh frame.
+const RESUME_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// How long one wait for a frame lasts before the capture thread checks
+/// again whether it should pause.
+const CAPTURE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long the daemon waits for the first frame at start-up.
+const FIRST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How often a paused capture thread checks whether to resume.
+const CAPTURE_PAUSED_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// What the Wayland capture startup should do after a portal failure.
 struct PortalRetryPlan {
     retry: bool,
@@ -730,7 +755,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         }
     };
 
-    let first_frame = match source.next_frame_timeout(std::time::Duration::from_millis(600)) {
+    let first_frame = match source.next_frame_timeout(FIRST_FRAME_WAIT) {
         Ok(f) => f,
         Err(_) => {
             let mut black_buf = vec![0u8; 1920 * 1080 * 4];
@@ -758,15 +783,30 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
 
     let _ = frame_tx.send(first_frame);
 
+    // Set by the recorder: false while nothing records, replays or streams.
+    let capture_wanted = Arc::new(AtomicBool::new(true));
+    let capture_wanted_thread = Arc::clone(&capture_wanted);
     let capture_tx = frame_tx.clone();
     thread::spawn(move || {
         let mut err_count = 0;
+        let mut active = true;
         loop {
-            match source.next_frame() {
+            let wanted = capture_wanted_thread.load(Ordering::Relaxed);
+            if wanted != active {
+                source.set_active(wanted);
+                active = wanted;
+            }
+            if !active {
+                std::thread::sleep(CAPTURE_PAUSED_POLL);
+                continue;
+            }
+            match source.next_frame_timeout(CAPTURE_POLL) {
                 Ok(frame) => {
                     err_count = 0;
                     let _ = capture_tx.try_send(frame);
                 }
+                // A quiet screen: go round and check whether to pause.
+                Err(e) if crate::capture::is_no_frame_yet(e.as_ref()) => {}
                 Err(e) => {
                     err_count += 1;
                     if err_count % 60 == 1 {
@@ -987,6 +1027,10 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         let target_frame_duration = std::time::Duration::from_nanos(1_000_000_000 / config.fps.max(1) as u64);
         let mut ticker = crossbeam_channel::tick(target_frame_duration);
         let mut latest_frame: Option<Frame> = None;
+        let mut capture_was_wanted = true;
+        // The last frame before a pause, and when capture resumed.
+        let mut paused_frame: Option<Frame> = None;
+        let mut resumed_at = std::time::Instant::now();
         let mut has_new_frame = false;
         let mut last_encoded_raw_ptr: usize = 0;
         let mut last_malloc_trim = std::time::Instant::now();
@@ -1159,6 +1203,28 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
             // Draining audio first on every pass keeps audio_rx from filling
             // up and the sound server from dropping samples.
             drain_audio!();
+
+            // Keep the screencast running only while something uses frames.
+            let wanted = capture_needed(normal_recording, replay_effective, stream_sender.is_some());
+            if wanted != capture_was_wanted {
+                capture_wanted.store(wanted, Ordering::Relaxed);
+                capture_was_wanted = wanted;
+                if wanted {
+                    resumed_at = std::time::Instant::now();
+                } else {
+                    // What is queued now is stale by the time capture resumes,
+                    // except as the picture of a static screen: the newest
+                    // frame is kept for that. A DMA-BUF frame only borrows a
+                    // buffer PipeWire reuses, so only a raw one is kept.
+                    let mut newest = latest_frame.take();
+                    while let Ok(f) = frame_rx.try_recv() {
+                        newest = Some(f);
+                    }
+                    paused_frame = newest.filter(|f| matches!(f, Frame::Raw { .. }));
+                    has_new_frame = false;
+                    last_encoded_raw_ptr = 0;
+                }
+            }
             crossbeam_channel::select! {
                 recv(shutdown_rx) -> ack_res => {
                     if let Ok(ack) = ack_res {
@@ -1475,6 +1541,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                         }
                         latest_frame = Some(current);
                         has_new_frame = true;
+                        paused_frame = None;
                     }
 
                     let is_streaming = stream_sender.is_some();
@@ -1547,6 +1614,17 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                         }
                         has_new_frame = false;
                         continue;
+                    }
+
+                    // Just resumed: wait for a fresh frame rather than repeat
+                    // the one from before the pause, unless none comes.
+                    if latest_frame.is_none() {
+                        if use_paused_frame(resumed_at.elapsed(), false) && paused_frame.is_some() {
+                            latest_frame = paused_frame.take();
+                            has_new_frame = true;
+                        } else {
+                            continue;
+                        }
                     }
 
                     let now = std::time::Instant::now();
@@ -1960,6 +2038,114 @@ mod tests {
         let second = clock.next(std::time::Duration::from_millis(30_016), fps);
         assert!(first > prev, "timeline went backwards: {} after {}", first, prev);
         assert_eq!(second - first, 1, "gap after the segment's first frame: {} -> {}", first, second);
+    }
+
+    /// With replay off and nothing recording, the screencast kept running:
+    /// measured on Hyprland, 3.3% of a core in the compositor and PipeWire
+    /// and 1.7% in the daemon, for frames nobody used.
+    #[test]
+    fn test_capture_is_needed_only_while_something_uses_frames() {
+        assert!(!capture_needed(false, false, false), "an idle recorder asked for frames");
+        assert!(capture_needed(true, false, false));
+        assert!(capture_needed(false, true, false));
+        assert!(capture_needed(false, false, true));
+    }
+
+    /// The recorder's ticker branch. Its body is indented further than its
+    /// closing brace, so the first line holding only that brace ends it.
+    fn ticker_arm() -> &'static str {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("                recv(ticker) -> _ => {").expect("ticker arm");
+        let end = start + body[start..].find("\n                }\n").expect("end of the ticker arm");
+        &body[start..end]
+    }
+
+    fn recorder_loop_head() -> &'static str {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let sel = body.find("            crossbeam_channel::select! {").expect("recorder select");
+        let loop_start = body[..sel].rfind("        loop {").expect("recorder loop");
+        &body[loop_start..sel]
+    }
+
+    #[test]
+    fn test_recorder_tells_the_capture_thread_when_frames_are_needed() {
+        assert!(recorder_loop_head().contains("capture_wanted.store("), "the recorder never pauses capture");
+    }
+
+    #[test]
+    fn test_capture_thread_pauses_its_source() {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("    let capture_tx = frame_tx.clone();").expect("capture thread");
+        let thread = &body[start..start + 1500];
+        assert!(thread.contains("source.set_active("), "the capture thread keeps the source running while paused");
+    }
+
+    /// The capture thread blocked in next_frame. On a static screen no
+    /// frame came, so it never got back to check whether to pause.
+    #[test]
+    fn test_capture_thread_waits_in_short_steps() {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("    let capture_tx = frame_tx.clone();").expect("capture thread");
+        let thread = &body[start..start + 2000];
+        assert!(thread.contains("source.next_frame_timeout(CAPTURE_POLL)"), "the capture thread can block forever waiting for a frame");
+        assert!(thread.contains("is_no_frame_yet("), "a quiet screen is counted as a capture error");
+        assert!(CAPTURE_POLL <= std::time::Duration::from_millis(100));
+    }
+
+    /// The first frame was given 600 ms; a static screen can take longer,
+    /// and running out started a reconnect and a second screencast.
+    #[test]
+    fn test_first_frame_gets_time_to_arrive() {
+        assert!(FIRST_FRAME_WAIT >= std::time::Duration::from_secs(2));
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(body.contains("source.next_frame_timeout(FIRST_FRAME_WAIT)"), "the first frame still has its own short wait");
+    }
+
+    /// After a pause the last frame can be minutes old. Encoding it would
+    /// open a recording on a picture from before the user pressed record.
+    #[test]
+    fn test_no_frame_is_encoded_before_a_fresh_one_after_a_pause() {
+        let arm = ticker_arm();
+        let encode = arm.find("encode_cached_frame").expect("ticker encodes");
+        assert!(arm[..encode].contains("latest_frame.is_none()"), "the ticker re-encodes the frame from before the pause");
+        let head = recorder_loop_head();
+        assert!(head.contains("latest_frame.take()") || head.contains("latest_frame = None"), "pausing keeps the old frame as the current one");
+    }
+
+    /// A static screen produces no frames, so after a resume the recorder
+    /// may wait forever. After a short wait the picture from before the
+    /// pause is still the current one, and is used.
+    #[test]
+    fn test_resumed_capture_falls_back_to_the_paused_frame() {
+        let ms = std::time::Duration::from_millis;
+        assert!(!use_paused_frame(ms(100), false), "gave up on a fresh frame after 100 ms");
+        assert!(use_paused_frame(ms(1500), false), "still waiting after 1.5 s");
+        // A static screen otherwise starts every recording this late.
+        assert!(use_paused_frame(ms(400), false), "a recording on a static screen started 400 ms late");
+        assert!(!use_paused_frame(ms(1500), true), "used the old frame although a fresh one arrived");
+    }
+
+    #[test]
+    fn test_recorder_keeps_the_paused_frame_for_the_fallback() {
+        let head = recorder_loop_head();
+        assert!(
+            head.contains("let mut newest = latest_frame.take();") && head.contains("paused_frame = newest"),
+            "pausing throws away the only frame a static screen will have"
+        );
+        assert!(ticker_arm().contains("use_paused_frame("), "the ticker never falls back to the paused frame");
+        // The daemon starts idle, so the first pass pauses capture while the
+        // only frame it has is still in the queue. Emptying the queue must
+        // keep the newest frame, or the fallback has nothing to use.
+        let pause = &head[head.find("if !wanted").or_else(|| head.find("} else {")).expect("pause branch")..];
+        assert!(
+            pause.contains("while let Ok(f) = frame_rx.try_recv()"),
+            "pausing throws away the queued frames, including the only one captured at start-up"
+        );
     }
 
     const RATE: u32 = 48_000;
