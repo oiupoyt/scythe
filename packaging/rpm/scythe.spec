@@ -1,5 +1,5 @@
 Name:           scythe
-Version:        0.2.23
+Version:        0.2.24
 Release:        1%{?dist}
 Summary:        High-performance GPU hardware screen recorder and instant replay overlay
 
@@ -54,6 +54,9 @@ ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applicati
 %{_datadir}/applications/vrec.desktop
 
 %changelog
+* Sun Dec 13 2026 oiupoyt - 0.2.24-1
+- The portable Windows launcher no longer closes itself before unpacking
+- Builds against FFmpeg 9.1
 * Sun Nov 15 2026 oiupoyt - 0.2.23-1
 - Recordings no longer freeze on their first frame after the daemon idles
 - Stopping a recording keeps its last moments of audio; replay keeps all
