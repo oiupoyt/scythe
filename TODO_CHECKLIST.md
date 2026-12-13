@@ -398,6 +398,28 @@ Each was reproduced on CI before the change and passed on CI after it.
 
 ---
 
+## 4h. Build Test of v0.2.24 (2026-12-13)
+
+The Arch CI artifact of `efcb6e6` was run on the maintainer's machine with a private `HOME` and runtime directory and with Hyprland hidden from it, so the test daemon could not touch the real config, autostart entries, hotkeys or a live daemon. The machine was under heavy load during the run (load average about 7, 11 GB of swap in use), so timing figures are indicative only.
+
+Passed: startup (socket ready in 0.1 to 1.5 s), recording, replay save, SIGTERM and StopDaemon finalizing a recording (0.4 s), a second daemon refusing to start, a bitrate-only reload keeping the ring, 30 rapid start/stop cycles (31 valid files), an unwritable output folder (daemon stays up, recording state resets), and hostile IPC input (HTTP request, 4 GiB length prefix, truncated frames, invalid JSON, 300 idle connections, 500 status calls) with memory, threads and file descriptors unchanged afterwards. Real Wayland capture recorded 1080p at 59.8 fps with a static screen, at 22% of one core and 125 MB.
+
+Open, found by this test (most severe first):
+
+- [ ] **Audio is timed by sample count from the moment capture starts, video by the recorder clock** (E-15, now reproduced). Three consequences, all measured:
+  - Replays carry audio that is late by the time the daemon took to start. Gap between audio capture start and recorder start against extra audio in the replay: 1.48 s and 1.25 s, 0.12 s and 0.14 s, 0.67 s and 0.72 s. Audio capture starts before the capture source and the encoder are set up, so on a desktop where the user has to answer a share dialog the offset is the time they took.
+  - After the daemon has run muted for 20 s and audio is switched back on, an 8 s recording has no audio track, and a 30 s recording has 11 s of audio that plays 19 s early.
+  - Every audio capture restart (any settings reload) moves the audio timeline back by the time parec was down.
+- [ ] **A settings change that restarts the daemon ends a running recording without saying so**: fps, codec, cursor, quality mode, colour range, audio codec or low-power mode. The file is finalized, but the new daemon is idle and the replay buffer is gone. `scythe --cursor` and the cursor hotkey go through the same path, so toggling the cursor mid-recording stops the recording.
+- [ ] **The first frames of a recording can be up to 350 ms apart when replay is off**: seen in 4 of 6 recordings on the loaded machine, never with replay on. Not yet separated from the machine being in swap.
+- [ ] **PipeWire shared-memory buffers are handled as DMA-BUFs**: [`wayland_stream.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/wayland_stream.rs) treats any buffer with a file descriptor as a DMA-BUF, so each daemon start logs a failed DRM import and then reads frames through the fd-keyed mmap cache (E-3). This is the path that runs on the maintainer's machine.
+- [ ] **Capture and audio keep running while the daemon is idle** (replay off, not recording): the screencast session stays open and parec keeps running.
+- [ ] `restart_replay_on_save`, `screenshot_quality` and `screenshot_preset` are saved and shown in Settings but nothing reads them.
+- [ ] A failed recording start is only visible in the daemon log; the CLI shows the "Recording started" toast before the daemon has tried to open the file.
+- [ ] There is no `--version` flag.
+
+---
+
 ## 5. Verification Commands
 
 Run these commands before any commit or release to verify project health:
