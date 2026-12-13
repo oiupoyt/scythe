@@ -1080,7 +1080,6 @@ fn draw_stream_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, is
 }
 
 // GPU Screen Recorder 1:1 Action Card Renderer
-#[allow(clippy::too_many_arguments)]
 /// One of the square buttons beside the HUD cards. `icon` draws into the
 /// button in the colour it is handed.
 fn render_aux_button(
@@ -1119,6 +1118,7 @@ fn draw_gallery_icon(painter: &egui::Painter, center: egui::Pos2, size: f32, col
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_gsr_card(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -4571,7 +4571,7 @@ mod tests {
             let rect = modal_rect_for(Vec2::new(w, h));
             assert!(rect.left() >= 0.0 && rect.right() <= w, "{}x{}: window leaves the screen sideways: {:?}", w, h, rect);
             assert!(rect.top() >= 48.0 && rect.bottom() <= h, "{}x{}: window leaves the screen or covers the top bar: {:?}", w, h, rect);
-            if h >= 720.0 && h <= 1100.0 {
+            if (720.0..=1100.0).contains(&h) {
                 assert!(rect.height() >= (h - 48.0) * 0.8, "{}x{}: window is only {} px tall", w, h, rect.height());
             }
         }
