@@ -15,30 +15,43 @@ pub const MOCK_BARS: [(u8, u8, u8); 8] = [
     (16, 16, 16),
 ];
 
+/// Frames the mock cycles through. Each is a separate buffer, so the
+/// recorder converts every one, as it does for a real screen.
+const MOCK_FRAMES: usize = 4;
+
 pub struct MockCapture {
     width: u32,
     height: u32,
     frame_count: u64,
-    static_frame: Arc<Vec<u8>>,
+    frames: Vec<Arc<Vec<u8>>>,
 }
 
 impl MockCapture {
     pub fn new() -> Self {
-        let width = 1920;
-        let height = 1080;
-        let mut data = vec![0u8; (width * height * 4) as usize];
-        for chunk in data.chunks_exact_mut(4) {
-            chunk[0] = 64;  // B
-            chunk[1] = 64;  // G
-            chunk[2] = 64;  // R
-            chunk[3] = 255; // A
+        let (width, height) = (1920, 1080);
+        let frames = (0..MOCK_FRAMES).map(|step| Arc::new(Self::draw(width, height, step))).collect();
+        Self { width, height, frame_count: 0, frames }
+    }
+
+    /// Colour bars across the top half; below them a white block that
+    /// moves one place to the right each frame.
+    fn draw(width: u32, height: u32, step: usize) -> Vec<u8> {
+        let (w, h) = (width as usize, height as usize);
+        let mut data = vec![0u8; w * h * 4];
+        let bar_w = w / MOCK_BARS.len();
+        let block_w = w / MOCK_FRAMES;
+        for (i, px) in data.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i % w, i / w);
+            let (r, g, b) = if y < h / 2 {
+                MOCK_BARS[(x / bar_w).min(MOCK_BARS.len() - 1)]
+            } else if x / block_w == step && y > h * 5 / 8 && y < h * 7 / 8 {
+                (235, 235, 235)
+            } else {
+                (64, 64, 64)
+            };
+            px.copy_from_slice(&[b, g, r, 255]);
         }
-        Self {
-            width,
-            height,
-            frame_count: 0,
-            static_frame: Arc::new(data),
-        }
+        data
     }
 }
 
@@ -51,13 +64,14 @@ impl Default for MockCapture {
 impl FrameSource for MockCapture {
     fn next_frame(&mut self) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
         std::thread::sleep(Duration::from_millis(16)); // ~60fps
+        let data = Arc::clone(&self.frames[self.frame_count as usize % MOCK_FRAMES]);
         self.frame_count += 1;
 
         Ok(Frame::Raw {
             width: self.width,
             height: self.height,
             stride: self.width * 4,
-            data: Arc::clone(&self.static_frame),
+            data,
         })
     }
 }

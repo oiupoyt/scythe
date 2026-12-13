@@ -33,8 +33,168 @@ pub fn check_raw_frame(
 
 /// Options for the scale_vaapi filter that converts BGRX frames to the
 /// encoder's NV12 on the GPU, matching what the swscale path produces.
-pub fn vpp_filter_args(_is_full: bool) -> String {
-    String::new()
+pub fn vpp_filter_args(is_full: bool) -> String {
+    format!(
+        "format=nv12:out_range={}:out_color_matrix=bt709",
+        if is_full { "full" } else { "limited" }
+    )
+}
+
+/// Set to any value to convert colour on the CPU with swscale, as before.
+const CPU_CONVERSION_ENV: &str = "SCYTHE_CPU_CONVERSION";
+
+/// Converts captured BGRX frames to NV12 on the GPU: the frame is uploaded
+/// to a VAAPI surface as is and scale_vaapi converts it. This replaces a
+/// swscale pass on the CPU for every frame.
+struct GpuConverter {
+    graph: *mut AVFilterGraph,
+    src: *mut AVFilterContext,
+    sink: *mut AVFilterContext,
+    upload_frames: *mut AVBufferRef,
+    /// The VAAPI surface a frame is uploaded into.
+    up: *mut AVFrame,
+    /// Describes the captured pixels for the upload; owns no memory.
+    sw: *mut AVFrame,
+    /// The converted NV12 surface.
+    out: *mut AVFrame,
+    width: u32,
+    height: u32,
+}
+
+impl GpuConverter {
+    /// # Safety
+    /// `device` must be a valid VAAPI hardware device context.
+    unsafe fn new(device: *mut AVBufferRef, width: u32, height: u32, fps: i32, is_full: bool) -> Result<Self, String> {
+        unsafe {
+            let upload_frames = av_hwframe_ctx_alloc(device);
+            if upload_frames.is_null() {
+                return Err("could not allocate upload frames".into());
+            }
+            let fc = (*upload_frames).data as *mut AVHWFramesContext;
+            (*fc).format = AVPixelFormat::AV_PIX_FMT_VAAPI;
+            (*fc).sw_format = AVPixelFormat::AV_PIX_FMT_BGR0;
+            (*fc).width = width as i32;
+            (*fc).height = height as i32;
+            (*fc).initial_pool_size = 4;
+            if av_hwframe_ctx_init(upload_frames) < 0 {
+                let mut r = upload_frames;
+                av_buffer_unref(&mut r);
+                return Err("the driver has no BGRX surfaces".into());
+            }
+
+            // From here on Drop releases whatever was set up.
+            let mut conv = Self {
+                graph: avfilter_graph_alloc(),
+                src: ptr::null_mut(),
+                sink: ptr::null_mut(),
+                upload_frames,
+                up: av_frame_alloc(),
+                sw: av_frame_alloc(),
+                out: av_frame_alloc(),
+                width,
+                height,
+            };
+            if conv.graph.is_null() || conv.up.is_null() || conv.sw.is_null() || conv.out.is_null() {
+                return Err("out of memory".into());
+            }
+
+            let buffer = avfilter_get_by_name(c"buffer".as_ptr());
+            let scale = avfilter_get_by_name(c"scale_vaapi".as_ptr());
+            let buffersink = avfilter_get_by_name(c"buffersink".as_ptr());
+            if buffer.is_null() || scale.is_null() || buffersink.is_null() {
+                return Err("FFmpeg was built without scale_vaapi".into());
+            }
+
+            conv.src = avfilter_graph_alloc_filter(conv.graph, buffer, c"in".as_ptr());
+            if conv.src.is_null() {
+                return Err("could not create the buffer source".into());
+            }
+            let par = av_buffersrc_parameters_alloc();
+            if par.is_null() {
+                return Err("out of memory".into());
+            }
+            (*par).format = AVPixelFormat::AV_PIX_FMT_VAAPI as i32;
+            (*par).width = width as i32;
+            (*par).height = height as i32;
+            (*par).time_base = AVRational { num: 1, den: fps };
+            (*par).sample_aspect_ratio = AVRational { num: 1, den: 1 };
+            (*par).hw_frames_ctx = conv.upload_frames;
+            let ret = av_buffersrc_parameters_set(conv.src, par);
+            av_free(par as *mut libc::c_void);
+            if ret < 0 || avfilter_init_str(conv.src, ptr::null()) < 0 {
+                return Err("could not set up the buffer source".into());
+            }
+
+            let args = std::ffi::CString::new(vpp_filter_args(is_full)).map_err(|e| e.to_string())?;
+            let mut csc: *mut AVFilterContext = ptr::null_mut();
+            if avfilter_graph_create_filter(&mut csc, scale, c"csc".as_ptr(), args.as_ptr(), ptr::null_mut(), conv.graph) < 0 {
+                return Err("could not create scale_vaapi".into());
+            }
+            if avfilter_graph_create_filter(&mut conv.sink, buffersink, c"out".as_ptr(), ptr::null(), ptr::null_mut(), conv.graph) < 0 {
+                return Err("could not create the buffer sink".into());
+            }
+            if avfilter_link(conv.src, 0, csc, 0) < 0 || avfilter_link(csc, 0, conv.sink, 0) < 0 {
+                return Err("could not link the filters".into());
+            }
+            if avfilter_graph_config(conv.graph, ptr::null_mut()) < 0 {
+                return Err("scale_vaapi cannot convert BGRX to NV12 on this driver".into());
+            }
+            if av_buffersink_get_hw_frames_ctx(conv.sink).is_null() {
+                return Err("scale_vaapi produced no hardware frames".into());
+            }
+            Ok(conv)
+        }
+    }
+
+    /// The frames context of the converted surfaces, for the encoder.
+    fn output_frames(&self) -> *mut AVBufferRef {
+        unsafe { av_buffersink_get_hw_frames_ctx(self.sink) }
+    }
+
+    /// Uploads one BGRX frame and converts it. On success `self.out` holds
+    /// the NV12 surface.
+    ///
+    /// # Safety
+    /// `data` must point to `stride * height` readable bytes.
+    unsafe fn convert(&mut self, data: *const u8, stride: i32) -> Result<(), String> {
+        unsafe {
+            av_frame_unref(self.up);
+            if av_hwframe_get_buffer(self.upload_frames, self.up, 0) < 0 {
+                return Err("no free upload surface".into());
+            }
+            (*self.sw).format = AVPixelFormat::AV_PIX_FMT_BGR0 as i32;
+            (*self.sw).width = self.width as i32;
+            (*self.sw).height = self.height as i32;
+            (*self.sw).data[0] = data as *mut u8;
+            (*self.sw).linesize[0] = stride;
+            let ret = av_hwframe_transfer_data(self.up, self.sw, 0);
+            (*self.sw).data[0] = ptr::null_mut();
+            if ret < 0 {
+                return Err(format!("upload failed ({})", ret));
+            }
+            if av_buffersrc_add_frame_flags(self.src, self.up, AV_BUFFERSRC_FLAG_KEEP_REF as i32) < 0 {
+                return Err("scale_vaapi refused the frame".into());
+            }
+            av_frame_unref(self.out);
+            let ret = av_buffersink_get_frame(self.sink, self.out);
+            if ret < 0 {
+                return Err(format!("scale_vaapi returned no frame ({})", ret));
+            }
+            Ok(())
+        }
+    }
+}
+
+impl Drop for GpuConverter {
+    fn drop(&mut self) {
+        unsafe {
+            avfilter_graph_free(&mut self.graph);
+            av_frame_free(&mut self.up);
+            av_frame_free(&mut self.sw);
+            av_frame_free(&mut self.out);
+            av_buffer_unref(&mut self.upload_frames);
+        }
+    }
 }
 
 pub struct VaapiEncoder {
@@ -43,11 +203,15 @@ pub struct VaapiEncoder {
     hw_frames_ctx: *mut AVBufferRef,
     sws_ctx: *mut SwsContext,
     staged_nv12: *mut AVFrame,
+    /// The surface last sent to the encoder, kept so an unchanged frame
+    /// can be sent again without another upload.
     hw_frame: *mut AVFrame,
     has_frame: bool,
     pub force_idr: bool,
     width: u32,
     height: u32,
+    /// Colour conversion on the GPU; None converts on the CPU.
+    gpu: Option<GpuConverter>,
     #[cfg(unix)]
     dma_mmap_cache: HashMap<i32, (*mut libc::c_void, usize)>,
     #[cfg(unix)]
@@ -188,18 +352,36 @@ impl VaapiEncoder {
                 return Err("Failed to init hw frames context".into());
             }
 
-            (*codec_ctx).hw_frames_ctx = av_buffer_ref(hw_frames_ref);
+            let gpu = if std::env::var_os(CPU_CONVERSION_ENV).is_some() {
+                println!("Colour conversion: CPU ({} is set)", CPU_CONVERSION_ENV);
+                None
+            } else {
+                match GpuConverter::new(hw_device_ctx, width, height, fps, is_full) {
+                    Ok(g) => {
+                        println!("Colour conversion: GPU (scale_vaapi)");
+                        Some(g)
+                    }
+                    Err(e) => {
+                        println!("Colour conversion: CPU, because {}", e);
+                        None
+                    }
+                }
+            };
+            // The encoder takes the converter's surfaces when there is one.
+            let encoder_frames = gpu.as_ref().map(|g| g.output_frames()).unwrap_or(hw_frames_ref);
+            (*codec_ctx).hw_frames_ctx = av_buffer_ref(encoder_frames);
 
             let mut ret = avcodec_open2(codec_ctx, codec, ptr::null_mut());
             if ret < 0 && low_power {
                 // If low_power mode is unsupported on this GPU driver, fallback to standard encoding entrypoint
                 let _ = av_opt_set_int((*codec_ctx).priv_data, c"low_power".as_ptr(), 0, 0);
                 if (*codec_ctx).hw_frames_ctx.is_null() {
-                    (*codec_ctx).hw_frames_ctx = av_buffer_ref(hw_frames_ref);
+                    (*codec_ctx).hw_frames_ctx = av_buffer_ref(encoder_frames);
                 }
                 ret = avcodec_open2(codec_ctx, codec, ptr::null_mut());
             }
             if ret < 0 {
+                drop(gpu);
                 av_buffer_unref(&mut (hw_frames_ref as *mut _));
                 av_buffer_unref(&mut hw_device_ctx);
                 avcodec_free_context(&mut (codec_ctx as *mut _));
@@ -265,6 +447,7 @@ impl VaapiEncoder {
                 force_idr: false,
                 width,
                 height,
+                gpu,
                 #[cfg(unix)]
                 dma_mmap_cache: HashMap::new(),
                 #[cfg(unix)]
@@ -273,6 +456,7 @@ impl VaapiEncoder {
         }
     }
 
+    /// Uploads the NV12 image swscale produced and sends it.
     unsafe fn send_staged_frame(&mut self, packets: &mut Vec<crate::ring::Packet>, pts: i64) -> Result<(), String> {
         unsafe {
             av_frame_unref(self.hw_frame);
@@ -286,16 +470,24 @@ impl VaapiEncoder {
                 av_frame_unref(self.hw_frame);
                 return Err("Failed to transfer staged nv12 data to hw frame".into());
             }
+            self.send_surface(self.hw_frame, packets, pts);
+            Ok(())
+        }
+    }
 
-            (*self.hw_frame).pts = pts;
+    /// Sends one surface to the encoder and collects whatever packets are
+    /// ready. The encoder takes its own reference, so `frame` stays valid.
+    unsafe fn send_surface(&mut self, frame: *mut AVFrame, packets: &mut Vec<crate::ring::Packet>, pts: i64) {
+        unsafe {
+            (*frame).pts = pts;
             if self.force_idr {
-                (*self.hw_frame).pict_type = AVPictureType::AV_PICTURE_TYPE_I;
+                (*frame).pict_type = AVPictureType::AV_PICTURE_TYPE_I;
                 self.force_idr = false;
             } else {
-                (*self.hw_frame).pict_type = AVPictureType::AV_PICTURE_TYPE_NONE;
+                (*frame).pict_type = AVPictureType::AV_PICTURE_TYPE_NONE;
             }
 
-            if avcodec_send_frame(self.codec_ctx, self.hw_frame) >= 0 {
+            if avcodec_send_frame(self.codec_ctx, frame) >= 0 {
                 let mut pkt = av_packet_alloc();
                 while avcodec_receive_packet(self.codec_ctx, pkt) >= 0 {
                     let new_pkt = av_packet_alloc();
@@ -304,8 +496,45 @@ impl VaapiEncoder {
                 }
                 av_packet_free(&mut pkt);
             }
-            av_frame_unref(self.hw_frame);
-            Ok(())
+        }
+    }
+
+    /// Converts one BGRX frame to NV12 and sends it: on the GPU when the
+    /// driver allows, otherwise with swscale.
+    ///
+    /// # Safety
+    /// `data` must point to `stride * height` readable bytes.
+    unsafe fn convert_and_send(&mut self, data: *const u8, stride: i32, packets: &mut Vec<crate::ring::Packet>, pts: i64) -> Result<(), String> {
+        unsafe {
+            if let Some(gpu) = self.gpu.as_mut() {
+                match gpu.convert(data, stride) {
+                    Ok(()) => {
+                        av_frame_unref(self.hw_frame);
+                        av_frame_move_ref(self.hw_frame, gpu.out);
+                        self.has_frame = true;
+                        self.send_surface(self.hw_frame, packets, pts);
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        eprintln!("GPU colour conversion failed ({}); converting on the CPU from now on", e);
+                        self.gpu = None;
+                    }
+                }
+            }
+
+            let src_slices: [*const u8; 4] = [data, ptr::null(), ptr::null(), ptr::null()];
+            let src_strides: [i32; 4] = [stride, 0, 0, 0];
+            sws_scale(
+                self.sws_ctx,
+                src_slices.as_ptr(),
+                src_strides.as_ptr(),
+                0,
+                self.height as i32,
+                (*self.staged_nv12).data.as_ptr(),
+                (*self.staged_nv12).linesize.as_ptr(),
+            );
+            self.has_frame = true;
+            self.send_staged_frame(packets, pts)
         }
     }
 
@@ -321,19 +550,7 @@ impl VaapiEncoder {
                     // swscale reads a full encoder-width row per stride; a
                     // frame that does not fit would be read out of bounds.
                     check_raw_frame(self.width, self.height, *frame_width, *height, *in_stride as usize, data.len())?;
-                    let src_slices: [*const u8; 4] = [data.as_ptr(), ptr::null(), ptr::null(), ptr::null()];
-                    let src_strides: [i32; 4] = [*in_stride as i32, 0, 0, 0];
-                    sws_scale(
-                        self.sws_ctx,
-                        src_slices.as_ptr(),
-                        src_strides.as_ptr(),
-                        0,
-                        *height as i32,
-                        (*self.staged_nv12).data.as_ptr(),
-                        (*self.staged_nv12).linesize.as_ptr(),
-                    );
-                    self.has_frame = true;
-                    self.send_staged_frame(&mut packets, pts)?;
+                    self.convert_and_send(data.as_ptr(), *in_stride as i32, &mut packets, pts)?;
                 }
                 #[allow(unused_variables)]
                 Frame::DmaBuf { width: dma_width, height: dma_height, format, modifier, fd, stride, offset } => {
@@ -447,19 +664,7 @@ impl VaapiEncoder {
 
                             if ptr != libc::MAP_FAILED {
                                 let frame_ptr = (ptr as *const u8).add(*offset as usize);
-                                let src_slices: [*const u8; 4] = [frame_ptr, ptr::null(), ptr::null(), ptr::null()];
-                                let src_strides: [i32; 4] = [*stride as i32, 0, 0, 0];
-                                sws_scale(
-                                    self.sws_ctx,
-                                    src_slices.as_ptr(),
-                                    src_strides.as_ptr(),
-                                    0,
-                                    *dma_height as i32,
-                                    (*self.staged_nv12).data.as_ptr(),
-                                    (*self.staged_nv12).linesize.as_ptr(),
-                                );
-                                self.has_frame = true;
-                                self.send_staged_frame(&mut packets, pts)?;
+                                self.convert_and_send(frame_ptr, *stride as i32, &mut packets, pts)?;
                             }
                         }
                     }
@@ -473,13 +678,23 @@ impl VaapiEncoder {
         Ok(packets)
     }
 
+    /// Sends the last frame again, for a tick on which the screen did not
+    /// change. The surface is already on the GPU, so nothing is uploaded.
     pub fn encode_cached_frame(&mut self, pts: i64) -> Result<Vec<crate::ring::Packet>, String> {
         let mut packets = Vec::new();
         if !self.has_frame {
             return Err("No cached frame available in encoder".into());
         }
         unsafe {
-            self.send_staged_frame(&mut packets, pts)?;
+            if (*self.hw_frame).buf[0].is_null() {
+                return Err("No cached surface available in encoder".into());
+            }
+            let mut resend = av_frame_clone(self.hw_frame);
+            if resend.is_null() {
+                return Err("Failed to reference the cached surface".into());
+            }
+            self.send_surface(resend, &mut packets, pts);
+            av_frame_free(&mut resend);
         }
         Ok(packets)
     }
