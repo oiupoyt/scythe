@@ -4,6 +4,7 @@
 Name "Scythe"
 OutFile "..\..\dist\scythe.exe"
 Caption "Scythe Screen Recorder"
+Icon "..\..\assets\logo\scythe.ico"
 SilentInstall silent
 RequestExecutionLevel user
 

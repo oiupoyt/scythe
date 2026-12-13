@@ -33,6 +33,7 @@ modules:
       - ln -sf /app/bin/scythe /app/bin/vrec-ui
       - ln -sf /app/bin/scythe /app/bin/vrec
       - install -Dm644 packaging/scythe.desktop /app/share/applications/com.scythe.Scythe.desktop
+      - install -Dm644 assets/logo/scythe.svg /app/share/icons/hicolor/scalable/apps/com.scythe.Scythe.svg
     sources:
       - type: git
         url: https://github.com/oiupoyt/scythe.git

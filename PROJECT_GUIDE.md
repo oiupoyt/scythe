@@ -414,6 +414,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 | [`ci.yml`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/.github/workflows/ci.yml) | push to `main`, pull request, manual | Compiles and tests both targets on every push. Linux job: `cargo check --all-targets`, `cargo test`, `cargo clippy -D warnings`, `cargo build --release`, then runs `scythe --help` to prove the binary starts. Windows job: MSYS2 MINGW64 `cargo build --release`. Both binaries upload as artifacts. |
 | [`release.yml`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/.github/workflows/release.yml) | push of a `v*` tag | Packages `.tar.gz`, `.deb`, `.rpm`, `.AppImage` and the NSIS Windows installer, runs the portable Windows launcher to check that it unpacks and replaces a running instance, then publishes a GitHub Release. A manual dispatch on a branch does all of that except publishing. |
 
+The Linux job of `ci.yml` also uploads `overlay-screenshots`: a PNG of every overlay view, rendered by the test `render_overlay_views_to_png` with a software Vulkan driver. Review UI changes there instead of opening the overlay over a live desktop.
+
 ### Cutting a Release:
 
 1. Bump the version in `Cargo.toml`, `Cargo.lock`, `packaging/rpm/scythe.spec`, `packaging/aur/PKGBUILD` and the version line of this guide. `Cargo.lock` matters on its own: CI builds with `--locked`, which fails outright when the manifest and the lock file disagree on the version.

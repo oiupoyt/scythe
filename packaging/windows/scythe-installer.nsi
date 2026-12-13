@@ -10,6 +10,8 @@ InstallDir "$LOCALAPPDATA\Programs\scythe"
 RequestExecutionLevel user
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "..\..\assets\logo\scythe.ico"
+!define MUI_UNICON "..\..\assets\logo\scythe.ico"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -38,17 +40,18 @@ Section "Scythe" SecMain
   SetOverwrite try
   SetOutPath "$INSTDIR"
   File /r "..\..\dist\bundle\*.*"
+  File "..\..\assets\logo\scythe.ico"
 
   ; Create Start Menu and Desktop shortcuts
   CreateDirectory "$SMPROGRAMS\scythe"
-  CreateShortcut "$SMPROGRAMS\scythe\scythe.lnk" "$INSTDIR\scythe.exe" "--menu"
-  CreateShortcut "$DESKTOP\scythe.lnk" "$INSTDIR\scythe.exe" "--menu"
+  CreateShortcut "$SMPROGRAMS\scythe\scythe.lnk" "$INSTDIR\scythe.exe" "--menu" "$INSTDIR\scythe.ico"
+  CreateShortcut "$DESKTOP\scythe.lnk" "$INSTDIR\scythe.exe" "--menu" "$INSTDIR\scythe.ico"
 
   ; Register uninstaller with Windows Control Panel / Settings
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\scythe" "DisplayName" "Scythe Screen Recorder"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\scythe" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\scythe" "DisplayIcon" "$INSTDIR\scythe.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\scythe" "DisplayIcon" "$INSTDIR\scythe.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\scythe" "Publisher" "oiupoyt"
 SectionEnd
 

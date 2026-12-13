@@ -97,7 +97,7 @@ pub fn numeric_input_box(
 
         if !unit.is_empty() {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(unit).size(12.0).color(accent));
+            ui.label(egui::RichText::new(unit).size(12.0).color(readable_accent(accent)));
         }
     });
     changed
@@ -129,7 +129,11 @@ pub struct OverlayTextures {
     pub stop: egui::TextureHandle,
     pub save: egui::TextureHandle,
     pub settings_large: egui::TextureHandle,
+    pub logo: egui::TextureHandle,
 }
+
+/// The Scythe logo, shown in the top bar and used as the window icon.
+const LOGO_PNG: &[u8] = include_bytes!("../assets/logo/scythe-256.png");
 
 fn load_embedded_png(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
     let img = image::load_from_memory(bytes).expect("Embedded PNG must be valid").to_rgba8();
@@ -644,6 +648,152 @@ fn render_keycap(ui: &mut egui::Ui, text: &str) {
         });
 }
 
+/// Colours of the overlay's own surfaces.
+mod theme {
+    use eframe::egui::Color32;
+
+    /// The lightest of the dark surfaces that text is drawn on.
+    pub const TEXT_SURFACE: Color32 = Color32::from_rgb(40, 44, 52);
+    /// Window body of the settings and clips windows.
+    pub const WINDOW: Color32 = Color32::from_rgb(21, 25, 30);
+    pub const WINDOW_STROKE: Color32 = Color32::from_rgb(40, 48, 60);
+    /// A row or card inside a window.
+    pub const ROW: Color32 = Color32::from_rgb(25, 30, 34);
+    pub const ROW_HOVER: Color32 = Color32::from_rgb(32, 38, 48);
+    /// The HUD cards and buttons. Nearly opaque, so the labels on them
+    /// stay readable over a bright game frame.
+    pub const HUD_TILE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 225);
+    pub const TEXT_DIM: Color32 = Color32::from_rgb(180, 185, 190);
+    pub const TEXT_FAINT: Color32 = Color32::from_rgb(150, 158, 170);
+    /// Recording is red whatever the accent is.
+    pub const RECORD: Color32 = Color32::from_rgb(229, 35, 46);
+}
+
+/// The accent themes offered in Settings: config value, label, colour.
+const ACCENT_PALETTE: [(&str, &str, Color32); 8] = [
+    ("amd", "AMD Red", Color32::from_rgb(221, 0, 49)),
+    ("nvidia", "NVIDIA Green", Color32::from_rgb(118, 185, 0)),
+    ("intel", "Intel Blue", Color32::from_rgb(8, 109, 183)),
+    ("blue", "Charming Blue", Color32::from_rgb(56, 189, 248)),
+    ("green", "Emerald Green", Color32::from_rgb(34, 197, 94)),
+    ("yellow", "Solar Yellow", Color32::from_rgb(250, 204, 21)),
+    ("purple", "Royal Purple", Color32::from_rgb(168, 85, 247)),
+    ("pink", "Neon Pink", Color32::from_rgb(244, 63, 94)),
+];
+
+/// WCAG relative luminance of an opaque colour.
+fn relative_luminance(c: Color32) -> f32 {
+    let linear = |v: u8| {
+        let s = v as f32 / 255.0;
+        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+}
+
+/// WCAG contrast ratio between two opaque colours, from 1 to 21.
+fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The colour to draw accent-coloured text in: the accent itself when it
+/// reads at 4.5:1 on the panels, otherwise lightened until it does.
+fn readable_accent(accent: Color32) -> Color32 {
+    let mut colour = accent;
+    let mut towards_white = 0.0_f32;
+    while contrast_ratio(colour, theme::TEXT_SURFACE) < 4.5 && towards_white < 1.0 {
+        towards_white += 0.05;
+        let lift = |v: u8| (v as f32 + (255.0 - v as f32) * towards_white).round() as u8;
+        colour = Color32::from_rgb(lift(accent.r()), lift(accent.g()), lift(accent.b()));
+    }
+    colour
+}
+
+/// How long after opening the overlay waits for the recorder's first answer.
+const RECORDER_STARTUP_GRACE_SECS: f64 = 1.5;
+/// How long the recorder may stay silent once it has answered.
+const RECORDER_SILENCE_LIMIT_SECS: f64 = 2.0;
+
+/// Whether the overlay should say the recorder is not running. `last_status`
+/// is when the recorder last answered and `now` the current time, both in
+/// seconds since the overlay opened.
+fn recorder_is_offline(last_status: Option<f64>, now: f64) -> bool {
+    match last_status {
+        None => now >= RECORDER_STARTUP_GRACE_SECS,
+        Some(at) => now - at >= RECORDER_SILENCE_LIMIT_SECS,
+    }
+}
+
+/// The last component of a folder path, for messages like "Saved to Videos".
+fn folder_label(dir: &str) -> String {
+    let trimmed = dir.trim().trim_end_matches(['/', '\\']);
+    std::path::Path::new(trimmed)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| dir.trim().to_string())
+}
+
+/// "45 s", "2 min" or "2 min 30 s".
+fn duration_label(seconds: u32) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, s) => format!("{} s", s),
+        (m, 0) => format!("{} min", m),
+        (m, s) => format!("{} min {} s", m, s),
+    }
+}
+
+/// A length of video as a clock: "0:42", "12:05", "1:02:03".
+fn clock_label(seconds: f32) -> String {
+    let total = seconds.max(0.0).round() as u32;
+    if total >= 3600 {
+        format!("{}:{:02}:{:02}", total / 3600, (total / 60) % 60, total % 60)
+    } else {
+        format!("{}:{:02}", total / 60, total % 60)
+    }
+}
+
+fn clip_size_label(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 1024.0 {
+        format!("{:.2} GB", mb / 1024.0)
+    } else {
+        format!("{:.1} MB", mb)
+    }
+}
+
+/// How long ago a clip was written, to the nearest unit below.
+fn clip_age_label(modified: SystemTime, now: SystemTime) -> String {
+    let minutes = now.duration_since(modified).map(|d| d.as_secs() / 60).unwrap_or(0);
+    match minutes {
+        0 => "just now".to_string(),
+        m if m < 60 => format!("{} min ago", m),
+        m if m < 60 * 24 => format!("{} h ago", m / 60),
+        m if m < 60 * 48 => "1 day ago".to_string(),
+        m => format!("{} days ago", m / (60 * 24)),
+    }
+}
+
+fn video_codec_label(codec: &str) -> &'static str {
+    match codec.to_lowercase().as_str() {
+        "hevc" | "h265" => "HEVC",
+        "av1" => "AV1",
+        _ => "H.264",
+    }
+}
+
+/// Where the settings and clips windows sit: centred under the top bar, as
+/// large as the screen comfortably allows.
+fn modal_rect_for(screen: Vec2) -> egui::Rect {
+    let top_bar = 48.0_f32;
+    let below_bar = (screen.y - top_bar).max(0.0);
+    let w = (screen.x * 0.5).clamp(700.0, 980.0).min((screen.x - 24.0).max(0.0));
+    let h = (below_bar * 0.84).clamp(440.0, 880.0).min((below_bar - 16.0).max(0.0));
+    let x = ((screen.x - w) * 0.5).floor();
+    let y = (top_bar + (below_bar - h) * 0.5).floor();
+    egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+}
+
 pub fn resolve_accent_color(accent: &str) -> Color32 {
     let trimmed = accent.trim();
     if trimmed.starts_with('#') && trimmed.len() == 7
@@ -654,15 +804,20 @@ pub fn resolve_accent_color(accent: &str) -> Color32 {
         ) {
             return Color32::from_rgb(r, g, b);
     }
-    match trimmed.to_lowercase().as_str() {
-        "amd" | "red" | "crimson" => Color32::from_rgb(221, 0, 49),
-        "nvidia" | "green" | "emerald" => Color32::from_rgb(118, 185, 0),
-        "intel" | "blue" | "sapphire" => Color32::from_rgb(8, 109, 183),
+    let name = trimmed.to_lowercase();
+    if let Some((_, _, colour)) = ACCENT_PALETTE.iter().find(|(key, _, _)| *key == name) {
+        return *colour;
+    }
+    // Names older configs may hold.
+    match name.as_str() {
+        "red" | "crimson" => Color32::from_rgb(221, 0, 49),
+        "emerald" => Color32::from_rgb(34, 197, 94),
+        "sapphire" => Color32::from_rgb(8, 109, 183),
         "lime" => Color32::from_rgb(163, 230, 53),
-        "yellow" | "solar" => Color32::from_rgb(250, 204, 21),
+        "solar" => Color32::from_rgb(250, 204, 21),
         "amber" | "orange" => Color32::from_rgb(245, 158, 11),
-        "pink" | "rose" => Color32::from_rgb(244, 63, 94),
-        "purple" | "violet" => Color32::from_rgb(168, 85, 247),
+        "rose" => Color32::from_rgb(244, 63, 94),
+        "violet" => Color32::from_rgb(168, 85, 247),
         _ => Color32::from_rgb(221, 0, 49),
     }
 }
@@ -705,6 +860,16 @@ fn render_keycap_button(
 }
 
 // Modern squared button matching GPU Screen Recorder Button styling
+/// Text colour for a label drawn on a fill of `accent`: dark on the bright
+/// accents, white on the dark ones.
+fn text_on(accent: Color32) -> Color32 {
+    if accent.r() as u16 + accent.g() as u16 + accent.b() as u16 > 400 {
+        Color32::from_rgb(10, 15, 6)
+    } else {
+        Color32::WHITE
+    }
+}
+
 fn squared_button(ui: &mut egui::Ui, text: &str, active: bool, accent: Color32) -> bool {
     squared_button_sized(ui, text, active, accent, None)
 }
@@ -720,15 +885,7 @@ fn squared_button_sized(ui: &mut egui::Ui, text: &str, active: bool, accent: Col
     } else {
         Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22))
     };
-    let text_color = if active {
-        if accent.r() as u16 + accent.g() as u16 + accent.b() as u16 > 400 {
-            Color32::from_rgb(10, 15, 6)
-        } else {
-            Color32::WHITE
-        }
-    } else {
-        Color32::from_rgb(220, 220, 225)
-    };
+    let text_color = if active { text_on(accent) } else { Color32::from_rgb(220, 220, 225) };
     let sz = min_size.unwrap_or(Vec2::new(36.0, 26.0));
     let btn = egui::Button::new(egui::RichText::new(text).size(11.5).strong().color(text_color))
         .fill(fill)
@@ -744,6 +901,14 @@ fn pill_button(ui: &mut egui::Ui, text: &str, active: bool, accent: Color32) -> 
 }
 
 // Sleek Modern Switch Toggle
+/// Whether a custom widget should draw its highlight: when the pointer is
+/// over it, or when it holds keyboard focus. Widgets that sense clicks are
+/// focusable and activate with Space or Enter, so a hover-only highlight
+/// leaves keyboard users with no visible position.
+fn is_highlighted(resp: &egui::Response) -> bool {
+    resp.hovered() || resp.has_focus()
+}
+
 fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: Color32) -> egui::Response {
     let desired_size = egui::vec2(38.0, 20.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
@@ -762,6 +927,16 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: Color32) -> egui::Res
         };
         let stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28));
         ui.painter().rect(rect, CornerRadius::ZERO, bg_color, stroke, egui::StrokeKind::Inside);
+        // Hover or keyboard focus draws a ring outside the switch, against
+        // the dark panel, so it stays visible whatever the accent fill is.
+        if is_highlighted(&response) {
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                CornerRadius::ZERO,
+                Stroke::new(1.5_f32, Color32::from_rgb(220, 225, 230)),
+                egui::StrokeKind::Outside,
+            );
+        }
         let knob_w = rect.height() - 4.0;
         let knob_x = egui::lerp((rect.left() + 2.0)..=(rect.right() - knob_w - 2.0), how_on);
         let knob_rect = egui::Rect::from_min_size(egui::pos2(knob_x, rect.top() + 2.0), egui::vec2(knob_w, knob_w));
@@ -925,6 +1100,44 @@ fn draw_stream_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, is
 }
 
 // GPU Screen Recorder 1:1 Action Card Renderer
+/// One of the square buttons beside the HUD cards. `icon` draws into the
+/// button in the colour it is handed.
+fn render_aux_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    accent: Color32,
+    tooltip: &str,
+    icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
+) -> bool {
+    let resp = ui.allocate_rect(rect, egui::Sense::click()).on_hover_text(tooltip);
+    let hovered = is_highlighted(&resp);
+    let painter = ui.painter();
+    if hovered {
+        painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
+        painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
+    } else {
+        painter.rect_filled(rect, CornerRadius::ZERO, theme::HUD_TILE);
+    }
+    icon(painter, rect.center(), if hovered { accent } else { Color32::WHITE });
+    resp.clicked()
+}
+
+/// Saved clips: one frame behind another, with a play mark.
+fn draw_gallery_icon(painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32) {
+    let frame = Vec2::new(size * 0.80, size * 0.58);
+    let back = egui::Rect::from_center_size(center + Vec2::new(size * 0.10, -size * 0.11), frame);
+    let front = egui::Rect::from_center_size(center + Vec2::new(-size * 0.10, size * 0.11), frame);
+    painter.rect_stroke(back, CornerRadius::ZERO, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
+    painter.rect_filled(front, CornerRadius::ZERO, color);
+    let c = front.center();
+    let r = size * 0.14;
+    painter.add(egui::epaint::PathShape::convex_polygon(
+        vec![c + Vec2::new(-r * 0.7, -r), c + Vec2::new(r, 0.0), c + Vec2::new(-r * 0.7, r)],
+        Color32::from_rgb(10, 12, 16),
+        Stroke::NONE,
+    ));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_gsr_card(
     ui: &mut egui::Ui,
@@ -936,9 +1149,10 @@ fn render_gsr_card(
     is_active: bool,
     dropdown_open: bool,
     accent: Color32,
+    active_tint: Color32,
 ) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click());
-    let hovered = resp.hovered();
+    let hovered = is_highlighted(&resp);
     let painter = ui.painter();
 
     // 1. Background fill & outlines
@@ -952,8 +1166,7 @@ fn render_gsr_card(
         painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0, 0, 0));
         painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
     } else {
-        // Translucent dark background (Color(0, 0, 0, 180))
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 180));
+        painter.rect_filled(rect, CornerRadius::ZERO, theme::HUD_TILE);
     }
 
     // 2. Title text (top margin ~18px, bold sans, white)
@@ -967,7 +1180,7 @@ fn render_gsr_card(
     );
 
     // 3. Center Icon (height ~88px, tinted to accent if active, else white)
-    let icon_tint = if is_active { accent } else { Color32::WHITE };
+    let icon_tint = if is_active { active_tint } else { Color32::WHITE };
     if let Some(tex) = icon_tex {
         draw_texture_centered(painter, tex, rect.center(), rect.height() * 0.42, icon_tint);
     } else {
@@ -976,7 +1189,7 @@ fn render_gsr_card(
 
     // 4. Description/Status text (bottom margin ~18px, accent if active, else #969696)
     let status_pos = egui::pos2(rect.center().x, rect.bottom() - rect.height() * 0.085 - 4.0);
-    let status_color = if is_active { accent } else { Color32::from_rgb(150, 150, 150) };
+    let status_color = if is_active { readable_accent(active_tint) } else { theme::TEXT_FAINT };
     painter.text(
         status_pos,
         egui::Align2::CENTER_CENTER,
@@ -1015,7 +1228,7 @@ fn render_dropdown_item(
     is_last: bool,
 ) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click());
-    let hovered = resp.hovered();
+    let hovered = is_highlighted(&resp);
     let painter = ui.painter();
 
     let inner_rect = rect.shrink2(Vec2::new(2.0, 1.0));
@@ -1048,9 +1261,10 @@ fn render_dropdown_item(
 
     // Right Hotkey badge
     if let Some(hk) = hotkey && !hk.trim().is_empty() {
-        let badge_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - 36.0, rect.center().y),
-            Vec2::new(54.0, 20.0),
+        let text_w = painter.layout_no_wrap(hk.to_string(), FontId::proportional(10.5), Color32::WHITE).size().x;
+        let badge_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - 10.0 - text_w - 14.0, rect.center().y - 10.0),
+            egui::pos2(rect.right() - 10.0, rect.center().y + 10.0),
         );
         painter.rect_filled(badge_rect, CornerRadius::ZERO, Color32::from_rgb(12, 14, 18));
         painter.rect_stroke(badge_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, Color32::from_rgb(36, 42, 52)), egui::StrokeKind::Inside);
@@ -1059,7 +1273,7 @@ fn render_dropdown_item(
             egui::Align2::CENTER_CENTER,
             hk,
             FontId::proportional(10.5),
-            if hovered { accent } else { Color32::from_rgb(175, 180, 190) },
+            if hovered { readable_accent(accent) } else { Color32::from_rgb(175, 180, 190) },
         );
     }
 
@@ -1105,6 +1319,10 @@ pub struct ScytheOverlayApp {
     config: ScytheConfig,
     status: DaemonStatus,
     daemon_connected: bool,
+    /// When the recorder last answered, in seconds since the overlay opened.
+    last_status_time: Option<f64>,
+    /// The Delete button in the clips window has been pressed once.
+    delete_armed: bool,
     current_view: ShadowPlayView,
     replay_dropdown_open: bool,
     record_dropdown_open: bool,
@@ -1270,6 +1488,8 @@ impl ScytheOverlayApp {
             config,
             status: DaemonStatus::default(),
             daemon_connected: false,
+            last_status_time: None,
+            delete_armed: false,
             current_view: ShadowPlayView::MainHud,
             replay_dropdown_open: false,
             record_dropdown_open: false,
@@ -1512,8 +1732,10 @@ impl ScytheOverlayApp {
         self.clips = scan_recordings(&self.output_dir);
     }
 
-    fn poll_async_events(&mut self) {
+    /// `now` is the time in seconds since the overlay opened.
+    fn poll_async_events(&mut self, now: f64) {
         while let Ok(s) = self.status_rx.try_recv() {
+            self.last_status_time = Some(now);
             let target_mic = s.mic_level_peak;
             let target_sys = s.system_level_peak;
             self.mic_vu = if target_mic > self.mic_vu {
@@ -1573,6 +1795,7 @@ impl ScytheOverlayApp {
                 stop: load_embedded_png(ctx, "gsr_stop", include_bytes!("../assets/images/stop.png")),
                 save: load_embedded_png(ctx, "gsr_save", include_bytes!("../assets/images/save.png")),
                 settings_large: load_embedded_png(ctx, "gsr_settings_large", include_bytes!("../assets/images/settings.png")),
+                logo: load_embedded_png(ctx, "scythe_logo", LOGO_PNG),
             });
         }
     }
@@ -1630,12 +1853,16 @@ impl ScytheOverlayApp {
         match self.current_view {
             ShadowPlayView::MainHud => {
                 let logo_center = egui::pos2(top_left.x + 28.0, top_left.y + 24.0);
-                draw_scythe_icon(ui.painter(), logo_center, 26.0, accent);
+                if let Some(tex) = &self.textures {
+                    draw_texture_centered(ui.painter(), &tex.logo, logo_center, 30.0, Color32::WHITE);
+                } else {
+                    draw_scythe_icon(ui.painter(), logo_center, 26.0, accent);
+                }
             }
             _ => {
                 let back_rect = egui::Rect::from_min_size(egui::pos2(top_left.x + 12.0, top_left.y + 10.0), Vec2::new(88.0, 28.0));
                 let back_resp = ui.allocate_rect(back_rect, egui::Sense::click());
-                let back_hov = back_resp.hovered();
+                let back_hov = is_highlighted(&back_resp);
 
                 let bg = if back_hov {
                     Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 32)
@@ -1654,7 +1881,7 @@ impl ScytheOverlayApp {
                     egui::Align2::CENTER_CENTER,
                     "< BACK",
                     FontId::proportional(11.5),
-                    if back_hov { accent } else { Color32::WHITE },
+                    if back_hov { readable_accent(accent) } else { Color32::WHITE },
                 );
 
                 if back_resp.clicked() {
@@ -1672,7 +1899,7 @@ impl ScytheOverlayApp {
             ShadowPlayView::StreamSettings => "Livestream",
             ShadowPlayView::GlobalSettings => "Settings",
             ShadowPlayView::ScreenshotSettings => "Screenshot",
-            ShadowPlayView::Gallery => "Recordings Gallery",
+            ShadowPlayView::Gallery => "Clips",
         };
         ui.painter().text(
             egui::pos2(top_left.x + screen_w * 0.5, top_left.y + 24.0),
@@ -1689,7 +1916,7 @@ impl ScytheOverlayApp {
             Vec2::new(close_size, close_size),
         );
         let close_resp = ui.allocate_rect(close_rect, egui::Sense::click());
-        let close_hov = close_resp.hovered();
+        let close_hov = is_highlighted(&close_resp);
 
         let painter = ui.painter();
         if close_hov {
@@ -1737,14 +1964,18 @@ impl ScytheOverlayApp {
         let left_pad = ((screen_w - total_cards_w) / 2.0).max(10.0);
         let top_pad = ((screen_h * 0.25) - card_h * 0.5).max(64.0);
 
-        let aux_size = 70.0_f32;
+        // Three square buttons that together are as tall as a card.
+        let aux_size = 64.0_f32;
+        let aux_gap_y = 9.0_f32;
         let aux_gap = 23.0_f32;
         let aux_x = left_pad + total_cards_w + aux_gap;
 
+        let offline = recorder_is_offline(self.last_status_time, ctx.input(|i| i.time));
         let any_dropdown_open = self.replay_dropdown_open || self.record_dropdown_open || self.stream_dropdown_open;
+        let below_cards = if any_dropdown_open { 130.0 } else if offline { 56.0 } else { 0.0 };
         let hud_rect = egui::Rect::from_min_max(
             egui::pos2(left_pad, top_pad),
-            egui::pos2(aux_x + aux_size, top_pad + card_h + if any_dropdown_open { 230.0 } else { 0.0 }),
+            egui::pos2(aux_x + aux_size, top_pad + card_h + below_cards),
         );
         self.panel_rect = hud_rect;
 
@@ -1761,11 +1992,15 @@ impl ScytheOverlayApp {
         let tex_settings_small = textures.as_ref().map(|t| &t.settings_small);
         let tex_settings_xs = textures.as_ref().map(|t| &t.settings_extra_small);
         let tex_play = textures.as_ref().map(|t| &t.play);
-        let tex_pause = textures.as_ref().map(|t| &t.pause);
         let tex_stop = textures.as_ref().map(|t| &t.stop);
         let tex_save = textures.as_ref().map(|t| &t.save);
 
         // Card 0: Instant Replay
+        let replay_status_str = if is_replay_active {
+            format!("On, last {}", duration_label(self.config.replay_duration_sec))
+        } else {
+            "Off".to_string()
+        };
         let c0_clicked = render_gsr_card(
             ui,
             card0_rect,
@@ -1774,9 +2009,10 @@ impl ScytheOverlayApp {
             |painter, center| {
                 draw_replay_icon(painter, center, 24.0, is_replay_active, accent);
             },
-            if is_replay_active { "Turned on" } else { "Off" },
+            &replay_status_str,
             is_replay_active,
             self.replay_dropdown_open,
+            accent,
             accent,
         );
         if c0_clicked {
@@ -1787,9 +2023,7 @@ impl ScytheOverlayApp {
 
         // Card 1: Record
         let rec_status_str = if is_recording {
-            let mins = rec_dur / 60;
-            let secs = rec_dur % 60;
-            format!("Recording {:02}:{:02}", mins, secs)
+            format!("Recording {}", clock_label(rec_dur as f32))
         } else {
             "Not recording".to_string()
         };
@@ -1805,6 +2039,7 @@ impl ScytheOverlayApp {
             is_recording,
             self.record_dropdown_open,
             accent,
+            theme::RECORD,
         );
         if c1_clicked {
             self.record_dropdown_open = !self.record_dropdown_open;
@@ -1812,17 +2047,13 @@ impl ScytheOverlayApp {
             self.stream_dropdown_open = false;
         }
 
+        // Card 2: Livestream
         let is_streaming = self.status.is_streaming;
-        let stream_dur = self.status.streaming_duration_sec;
         let stream_status_str = if is_streaming {
-            let mins = stream_dur / 60;
-            let secs = stream_dur % 60;
-            format!("Streaming {:02}:{:02}", mins, secs)
+            format!("Live {}", clock_label(self.status.streaming_duration_sec as f32))
         } else {
             "Not streaming".to_string()
         };
-
-        // Card 2: Livestream
         let c2_clicked = render_gsr_card(
             ui,
             card2_rect,
@@ -1835,6 +2066,7 @@ impl ScytheOverlayApp {
             is_streaming,
             self.stream_dropdown_open,
             accent,
+            theme::RECORD,
         );
         if c2_clicked {
             self.stream_dropdown_open = !self.stream_dropdown_open;
@@ -1842,55 +2074,87 @@ impl ScytheOverlayApp {
             self.record_dropdown_open = false;
         }
 
-        // Auxiliary buttons (Screenshot & Settings)
-        let aux_top_y = top_pad + (card_h - 2.0 * aux_size - 10.0) * 0.5;
-        let aux_screenshot_rect = egui::Rect::from_min_size(egui::pos2(aux_x, aux_top_y), Vec2::new(aux_size, aux_size));
-        let aux_settings_rect = egui::Rect::from_min_size(egui::pos2(aux_x, aux_top_y + aux_size + 10.0), Vec2::new(aux_size, aux_size));
+        // Square buttons beside the cards: screenshot, clips, settings.
+        let aux_rect = |i: usize| {
+            egui::Rect::from_min_size(
+                egui::pos2(aux_x, top_pad + i as f32 * (aux_size + aux_gap_y)),
+                Vec2::new(aux_size, aux_size),
+            )
+        };
+        let screenshot_clicked = render_aux_button(ui, aux_rect(0), accent, "Take a screenshot", |painter, center, tint| {
+            if let Some(tex) = tex_screenshot {
+                draw_texture_centered(painter, tex, center, 30.0, tint);
+            }
+        });
+        let clips_clicked = render_aux_button(ui, aux_rect(1), accent, "Clips", |painter, center, tint| {
+            draw_gallery_icon(painter, center, 30.0, tint);
+        });
+        let settings_clicked = render_aux_button(ui, aux_rect(2), accent, "Settings", |painter, center, tint| {
+            if let Some(tex) = tex_settings_small {
+                draw_texture_centered(painter, tex, center, 30.0, tint);
+            }
+        });
 
-        // Screenshot auxiliary button
-        let sc_resp = ui.allocate_rect(aux_screenshot_rect, egui::Sense::click());
-        let sc_hov = sc_resp.hovered();
-        let set_resp = ui.allocate_rect(aux_settings_rect, egui::Sense::click());
-        let set_hov = set_resp.hovered();
-
-        let p = ui.painter();
-        if sc_hov {
-            p.rect_filled(aux_screenshot_rect, CornerRadius::ZERO, Color32::from_rgb(0, 0, 0));
-            p.rect_stroke(aux_screenshot_rect, CornerRadius::ZERO, Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
-        } else {
-            p.rect_filled(aux_screenshot_rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 180));
+        if screenshot_clicked {
+            self.take_screenshot();
         }
-        if let Some(tex) = tex_screenshot {
-            draw_texture_centered(p, tex, aux_screenshot_rect.center(), 32.0, if sc_hov { accent } else { Color32::WHITE });
+        if clips_clicked {
+            self.refresh_clips();
+            self.switch_view(ShadowPlayView::Gallery, ctx);
         }
-
-        if set_hov {
-            p.rect_filled(aux_settings_rect, CornerRadius::ZERO, Color32::from_rgb(0, 0, 0));
-            p.rect_stroke(aux_settings_rect, CornerRadius::ZERO, Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
-        } else {
-            p.rect_filled(aux_settings_rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 180));
-        }
-        if let Some(tex) = tex_settings_small {
-            draw_texture_centered(p, tex, aux_settings_rect.center(), 32.0, if set_hov { accent } else { Color32::WHITE });
-        }
-
-        if sc_resp.clicked() {
-            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
-            let fname = format!("Screenshot_{}.png", now);
-            let out_path = PathBuf::from(&self.output_dir).join(&fname);
-            let _ = std::process::Command::new("grim").arg(&out_path).spawn();
-            self.show_hud_notification("SCREENSHOT", &format!("Saved to {}", fname), crate::overlay::ToastIcon::Screenshot);
-        }
-
-        if set_resp.clicked() {
-            self.replay_dropdown_open = false;
-            self.record_dropdown_open = false;
-            self.stream_dropdown_open = false;
+        if settings_clicked {
             self.switch_view(ShadowPlayView::Settings(SettingsTab::General), ctx);
         }
 
-        // Dropdown menus with rolldown/swipe animation and smooth background blur
+        // Nothing on the HUD works without the recorder, so say so.
+        if offline {
+            let strip = egui::Rect::from_min_size(
+                egui::pos2(left_pad, top_pad + card_h + 8.0),
+                Vec2::new(total_cards_w, 44.0),
+            );
+            let start_rect = egui::Rect::from_min_size(
+                egui::pos2(strip.right() - 138.0, strip.top() + 8.0),
+                Vec2::new(130.0, 28.0),
+            );
+            let start_resp = ui.allocate_rect(start_rect, egui::Sense::click());
+            let start_hov = is_highlighted(&start_resp);
+            let painter = ui.painter();
+            painter.rect_filled(strip, CornerRadius::ZERO, theme::HUD_TILE);
+            painter.rect_filled(
+                egui::Rect::from_min_size(strip.min, Vec2::new(3.0, strip.height())),
+                CornerRadius::ZERO,
+                theme::RECORD,
+            );
+            painter.text(
+                egui::pos2(strip.left() + 16.0, strip.center().y),
+                egui::Align2::LEFT_CENTER,
+                "The recorder is not running.",
+                FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+            painter.rect(
+                start_rect,
+                CornerRadius::ZERO,
+                if start_hov { Color32::BLACK } else { theme::ROW },
+                Stroke::new(1.0_f32, if start_hov { accent } else { theme::WINDOW_STROKE }),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                start_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Start recorder",
+                FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+            if start_resp.clicked() {
+                spawn_daemon_process();
+            }
+        }
+
+        // Menus under the cards. Wider than a card, so a hotkey fits
+        // beside its label.
         let item_h = 36.0_f32;
+        let menu_w = 250.0_f32;
         let anim_replay = ui.ctx().animate_bool(ui.make_persistent_id("anim_replay_dropdown"), self.replay_dropdown_open);
         let anim_record = ui.ctx().animate_bool(ui.make_persistent_id("anim_record_dropdown"), self.record_dropdown_open);
         let anim_stream = ui.ctx().animate_bool(ui.make_persistent_id("anim_stream_dropdown"), self.stream_dropdown_open);
@@ -1899,29 +2163,26 @@ impl ScytheOverlayApp {
             ctx.request_repaint();
         }
 
-        // Instant Replay dropdown
+        // Instant Replay menu
         if anim_replay > 0.001 {
             let ease = 1.0 - (1.0 - anim_replay).powi(3);
             let drop_y = card0_rect.bottom() + 4.0;
-            let full_h = item_h * 5.0;
-            let cur_h = full_h * ease;
-            let frame_rect = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y), Vec2::new(card_w, cur_h));
+            let frame_rect = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y), Vec2::new(menu_w, item_h * 3.0 * ease));
             draw_dropdown_frame(ui.painter(), frame_rect, accent);
 
-            let clip_rect = frame_rect;
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(clip_rect), |ui| {
-                ui.set_clip_rect(clip_rect);
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
+                ui.set_clip_rect(frame_rect);
                 let slide_offset = (1.0 - ease) * -12.0;
-
-                let r0 = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y + slide_offset), Vec2::new(card_w, item_h));
-                let r1 = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y + item_h + slide_offset), Vec2::new(card_w, item_h));
-                let r2 = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y + item_h * 2.0 + slide_offset), Vec2::new(card_w, item_h));
-                let r3 = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y + item_h * 3.0 + slide_offset), Vec2::new(card_w, item_h));
-                let r4 = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y + item_h * 4.0 + slide_offset), Vec2::new(card_w, item_h));
+                let row = |i: usize| {
+                    egui::Rect::from_min_size(
+                        egui::pos2(frame_rect.left(), drop_y + item_h * i as f32 + slide_offset),
+                        Vec2::new(menu_w, item_h),
+                    )
+                };
 
                 let toggle_title = if is_replay_active { "Turn off" } else { "Turn on" };
                 let toggle_icon = if is_replay_active { tex_stop } else { tex_play };
-                if render_dropdown_item(ui, r0, toggle_title, None, toggle_icon, accent, false) {
+                if render_dropdown_item(ui, row(0), toggle_title, None, toggle_icon, accent, false) {
                     let mut cfg = ScytheConfig::load();
                     cfg.replay_enabled = !cfg.replay_enabled;
                     let _ = cfg.save();
@@ -1931,114 +2192,89 @@ impl ScytheOverlayApp {
                     self.replay_dropdown_open = false;
                 }
 
-                let save_hk = self.config.save_hotkey.trim();
-                let save_hk_opt = if save_hk.is_empty() { None } else { Some(save_hk) };
-                if render_dropdown_item(ui, r1, "Save Replay", save_hk_opt, tex_save, accent, false) {
+                let save_hk = self.config.save_hotkey.trim().to_string();
+                let save_hk_opt = if save_hk.is_empty() { None } else { Some(save_hk.as_str()) };
+                if render_dropdown_item(ui, row(1), "Save replay", save_hk_opt, tex_save, accent, false) {
                     if is_replay_active {
                         async_send_command(Command::SaveReplay);
-                        self.show_hud_notification("INSTANT REPLAY", "Saved to Videos", crate::overlay::ToastIcon::Replay);
+                        let saved_to = format!("Saved to {}", folder_label(&self.output_dir));
+                        self.show_hud_notification("INSTANT REPLAY", &saved_to, crate::overlay::ToastIcon::Replay);
                     } else {
                         self.show_hud_notification("INSTANT REPLAY", "Replay is turned off", crate::overlay::ToastIcon::Error);
                     }
                     self.replay_dropdown_open = false;
                 }
 
-                if render_dropdown_item(ui, r2, "Save 1 min", None, tex_save, accent, false) {
-                    if is_replay_active {
-                        async_send_command(Command::SaveReplay);
-                        self.show_hud_notification("INSTANT REPLAY", "Saved 1 min replay", crate::overlay::ToastIcon::Replay);
-                    } else {
-                        self.show_hud_notification("INSTANT REPLAY", "Replay is turned off", crate::overlay::ToastIcon::Error);
-                    }
-                    self.replay_dropdown_open = false;
-                }
-
-                if render_dropdown_item(ui, r3, "Save 10 min", None, tex_save, accent, false) {
-                    if is_replay_active {
-                        async_send_command(Command::SaveReplay);
-                        self.show_hud_notification("INSTANT REPLAY", "Saved 10 min replay", crate::overlay::ToastIcon::Replay);
-                    } else {
-                        self.show_hud_notification("INSTANT REPLAY", "Replay is turned off", crate::overlay::ToastIcon::Error);
-                    }
-                    self.replay_dropdown_open = false;
-                }
-
-                if render_dropdown_item(ui, r4, "Settings", None, tex_settings_xs, accent, true) {
+                if render_dropdown_item(ui, row(2), "Settings", None, tex_settings_xs, accent, true) {
                     self.switch_view(ShadowPlayView::Settings(SettingsTab::Replay), ctx);
                 }
             });
         }
 
-        // Record dropdown
+        // Record menu
         if anim_record > 0.001 {
             let ease = 1.0 - (1.0 - anim_record).powi(3);
             let drop_y = card1_rect.bottom() + 4.0;
-            let full_h = item_h * 3.0;
-            let cur_h = full_h * ease;
-            let frame_rect = egui::Rect::from_min_size(egui::pos2(card1_rect.left(), drop_y), Vec2::new(card_w, cur_h));
+            let frame_rect = egui::Rect::from_min_size(egui::pos2(card1_rect.left(), drop_y), Vec2::new(menu_w, item_h * 2.0 * ease));
             draw_dropdown_frame(ui.painter(), frame_rect, accent);
 
-            let clip_rect = frame_rect;
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(clip_rect), |ui| {
-                ui.set_clip_rect(clip_rect);
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
+                ui.set_clip_rect(frame_rect);
                 let slide_offset = (1.0 - ease) * -12.0;
+                let row = |i: usize| {
+                    egui::Rect::from_min_size(
+                        egui::pos2(frame_rect.left(), drop_y + item_h * i as f32 + slide_offset),
+                        Vec2::new(menu_w, item_h),
+                    )
+                };
 
-                let r0 = egui::Rect::from_min_size(egui::pos2(card1_rect.left(), drop_y + slide_offset), Vec2::new(card_w, item_h));
-                let r1 = egui::Rect::from_min_size(egui::pos2(card1_rect.left(), drop_y + item_h + slide_offset), Vec2::new(card_w, item_h));
-                let r2 = egui::Rect::from_min_size(egui::pos2(card1_rect.left(), drop_y + item_h * 2.0 + slide_offset), Vec2::new(card_w, item_h));
-
-                let rec_toggle_title = if is_recording { "Stop Recording" } else { "Start Recording" };
+                let rec_toggle_title = if is_recording { "Stop recording" } else { "Start recording" };
                 let rec_toggle_icon = if is_recording { tex_stop } else { tex_play };
-                let rec_hk = self.config.record_hotkey.trim();
-                let rec_hk_opt = if rec_hk.is_empty() { None } else { Some(rec_hk) };
-                if render_dropdown_item(ui, r0, rec_toggle_title, rec_hk_opt, rec_toggle_icon, accent, false) {
+                let rec_hk = self.config.record_hotkey.trim().to_string();
+                let rec_hk_opt = if rec_hk.is_empty() { None } else { Some(rec_hk.as_str()) };
+                if render_dropdown_item(ui, row(0), rec_toggle_title, rec_hk_opt, rec_toggle_icon, accent, false) {
                     async_send_command(Command::ToggleRecording);
                     if is_recording {
-                        self.show_hud_notification("RECORDING", "Recording saved", crate::overlay::ToastIcon::Save);
+                        let saved_to = format!("Saved to {}", folder_label(&self.output_dir));
+                        self.show_hud_notification("RECORDING", &saved_to, crate::overlay::ToastIcon::Save);
                     } else {
                         self.show_hud_notification("RECORDING", "Recording started", crate::overlay::ToastIcon::Record);
                     }
                     self.record_dropdown_open = false;
                 }
 
-                let pause_hk = self.config.pause_hotkey.trim();
-                let pause_hk_opt = if pause_hk.is_empty() { None } else { Some(pause_hk) };
-                if render_dropdown_item(ui, r1, "Pause", pause_hk_opt, tex_pause, accent, false) {
-                    self.record_dropdown_open = false;
-                }
-
-                if render_dropdown_item(ui, r2, "Settings", None, tex_settings_xs, accent, true) {
+                if render_dropdown_item(ui, row(1), "Settings", None, tex_settings_xs, accent, true) {
                     self.switch_view(ShadowPlayView::Settings(SettingsTab::Record), ctx);
                 }
             });
         }
 
-        // Livestream dropdown
+        // Livestream menu
         if anim_stream > 0.001 {
             let ease = 1.0 - (1.0 - anim_stream).powi(3);
             let drop_y = card2_rect.bottom() + 4.0;
-            let full_h = item_h * 2.0;
-            let cur_h = full_h * ease;
-            let frame_rect = egui::Rect::from_min_size(egui::pos2(card2_rect.left(), drop_y), Vec2::new(card_w, cur_h));
+            let frame_rect = egui::Rect::from_min_size(egui::pos2(card2_rect.left(), drop_y), Vec2::new(menu_w, item_h * 2.0 * ease));
             draw_dropdown_frame(ui.painter(), frame_rect, accent);
 
-            let clip_rect = frame_rect;
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(clip_rect), |ui| {
-                ui.set_clip_rect(clip_rect);
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
+                ui.set_clip_rect(frame_rect);
                 let slide_offset = (1.0 - ease) * -12.0;
+                let row = |i: usize| {
+                    egui::Rect::from_min_size(
+                        egui::pos2(frame_rect.left(), drop_y + item_h * i as f32 + slide_offset),
+                        Vec2::new(menu_w, item_h),
+                    )
+                };
 
-                let r0 = egui::Rect::from_min_size(egui::pos2(card2_rect.left(), drop_y + slide_offset), Vec2::new(card_w, item_h));
-                let r1 = egui::Rect::from_min_size(egui::pos2(card2_rect.left(), drop_y + item_h + slide_offset), Vec2::new(card_w, item_h));
-
-                let stream_toggle_title = if is_streaming { "Stop Streaming" } else { "Start Streaming" };
+                let stream_toggle_title = if is_streaming { "Stop streaming" } else { "Start streaming" };
                 let stream_toggle_icon = if is_streaming { tex_stop } else { tex_play };
-                if render_dropdown_item(ui, r0, stream_toggle_title, None, stream_toggle_icon, accent, false) {
+                if render_dropdown_item(ui, row(0), stream_toggle_title, None, stream_toggle_icon, accent, false) {
                     if is_streaming {
                         async_send_command(Command::StopStreaming);
                         self.status.is_streaming = false;
                         self.show_hud_notification("LIVESTREAM", "Stream stopped", crate::overlay::ToastIcon::Info);
                     } else if self.stream_key.trim().is_empty() {
-                        self.show_hud_notification("LIVESTREAM", "Stream key is empty. Configure in Settings.", crate::overlay::ToastIcon::Error);
+                        self.show_hud_notification("LIVESTREAM", "Add a stream key in Settings first", crate::overlay::ToastIcon::Error);
                     } else {
                         async_send_command(Command::StartStreaming);
                         self.status.is_streaming = true;
@@ -2047,7 +2283,7 @@ impl ScytheOverlayApp {
                     self.stream_dropdown_open = false;
                 }
 
-                if render_dropdown_item(ui, r1, "Settings", None, tex_settings_xs, accent, true) {
+                if render_dropdown_item(ui, row(1), "Settings", None, tex_settings_xs, accent, true) {
                     self.switch_view(ShadowPlayView::Settings(SettingsTab::Livestream), ctx);
                 }
             });
@@ -2059,18 +2295,9 @@ impl ScytheOverlayApp {
         let screen_h = ui.available_height();
 
         let is_compact_w = screen_w < 1400.0;
-        let is_compact_h = screen_h < 850.0;
 
-        let modal_w = if is_compact_w { 700.0_f32 } else { 780.0_f32 };
-        let modal_h = if is_compact_h { 480.0_f32 } else { 540.0_f32 };
-
-        let modal_x = ((screen_w - modal_w) * 0.5).floor();
-        let modal_y = (48.0 + (screen_h - 48.0 - modal_h) * 0.5).floor().max(52.0);
-
-        let modal_rect = egui::Rect::from_min_size(
-            egui::pos2(modal_x, modal_y),
-            egui::vec2(modal_w, modal_h),
-        );
+        let modal_rect = modal_rect_for(Vec2::new(screen_w, screen_h));
+        let (modal_w, modal_h) = (modal_rect.width(), modal_rect.height());
         self.panel_rect = modal_rect;
         let accent = self.accent_color();
 
@@ -2079,17 +2306,8 @@ impl ScytheOverlayApp {
         // 1. Sharp Window with Deep Realistic Drop Shadow (Zero sloppy roundness, NO top accent embed bar)
         draw_window_shadow(painter, modal_rect, 1.0);
 
-        painter.rect_filled(
-            modal_rect,
-            CornerRadius::ZERO,
-            Color32::from_rgb(21, 25, 30),
-        );
-        painter.rect_stroke(
-            modal_rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0_f32, Color32::from_rgb(40, 48, 60)),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(modal_rect, CornerRadius::ZERO, theme::WINDOW);
+        painter.rect_stroke(modal_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::WINDOW_STROKE), egui::StrokeKind::Inside);
 
         let sidebar_w = if is_compact_w { 180.0_f32 } else { 200.0_f32 };
         let sidebar_rect = egui::Rect::from_min_size(
@@ -2120,12 +2338,12 @@ impl ScytheOverlayApp {
                 ui.label(
                     egui::RichText::new(format!("Scythe v{}", crate::updater::CURRENT_VERSION))
                         .size(10.0)
-                        .color(Color32::from_rgb(100, 108, 120)),
+                        .color(theme::TEXT_FAINT),
                 );
                 ui.add_space(6.0);
                 let reset_resp = ui.add(
                     egui::Button::new(
-                        egui::RichText::new("Reset to Defaults")
+                        egui::RichText::new("Reset to defaults")
                             .size(11.5)
                             .color(Color32::from_rgb(180, 185, 190)),
                     )
@@ -2145,10 +2363,10 @@ impl ScytheOverlayApp {
                 ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     let tabs = [
                         (SettingsTab::Replay, "Instant Replay"),
-                        (SettingsTab::Record, "Normal Recording"),
-                        (SettingsTab::Livestream, "Broadcast LIVE"),
+                        (SettingsTab::Record, "Record"),
+                        (SettingsTab::Livestream, "Livestream"),
                         (SettingsTab::Screenshot, "Screenshot"),
-                        (SettingsTab::General, "General Settings"),
+                        (SettingsTab::General, "General"),
                     ];
 
                     let tab_btn_w = sidebar_inner.width();
@@ -2157,7 +2375,7 @@ impl ScytheOverlayApp {
                     for (tab, label) in tabs {
                         let is_active = self.active_settings_tab == tab;
                         let (btn_rect, btn_resp) = ui.allocate_exact_size(egui::vec2(tab_btn_w, tab_btn_h), egui::Sense::click());
-                        let is_hovered = btn_resp.hovered();
+                        let is_hovered = is_highlighted(&btn_resp);
 
                         let bg = if is_active {
                             Color32::from_rgb(28, 34, 42)
@@ -2218,11 +2436,11 @@ impl ScytheOverlayApp {
             // Header: Category Title + Close Button
             let header_h = 32.0_f32;
             let title = match self.active_settings_tab {
-                SettingsTab::Replay => "INSTANT REPLAY SETTINGS",
-                SettingsTab::Record => "NORMAL RECORDING SETTINGS",
-                SettingsTab::Livestream => "BROADCAST LIVE SETTINGS",
-                SettingsTab::Screenshot => "SCREENSHOT SETTINGS",
-                SettingsTab::General => "GENERAL SETTINGS",
+                SettingsTab::Replay => "Instant Replay",
+                SettingsTab::Record => "Record",
+                SettingsTab::Livestream => "Livestream",
+                SettingsTab::Screenshot => "Screenshot",
+                SettingsTab::General => "General",
             };
 
             ui.horizontal(|ui| {
@@ -2234,11 +2452,11 @@ impl ScytheOverlayApp {
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let done_clicked = squared_button_sized(ui, "Save & Close", true, accent, Some(egui::vec2(95.0, 26.0)));
+                    let done_clicked = squared_button_sized(ui, "Save and close", true, accent, Some(egui::vec2(116.0, 26.0)));
                     if done_clicked {
                         // switch_view applies the edits on the way out.
                         self.switch_view(ShadowPlayView::MainHud, ctx);
-                        self.show_hud_notification("SETTINGS", "Settings Saved & Applied!", crate::overlay::ToastIcon::Info);
+                        self.show_hud_notification("SETTINGS", "Settings saved", crate::overlay::ToastIcon::Info);
                     }
                 });
             });
@@ -2303,7 +2521,7 @@ impl ScytheOverlayApp {
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Sys Vol:").size(11.5).color(Color32::WHITE));
+                ui.label(egui::RichText::new("System").size(11.5).color(Color32::WHITE));
                 let mut sv = self.system_volume_pct;
                 let resp = ui.add(egui::Slider::new(&mut sv, 0..=150).suffix("%"));
                 if resp.changed() {
@@ -2315,7 +2533,7 @@ impl ScytheOverlayApp {
                     ScytheConfig::notify_daemon_reload();
                 }
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("Mic Vol:").size(11.5).color(Color32::WHITE));
+                ui.label(egui::RichText::new("Microphone").size(11.5).color(Color32::WHITE));
                 let mut mv = self.mic_volume_pct;
                 let resp = ui.add(egui::Slider::new(&mut mv, 0..=150).suffix("%"));
                 if resp.changed() {
@@ -2341,19 +2559,19 @@ impl ScytheOverlayApp {
             ui.separator();
             ui.add_space(6.0);
 
-            ui.label(egui::RichText::new("verify inputs").font(FontId::monospace(10.0)).color(Color32::from_rgb(102, 102, 102)));
+            ui.label(egui::RichText::new("Check that sound is being picked up").size(11.5).color(theme::TEXT_DIM));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if squared_button_sized(ui, if self.mic_test_active { "stop mic" } else { "test mic" }, self.mic_test_active, accent, Some(Vec2::new(110.0, 24.0))) {
+                if squared_button_sized(ui, if self.mic_test_active { "Stop microphone test" } else { "Test microphone" }, self.mic_test_active, accent, Some(Vec2::new(160.0, 24.0))) {
                     self.mic_test_active = !self.mic_test_active;
                 }
                 ui.add_space(8.0);
-                if squared_button_sized(ui, if self.sys_test_active { "stop sys" } else { "test sys" }, self.sys_test_active, accent, Some(Vec2::new(110.0, 24.0))) {
+                if squared_button_sized(ui, if self.sys_test_active { "Stop system audio test" } else { "Test system audio" }, self.sys_test_active, accent, Some(Vec2::new(170.0, 24.0))) {
                     self.sys_test_active = !self.sys_test_active;
                 }
                 if self.sys_test_active {
                     ui.add_space(8.0);
-                    if squared_button_sized(ui, "chime", false, accent, Some(Vec2::new(80.0, 24.0))) {
+                    if squared_button_sized(ui, "Play a chime", false, accent, Some(Vec2::new(100.0, 24.0))) {
                         std::thread::spawn(|| {
                             #[cfg(target_os = "linux")]
                             {
@@ -2462,7 +2680,7 @@ impl ScytheOverlayApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Replay duration in seconds:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
+                    ui.label(egui::RichText::new("Replay length:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                     ui.add_space(2.0);
                     numeric_input_box(ui, &mut self.replay_sec_input_str, &mut self.replay_sec, 5, 1800, 10, "sec", accent);
                 });
@@ -2470,37 +2688,35 @@ impl ScytheOverlayApp {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Output:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                     ui.add_space(2.0);
-                    ui.label(egui::RichText::new("MP4 / H.264 + OPUS").font(FontId::monospace(10.5)).color(Color32::from_rgb(140, 150, 165)));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "MP4, {} video, {} audio",
+                            video_codec_label(&self.video_codec),
+                            if self.config.audio_codec == "aac" { "AAC" } else { "Opus" }
+                        ))
+                        .size(11.5)
+                        .color(theme::TEXT_FAINT),
+                    );
                 });
             });
 
-            let mins = self.replay_sec / 60;
-            let secs = self.replay_sec % 60;
             let est_mb = ((self.replay_sec as f64) * (self.bitrate_mbps as f64 * 1000.0)) / 8192.0;
             ui.add_space(8.0);
             ui.label(
-                egui::RichText::new(format!("Estimated video max file size in RAM: {:.2}MB.  (Duration: {:02}h:{:02}m:{:02}s)", est_mb, mins / 60, mins % 60, secs))
+                egui::RichText::new(format!("Holds the last {} in about {:.0} MB of RAM.", duration_label(self.replay_sec), est_mb))
                     .size(11.0)
                     .color(Color32::from_rgb(150, 155, 165)),
             );
             ui.label(
-                egui::RichText::new("Change video bitrate or replay duration to change file size.")
+                egui::RichText::new("Set by the replay length and the video bitrate.")
                     .size(10.0)
-                    .color(Color32::from_rgb(115, 120, 130)),
+                    .color(theme::TEXT_FAINT),
             );
         });
 
         ui.add_space(10.0);
 
         render_section_card(ui, "General", accent, |ui| {
-            ui.horizontal(|ui| {
-                let mut rrs = self.restart_replay_on_save;
-                if toggle_switch(ui, &mut rrs, accent).changed() {
-                    self.restart_replay_on_save = rrs;
-                }
-                ui.label(egui::RichText::new("Restart replay on save").size(11.5).color(Color32::WHITE));
-            });
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let mut lp = self.record_low_power;
                 if toggle_switch(ui, &mut lp, accent).changed() {
@@ -2525,7 +2741,7 @@ impl ScytheOverlayApp {
                 });
                 ui.add_space(20.0);
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Video bitrate (Kbps):").size(11.5).color(Color32::from_rgb(180, 185, 190)));
+                    ui.label(egui::RichText::new("Video bitrate:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                     ui.add_space(2.0);
                     numeric_input_box(ui, &mut self.bitrate_input_str, &mut self.bitrate_mbps, 5, 150, 5, "Mbps", accent);
                 });
@@ -2620,7 +2836,7 @@ impl ScytheOverlayApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Video bitrate (Kbps):").size(11.5).color(Color32::from_rgb(180, 185, 190)));
+                    ui.label(egui::RichText::new("Video bitrate:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                     ui.add_space(2.0);
                     numeric_input_box(ui, &mut self.bitrate_input_str, &mut self.bitrate_mbps, 5, 150, 5, "Mbps", accent);
                 });
@@ -2683,16 +2899,6 @@ impl ScytheOverlayApp {
     }
 
     fn render_tab_livestream(&mut self, ui: &mut egui::Ui, accent: Color32) {
-        render_section_card(ui, "Capture", accent, |ui| {
-            ui.label(egui::RichText::new("Capture source:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                let _ = squared_button(ui, "Focused monitor", true, accent);
-            });
-        });
-
-        ui.add_space(10.0);
-
         render_section_card(ui, "Streaming info", accent, |ui| {
             let services = ["Twitch", "YouTube", "Kick", "Custom RTMP"];
             ui.horizontal(|ui| {
@@ -2730,7 +2936,7 @@ impl ScytheOverlayApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Video bitrate (Kbps):").size(11.5).color(Color32::from_rgb(180, 185, 190)));
+                    ui.label(egui::RichText::new("Video bitrate:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                     ui.add_space(2.0);
                     numeric_input_box(ui, &mut self.bitrate_input_str, &mut self.bitrate_mbps, 2, 25, 1, "Mbps", accent);
                 });
@@ -2805,15 +3011,15 @@ impl ScytheOverlayApp {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Screenshot shortcut:").size(11.5).color(Color32::WHITE));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(&self.config.screenshot_hotkey).font(FontId::monospace(11.5)).color(accent));
+                    ui.label(egui::RichText::new(&self.config.screenshot_hotkey).font(FontId::monospace(11.5)).color(readable_accent(accent)));
                 });
             });
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("CLI command:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
+                ui.label(egui::RichText::new("Command:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("scythe-ui --screenshot").font(FontId::monospace(11.0)).color(Color32::from_rgb(160, 200, 255)));
+                ui.label(egui::RichText::new("scythe --screenshot").font(FontId::monospace(11.0)).color(Color32::from_rgb(160, 200, 255)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button_sized(ui, "Take Screenshot", true, accent, Some(egui::vec2(130.0, 26.0))) {
                         self.take_screenshot();
@@ -2825,16 +3031,7 @@ impl ScytheOverlayApp {
 
     fn render_tab_general(&mut self, ui: &mut egui::Ui, accent: Color32) {
         render_section_card(ui, "Interface Accent Theme", accent, |ui| {
-            let palettes: [(&str, &str, Color32); 8] = [
-                ("amd", "AMD Red", Color32::from_rgb(221, 0, 49)),
-                ("nvidia", "NVIDIA Green", Color32::from_rgb(118, 185, 0)),
-                ("intel", "Intel Blue", Color32::from_rgb(8, 109, 183)),
-                ("blue", "Charming Blue", Color32::from_rgb(56, 189, 248)),
-                ("green", "Emerald Green", Color32::from_rgb(34, 197, 94)),
-                ("yellow", "Solar Yellow", Color32::from_rgb(250, 204, 21)),
-                ("purple", "Royal Purple", Color32::from_rgb(168, 85, 247)),
-                ("pink", "Neon Pink", Color32::from_rgb(244, 63, 94)),
-            ];
+            let palettes = ACCENT_PALETTE;
 
             let total_w = ui.available_width();
             let gap = 6.0_f32;
@@ -2852,7 +3049,7 @@ impl ScytheOverlayApp {
                     for &(id, name, col) in chunk {
                         let is_sel = self.config.accent_color.to_lowercase() == id;
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(btn_w, btn_h), egui::Sense::click());
-                        let is_hovered = resp.hovered();
+                        let is_hovered = is_highlighted(&resp);
 
                         let bg = if is_sel {
                             col
@@ -2907,7 +3104,7 @@ impl ScytheOverlayApp {
                 (KeybindAction::Menu, "Menu Overlay", &self.config.menu_hotkey),
                 (KeybindAction::SaveReplay, "Save Instant Replay", &self.config.save_hotkey),
                 (KeybindAction::ToggleRecord, "Start / Stop Record", &self.config.record_hotkey),
-                (KeybindAction::PauseRecord, "Pause / Resume Record", &self.config.pause_hotkey),
+                (KeybindAction::PauseRecord, "Start / Stop Record (second key)", &self.config.pause_hotkey),
                 (KeybindAction::Screenshot, "Take Screenshot", &self.config.screenshot_hotkey),
                 (KeybindAction::ToggleCursor, "Toggle Mouse Cursor", &self.config.cursor_hotkey),
                 (KeybindAction::MuteMic, "Mute / Unmute Microphone", &self.config.mute_mic_hotkey),
@@ -2942,13 +3139,16 @@ impl ScytheOverlayApp {
                     egui::RichText::new("Listening... Press key combination or Esc to cancel.")
                         .size(11.0)
                         .strong()
-                        .color(accent),
+                        .color(readable_accent(accent)),
                 );
             }
 
             ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if squared_button_sized(ui, "Reset Hotkeys", false, accent, Some(Vec2::new(96.0, 24.0))) {
+            // One row high. A bare with_layout here took all the height
+            // left in the window and stretched the card to the bottom.
+            let row = egui::vec2(ui.available_width(), 24.0);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if squared_button_sized(ui, "Reset hotkeys", false, accent, Some(Vec2::new(104.0, 24.0))) {
                     let old_menu = self.config.menu_hotkey.clone();
                     let old_save = self.config.save_hotkey.clone();
                     let old_rec = self.config.record_hotkey.clone();
@@ -3036,7 +3236,7 @@ impl ScytheOverlayApp {
         render_section_card(ui, "Software Updates", accent, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Scythe Version:").size(12.0).color(Color32::WHITE));
-                ui.label(egui::RichText::new(format!("v{} (Latest)", crate::updater::CURRENT_VERSION)).size(12.0).color(accent).strong());
+                ui.label(egui::RichText::new(format!("v{} (Latest)", crate::updater::CURRENT_VERSION)).size(12.0).color(readable_accent(accent)).strong());
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button_sized(ui, "Check for Updates", false, accent, Some(egui::vec2(130.0, 26.0))) {
@@ -3048,265 +3248,246 @@ impl ScytheOverlayApp {
         });
     }
 
-    fn render_gallery_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let screen_w = ui.available_width();
-        let screen_h = ui.available_height();
-        let modal_w = 740.0_f32;
-        let modal_h = (screen_h - 70.0).clamp(520.0, 700.0);
-        let left_pad = ((screen_w - modal_w) / 2.0).max(10.0);
-        let top_pad = ((screen_h - modal_h) / 2.0).max(20.0);
+    fn render_gallery_view(&mut self, _ctx: &egui::Context, ui: &mut egui::Ui) {
         let accent = self.accent_color();
+        let modal = modal_rect_for(Vec2::new(ui.available_width(), ui.available_height()));
+        self.panel_rect = modal;
 
-        let modal_rect = egui::Rect::from_min_size(egui::pos2(left_pad, top_pad), egui::vec2(modal_w, modal_h));
-        self.panel_rect = modal_rect;
+        let painter = ui.painter();
+        draw_window_shadow(painter, modal, 1.0);
+        painter.rect_filled(modal, CornerRadius::ZERO, theme::WINDOW);
+        painter.rect_stroke(modal, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::WINDOW_STROKE), egui::StrokeKind::Inside);
 
-        draw_window_shadow(ui.painter(), modal_rect, 1.0);
+        let inner = modal.shrink2(egui::vec2(20.0, 16.0));
+        let header = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 30.0));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Clips").size(15.0).strong().color(Color32::WHITE));
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(format!("{} in {}", self.clips.len(), folder_label(&self.output_dir)))
+                        .size(11.5)
+                        .color(theme::TEXT_FAINT),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if squared_button(ui, "Refresh", false, accent) {
+                        self.refresh_clips();
+                    }
+                    ui.add_space(4.0);
+                    if squared_button(ui, "Open folder", false, accent) {
+                        open_folder(&ScytheConfig::expand_tilde(&self.output_dir));
+                    }
+                });
+            });
+        });
 
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(modal_rect), |ui| {
-            egui::Frame::NONE
-                .fill(Color32::from_rgb(21, 25, 30))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 50, 62)))
-                .corner_radius(CornerRadius::ZERO)
-                .inner_margin(Margin::symmetric(20_i8, 16_i8))
+        // What the last trim or delete did.
+        let mut body_top = header.bottom() + 10.0;
+        if let Some((msg, at)) = &self.trim_status_msg
+            && at.elapsed() < Duration::from_secs(4) {
+                let line = egui::Rect::from_min_size(egui::pos2(inner.left(), body_top), egui::vec2(inner.width(), 28.0));
+                let painter = ui.painter();
+                painter.rect_filled(line, CornerRadius::ZERO, theme::ROW);
+                painter.rect_filled(egui::Rect::from_min_size(line.min, egui::vec2(3.0, line.height())), CornerRadius::ZERO, accent);
+                painter.text(
+                    egui::pos2(line.left() + 12.0, line.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    msg,
+                    FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+                body_top = line.bottom() + 10.0;
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+
+        let list_w = (inner.width() * 0.38).clamp(260.0, 360.0);
+        let list_rect = egui::Rect::from_min_max(egui::pos2(inner.left(), body_top), egui::pos2(inner.left() + list_w, inner.bottom()));
+        let detail_rect = egui::Rect::from_min_max(egui::pos2(list_rect.right() + 16.0, body_top), inner.max);
+
+        // Left: every clip in the folder, newest first.
+        let mut clicked_clip: Option<usize> = None;
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+            if self.clips.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("No clips yet").size(13.0).strong().color(theme::TEXT_DIM));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Save a replay with {} or start a recording with {}.",
+                        self.config.save_hotkey, self.config.record_hotkey
+                    ))
+                    .size(11.5)
+                    .color(theme::TEXT_FAINT),
+                );
+                return;
+            }
+            let replay_tag = readable_accent(accent);
+            let record_tag = readable_accent(theme::RECORD);
+            let now = SystemTime::now();
+            egui::ScrollArea::vertical()
+                .id_salt("gallery_clips_scroll")
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width(modal_w - 40.0);
-
-                    // Header with Back Button and Refresh
-                    ui.horizontal(|ui| {
-                        let back_btn = egui::Button::new(
-                            egui::RichText::new("< BACK TO SETTINGS")
-                                .size(11.5)
-                                .strong()
-                                .color(accent),
-                        )
-                        .fill(Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 24))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 160)))
-                        .corner_radius(CornerRadius::ZERO);
-
-                        if ui.add(back_btn).clicked() {
-                            self.switch_view(ShadowPlayView::MainHud, ctx);
-                            return;
+                    for (idx, clip) in self.clips.iter().enumerate() {
+                        let (row, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::click());
+                        let selected = self.selected_clip_idx == Some(idx);
+                        let painter = ui.painter();
+                        let fill = if selected {
+                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 40)
+                        } else if resp.hovered() {
+                            theme::ROW_HOVER
+                        } else {
+                            theme::ROW
+                        };
+                        painter.rect_filled(row, CornerRadius::ZERO, fill);
+                        if selected {
+                            painter.rect_filled(egui::Rect::from_min_size(row.min, egui::vec2(3.0, row.height())), CornerRadius::ZERO, accent);
                         }
-
-                        ui.add_space(12.0);
-                        ui.label(
-                            egui::RichText::new("GALLERY & CLIP TRIMMER")
-                                .font(FontId::proportional(15.0))
-                                .strong()
-                                .color(Color32::WHITE),
+                        let (tag, tag_colour) = if clip.is_replay { ("REPLAY", replay_tag) } else { ("RECORDING", record_tag) };
+                        painter.text(
+                            egui::pos2(row.left() + 12.0, row.top() + 14.0),
+                            egui::Align2::LEFT_CENTER,
+                            tag,
+                            FontId::proportional(10.0),
+                            tag_colour,
                         );
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if squared_button(ui, "REFRESH", false, accent) {
-                                self.refresh_clips();
-                            }
-                            ui.add_space(4.0);
-                            if squared_button(ui, "OPEN FOLDER", false, accent) {
-                                open_folder(&ScytheConfig::expand_tilde(&self.output_dir));
-                            }
-                        });
-                    });
-
-                    ui.add_space(10.0);
-
-                    if let Some((msg, ts)) = &self.trim_status_msg
-                        && ts.elapsed() < Duration::from_secs(4) {
-                            egui::Frame::NONE
-                                .fill(Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 25))
-                                .stroke(Stroke::new(1.0_f32, accent))
-                                .corner_radius(CornerRadius::ZERO)
-                                .inner_margin(Margin::symmetric(10_i8, 6_i8))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(msg)
-                                            .size(11.5)
-                                            .strong()
-                                            .color(accent),
-                                    );
-                                });
-                            ui.add_space(8.0);
+                        painter.text(
+                            egui::pos2(row.right() - 10.0, row.top() + 14.0),
+                            egui::Align2::RIGHT_CENTER,
+                            format!("{}   {}", clip_size_label(clip.size_bytes), clip_age_label(clip.modified, now)),
+                            FontId::proportional(10.5),
+                            theme::TEXT_FAINT,
+                        );
+                        painter.text(
+                            egui::pos2(row.left() + 12.0, row.bottom() - 14.0),
+                            egui::Align2::LEFT_CENTER,
+                            &clip.filename,
+                            FontId::proportional(12.0),
+                            Color32::WHITE,
+                        );
+                        if resp.clicked() {
+                            clicked_clip = Some(idx);
                         }
+                        ui.add_space(4.0);
+                    }
+                });
+        });
+        if let Some(idx) = clicked_clip {
+            self.selected_clip_idx = Some(idx);
+            self.delete_armed = false;
+            let dur = probe_duration_sec(&self.clips[idx].path);
+            self.clip_duration_sec = dur;
+            self.trim_start_sec = 0.0;
+            self.trim_end_sec = if dur > 0.0 { dur } else { 30.0 };
+        }
 
-                    // Main two-column split
-                    ui.horizontal(|ui| {
-                        // Left Column: Clips List
-                        ui.vertical(|ui| {
-                            ui.set_width(280.0);
-                            ui.label(egui::RichText::new(format!("RECORDED CLIPS ({})", self.clips.len())).size(11.0).strong().color(Color32::from_rgb(150, 150, 155)));
-                            ui.add_space(4.0);
+        // Right: the selected clip.
+        let selected = self.selected_clip_idx.and_then(|i| self.clips.get(i).cloned());
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(detail_rect), |ui| {
+            ui.set_width(detail_rect.width());
+            let Some(clip) = selected else {
+                render_section_card(ui, "", accent, |ui| {
+                    ui.add_space(28.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("Select a clip").size(13.0).strong().color(theme::TEXT_DIM));
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new("Play it, trim it or delete it.").size(11.5).color(theme::TEXT_FAINT));
+                    });
+                    ui.add_space(28.0);
+                });
+                return;
+            };
 
-                            egui::ScrollArea::vertical()
-                                .max_height(modal_h - 120.0)
-                                .id_salt("gallery_clips_scroll")
-                                .show(ui, |ui| {
-                                    if self.clips.is_empty() {
-                                        ui.label(egui::RichText::new("No recordings found yet.\nPress hotkeys to capture clips.").size(11.0).color(Color32::from_rgb(120, 120, 126)));
-                                    } else {
-                                        for (idx, clip) in self.clips.iter().enumerate() {
-                                            let is_sel = self.selected_clip_idx == Some(idx);
-                                            let card_bg = if is_sel {
-                                                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 35)
-                                            } else {
-                                                Color32::from_rgba_unmultiplied(255, 255, 255, 10)
-                                            };
-                                            let border = if is_sel {
-                                                Stroke::new(1.0_f32, accent)
-                                            } else {
-                                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 20))
-                                            };
-
-                                            let resp = egui::Frame::NONE
-                                                .fill(card_bg)
-                                                .stroke(border)
-                                                .corner_radius(CornerRadius::ZERO)
-                                                .inner_margin(Margin::symmetric(8_i8, 6_i8))
-                                                .show(ui, |ui| {
-                                                    ui.set_width(260.0);
-                                                    ui.horizontal(|ui| {
-                                                        let badge_col = if clip.is_replay { accent } else { Color32::from_rgb(239, 68, 68) };
-                                                        let badge_txt = if clip.is_replay { "REPLAY" } else { "REC" };
-                                                        let (b_rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 16.0), egui::Sense::hover());
-                                                        ui.painter().rect_filled(b_rect, CornerRadius::ZERO, badge_col);
-                                                        ui.painter().text(b_rect.center(), egui::Align2::CENTER_CENTER, badge_txt, FontId::monospace(8.5), Color32::from_rgb(11, 18, 4));
-
-                                                        ui.add_space(4.0);
-                                                        let size_mb = clip.size_bytes as f64 / (1024.0 * 1024.0);
-                                                        ui.label(egui::RichText::new(format!("{:.1} MB", size_mb)).size(10.0).color(Color32::from_rgb(150, 150, 155)));
-                                                    });
-                                                    ui.add_space(2.0);
-                                                    ui.label(egui::RichText::new(&clip.filename).size(10.5).strong().color(Color32::WHITE));
-                                                });
-
-                                            if resp.response.interact(egui::Sense::click()).clicked() {
-                                                self.selected_clip_idx = Some(idx);
-                                                let dur = probe_duration_sec(&clip.path);
-                                                self.clip_duration_sec = dur;
-                                                self.trim_start_sec = 0.0;
-                                                self.trim_end_sec = if dur > 0.0 { dur } else { 30.0 };
-                                            }
-                                            ui.add_space(4.0);
-                                        }
-                                    }
-                                });
-                        });
-
-                        ui.add_space(16.0);
-
-                        // Right Column: Preview, Details & Trimmer
-                        ui.vertical(|ui| {
-                            ui.set_width(modal_w - 320.0);
-                            if let Some(idx) = self.selected_clip_idx {
-                                if idx < self.clips.len() {
-                                    let clip = self.clips[idx].clone();
-                                    let size_mb = clip.size_bytes as f64 / (1024.0 * 1024.0);
-
-                                    render_section_card(ui, "CLIP DETAILS", accent, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("File:").size(11.0).strong().color(Color32::WHITE));
-                                            ui.label(egui::RichText::new(&clip.filename).size(11.0).color(Color32::from_rgb(203, 213, 225)));
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("Size:").size(11.0).strong().color(Color32::WHITE));
-                                            ui.label(egui::RichText::new(format!("{:.2} MB ({} bytes)", size_mb, clip.size_bytes)).size(10.5).color(Color32::from_rgb(150, 150, 155)));
-                                        });
-                                        if self.clip_duration_sec > 0.0 {
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("Duration:").size(11.0).strong().color(Color32::WHITE));
-                                                let total_s = self.clip_duration_sec as u32;
-                                                ui.label(egui::RichText::new(format!("{:02}:{:02} ({:.1}s)", total_s / 60, total_s % 60, self.clip_duration_sec)).size(10.5).color(accent));
-                                            });
-                                        }
-
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            let play_btn = egui::Button::new(egui::RichText::new("PLAY VIDEO").size(11.0).strong().color(Color32::from_rgb(11, 18, 4)))
-                                                .fill(accent)
-                                                .stroke(Stroke::NONE)
-                                                .corner_radius(CornerRadius::ZERO);
-                                            if ui.add(play_btn).clicked() {
-                                                play_clip(&clip.path);
-                                            }
-
-                                            if squared_button(ui, "SHOW IN FOLDER", false, accent) {
-                                                open_folder(&clip.path);
-                                            }
-
-                                            let del_btn = egui::Button::new(egui::RichText::new("DELETE").size(11.0).strong().color(Color32::from_rgb(239, 68, 68)))
-                                                .fill(Color32::from_rgba_unmultiplied(239, 68, 68, 20))
-                                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(239, 68, 68)))
-                                                .corner_radius(CornerRadius::ZERO);
-                                            if ui.add(del_btn).clicked() {
-                                                let _ = std::fs::remove_file(&clip.path);
-                                                self.trim_status_msg = Some((format!("Deleted {}", clip.filename), Instant::now()));
-                                                self.selected_clip_idx = None;
-                                                self.refresh_clips();
-                                            }
-                                        });
-                                    });
-
-                                    ui.add_space(10.0);
-
-                                    // LOSSLESS TRIMMER SECTION
-                                    render_section_card(ui, "LOSSLESS VIDEO TRIMMER", accent, |ui| {
-                                        let max_dur = if self.clip_duration_sec > 0.0 { self.clip_duration_sec } else { 300.0 };
-
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("Start Trim:").size(11.0).strong().color(Color32::WHITE));
-                                            let mut s = self.trim_start_sec;
-                                            if ui.add(egui::Slider::new(&mut s, 0.0..=max_dur).suffix("s")).changed() {
-                                                self.trim_start_sec = s.min(self.trim_end_sec);
-                                            }
-                                        });
-
-                                        ui.add_space(4.0);
-
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("End Trim:").size(11.0).strong().color(Color32::WHITE));
-                                            let mut e = self.trim_end_sec;
-                                            if ui.add(egui::Slider::new(&mut e, 0.0..=max_dur).suffix("s")).changed() {
-                                                self.trim_end_sec = e.max(self.trim_start_sec);
-                                            }
-                                        });
-
-                                        let trimmed_dur = (self.trim_end_sec - self.trim_start_sec).max(0.0);
-                                        ui.add_space(4.0);
-                                        ui.label(egui::RichText::new(format!("Trimmed output length: {:.1}s (Instant lossless copy)", trimmed_dur)).size(10.5).color(Color32::from_rgb(150, 150, 155)));
-
-                                        ui.add_space(8.0);
-                                        let trim_btn = egui::Button::new(egui::RichText::new("TRIM & EXPORT COPY").size(11.5).strong().color(Color32::from_rgb(11, 18, 4)))
-                                            .fill(accent)
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::ZERO)
-                                            .min_size(Vec2::new(ui.available_width(), 32.0));
-
-                                        if ui.add(trim_btn).clicked() {
-                                            match trim_clip(&clip.path, self.trim_start_sec, self.trim_end_sec) {
-                                                Ok(out) => {
-                                                    let fname = out.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                                    self.trim_status_msg = Some((format!("Exported trimmed clip: {}", fname), Instant::now()));
-                                                    self.refresh_clips();
-                                                }
-                                                Err(e) => {
-                                                    self.trim_status_msg = Some((format!("Trim failed: {}", e), Instant::now()));
-                                                }
-                                            }
-                                        }
-                                    });
-                                }
+            render_section_card(ui, &clip.filename, accent, |ui| {
+                let mut facts = clip_size_label(clip.size_bytes);
+                if self.clip_duration_sec > 0.0 {
+                    facts = format!("{}   {}", clock_label(self.clip_duration_sec), facts);
+                }
+                ui.label(egui::RichText::new(facts).size(11.5).color(theme::TEXT_DIM));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if squared_button_sized(ui, "Play", true, accent, Some(egui::vec2(84.0, 28.0))) {
+                        play_clip(&clip.path);
+                    }
+                    if squared_button_sized(ui, "Show in folder", false, accent, Some(egui::vec2(120.0, 28.0))) {
+                        open_folder(&clip.path);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Deleting takes two presses of the same button.
+                        let red = readable_accent(theme::RECORD);
+                        let label = if self.delete_armed { "Delete this clip?" } else { "Delete" };
+                        let delete = egui::Button::new(egui::RichText::new(label).size(11.5).strong().color(if self.delete_armed { Color32::WHITE } else { red }))
+                            .fill(if self.delete_armed { theme::RECORD } else { Color32::from_rgba_unmultiplied(229, 35, 46, 24) })
+                            .stroke(Stroke::new(1.0_f32, theme::RECORD))
+                            .corner_radius(CornerRadius::ZERO)
+                            .min_size(egui::vec2(if self.delete_armed { 130.0 } else { 84.0 }, 28.0));
+                        if ui.add(delete).clicked() {
+                            if self.delete_armed {
+                                let _ = std::fs::remove_file(&clip.path);
+                                self.trim_status_msg = Some((format!("Deleted {}", clip.filename), Instant::now()));
+                                self.selected_clip_idx = None;
+                                self.delete_armed = false;
+                                self.refresh_clips();
                             } else {
-                                render_section_card(ui, "CLIP PREVIEW & TRIMMER", accent, |ui| {
-                                    ui.add_space(40.0);
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(egui::RichText::new("No clip selected").font(FontId::proportional(13.0)).strong().color(Color32::from_rgb(150, 150, 155)));
-                                        ui.add_space(6.0);
-                                        ui.label(egui::RichText::new("Select a recording or instant replay from the list on the left to inspect, play, or losslessly trim.").size(10.5).color(Color32::from_rgb(120, 120, 126)));
-                                    });
-                                    ui.add_space(40.0);
-                                });
+                                self.delete_armed = true;
                             }
-                        });
+                        }
                     });
                 });
+            });
+
+            ui.add_space(10.0);
+
+            render_section_card(ui, "Trim", accent, |ui| {
+                let max_dur = if self.clip_duration_sec > 0.0 { self.clip_duration_sec } else { 300.0 };
+                // Long enough to place a cut within a clip of several minutes.
+                ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(120.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Start").size(11.5).color(theme::TEXT_DIM));
+                    let mut start = self.trim_start_sec;
+                    if ui.add(egui::Slider::new(&mut start, 0.0..=max_dur).suffix(" s")).changed() {
+                        self.trim_start_sec = start.min(self.trim_end_sec);
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("End").size(11.5).color(theme::TEXT_DIM));
+                    ui.add_space(6.0);
+                    let mut end = self.trim_end_sec;
+                    if ui.add(egui::Slider::new(&mut end, 0.0..=max_dur).suffix(" s")).changed() {
+                        self.trim_end_sec = end.max(self.trim_start_sec);
+                    }
+                });
+
+                let kept = (self.trim_end_sec - self.trim_start_sec).max(0.0);
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Keeps {}. Saved as a new file without re-encoding, so cuts land on the nearest second. The original is not changed.",
+                        clock_label(kept)
+                    ))
+                    .size(11.0)
+                    .color(theme::TEXT_FAINT),
+                );
+                ui.add_space(8.0);
+                let full_width = ui.available_width();
+                let save = egui::Button::new(egui::RichText::new("Save trimmed copy").size(11.5).strong().color(text_on(accent)))
+                    .fill(accent)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::ZERO);
+                if ui.add_sized([full_width, 30.0], save).clicked() {
+                    match trim_clip(&clip.path, self.trim_start_sec, self.trim_end_sec) {
+                        Ok(out) => {
+                            let fname = out.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            self.trim_status_msg = Some((format!("Saved {}", fname), Instant::now()));
+                            self.refresh_clips();
+                        }
+                        Err(e) => {
+                            self.trim_status_msg = Some((format!("Trim failed: {}", e), Instant::now()));
+                        }
+                    }
+                }
+            });
         });
     }
 
@@ -3781,7 +3962,7 @@ impl eframe::App for ScytheOverlayApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ensure_textures(ctx);
-        self.poll_async_events();
+        self.poll_async_events(ctx.input(|i| i.time));
         self.mic_vu = (self.mic_vu * 0.94).max(0.0);
         self.sys_vu = (self.sys_vu * 0.94).max(0.0);
         self.anim_time += 0.033;
@@ -3950,7 +4131,7 @@ impl eframe::App for ScytheOverlayApp {
         let bg_fill = if cfg!(target_os = "windows") {
             Color32::TRANSPARENT
         } else {
-            Color32::from_rgba_unmultiplied(0, 0, 0, 80)
+            Color32::from_rgba_unmultiplied(0, 0, 0, 120)
         };
 
         egui::CentralPanel::default()
@@ -4107,17 +4288,26 @@ pub fn query_focused_monitor_rect() -> (f32, f32, f32, f32) {
 pub fn run_egui_overlay() {
     let (screen_x, screen_y, screen_w, screen_h) = query_focused_monitor_rect();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Scythe")
+        .with_app_id("scythe-overlay")
+        .with_position([screen_x, screen_y])
+        .with_inner_size([screen_w, screen_h])
+        .with_maximized(false)
+        .with_resizable(false)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_always_on_top();
+    if let Ok(logo) = image::load_from_memory(LOGO_PNG) {
+        let logo = logo.to_rgba8();
+        viewport = viewport.with_icon(egui::IconData {
+            width: logo.width(),
+            height: logo.height(),
+            rgba: logo.into_raw(),
+        });
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Scythe")
-            .with_app_id("scythe-overlay")
-            .with_position([screen_x, screen_y])
-            .with_inner_size([screen_w, screen_h])
-            .with_maximized(false)
-            .with_resizable(false)
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_always_on_top(),
+        viewport,
         ..Default::default()
     };
 
@@ -4326,6 +4516,355 @@ mod tests {
     /// Leaving Settings by Back, Escape or a click outside used to drop the
     /// edited fields silently, while the panel kept showing them, so the UI
     /// and the daemon disagreed. Any exit from Settings must apply them.
+    /// Custom widgets sense clicks, so egui makes them keyboard-focusable
+    /// and activates them with Space or Enter. They painted their highlight
+    /// only on hover, so Tab moved an invisible focus. Every custom
+    /// highlight must also show for keyboard focus.
+    #[test]
+    fn test_custom_widget_highlights_show_keyboard_focus() {
+        let src = include_str!("overlay_egui.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let hover_only: Vec<&str> = body
+            .lines()
+            .filter(|l| {
+                let t = l.trim_start();
+                t.starts_with("let ") && t.contains(".hovered();") && !t.contains("has_focus")
+            })
+            .collect();
+        assert!(hover_only.is_empty(), "highlights that ignore keyboard focus:\n{}", hover_only.join("\n"));
+    }
+
+    /// The toggle switch had no hover or focus state at all.
+    #[test]
+    fn test_toggle_switch_shows_hover_and_focus() {
+        let src = include_str!("overlay_egui.rs");
+        let start = src.find("fn toggle_switch(").expect("toggle_switch");
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("is_highlighted(&response)"), "toggle_switch draws no hover or focus state");
+    }
+
+    /// Two of the eight accent chips in Settings applied a different colour
+    /// from the one they show: "Charming Blue" gave Intel blue and "Emerald
+    /// Green" gave NVIDIA green.
+    #[test]
+    fn test_every_accent_chip_applies_the_colour_it_shows() {
+        for (key, label, shown) in ACCENT_PALETTE {
+            assert_eq!(resolve_accent_color(key), shown, "the {} chip applies a different colour", label);
+        }
+    }
+
+    /// Status text is drawn in the accent. Intel blue and AMD red are too
+    /// dark for 12 px text on the panels, under 3:1, so text uses the
+    /// accent lightened until it reaches 4.5:1.
+    #[test]
+    fn test_accent_text_is_readable_on_the_panels() {
+        for (_, label, accent) in ACCENT_PALETTE {
+            let ratio = contrast_ratio(readable_accent(accent), theme::TEXT_SURFACE);
+            assert!(ratio >= 4.5, "{} text has a contrast of {:.2} on the panels", label, ratio);
+        }
+    }
+
+    /// An accent that is already readable is the user's colour and stays
+    /// exactly as chosen.
+    #[test]
+    fn test_readable_accents_are_left_alone() {
+        let green = Color32::from_rgb(118, 185, 0);
+        assert_eq!(readable_accent(green), green);
+    }
+
+    /// With no recorder running the HUD looked exactly as it does when the
+    /// recorder is idle, and every control silently did nothing.
+    #[test]
+    fn test_recorder_is_reported_offline_once_it_stops_answering() {
+        // Just opened: the recorder is still being started.
+        assert!(!recorder_is_offline(None, 0.4));
+        assert!(recorder_is_offline(None, 2.0), "no answer since the overlay opened");
+        // It polls about seven times a second.
+        assert!(!recorder_is_offline(Some(10.0), 10.9));
+        assert!(recorder_is_offline(Some(10.0), 13.0), "no answer for 3 s");
+    }
+
+    #[test]
+    fn test_folder_label_is_the_last_folder_name() {
+        assert_eq!(folder_label("/home/user/Videos"), "Videos");
+        assert_eq!(folder_label("/home/user/my stuff/clips/"), "clips");
+        assert_eq!(folder_label("~/Videos"), "Videos");
+        assert_eq!(folder_label("  /mnt/games  "), "games");
+    }
+
+    #[test]
+    fn test_durations_and_sizes_read_naturally() {
+        assert_eq!(duration_label(45), "45 s");
+        assert_eq!(duration_label(60), "1 min");
+        assert_eq!(duration_label(150), "2 min 30 s");
+        assert_eq!(duration_label(1800), "30 min");
+        assert_eq!(clock_label(42.0), "0:42");
+        assert_eq!(clock_label(83.0), "1:23");
+        assert_eq!(clock_label(3723.0), "1:02:03");
+        assert_eq!(clip_size_label(48_300_000), "46.1 MB");
+        assert_eq!(clip_size_label(1_920_000_000), "1.79 GB");
+    }
+
+    #[test]
+    fn test_clip_age_counts_from_when_it_was_written() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let ago = |secs: u64| now - Duration::from_secs(secs);
+        assert_eq!(clip_age_label(ago(20), now), "just now");
+        assert_eq!(clip_age_label(ago(5 * 60), now), "5 min ago");
+        assert_eq!(clip_age_label(ago(3 * 3600), now), "3 h ago");
+        assert_eq!(clip_age_label(ago(30 * 3600), now), "1 day ago");
+        assert_eq!(clip_age_label(ago(5 * 86_400), now), "5 days ago");
+        // A clock that was set back must not panic or go negative.
+        assert_eq!(clip_age_label(now + Duration::from_secs(60), now), "just now");
+    }
+
+    /// The settings and clips windows must fit under the top bar on every
+    /// screen, and use most of the height: the old fixed 540 px window
+    /// showed half of each tab on a 1080p screen.
+    #[test]
+    fn test_windows_fit_the_screen_and_use_its_height() {
+        for (w, h) in [(1024.0_f32, 600.0_f32), (1280.0, 720.0), (1366.0, 768.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            let rect = modal_rect_for(Vec2::new(w, h));
+            assert!(rect.left() >= 0.0 && rect.right() <= w, "{}x{}: window leaves the screen sideways: {:?}", w, h, rect);
+            assert!(rect.top() >= 48.0 && rect.bottom() <= h, "{}x{}: window leaves the screen or covers the top bar: {:?}", w, h, rect);
+            if (720.0..=1100.0).contains(&h) {
+                assert!(rect.height() >= (h - 48.0) * 0.8, "{}x{}: window is only {} px tall", w, h, rect.height());
+            }
+        }
+    }
+
+    fn hud_source() -> &'static str {
+        let src = include_str!("overlay_egui.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("    fn render_main_hud(").expect("render_main_hud");
+        let end = start + body[start..].find("    fn render_settings_view(").expect("render_settings_view");
+        &body[start..end]
+    }
+
+    /// The gallery and its trimmer existed, but nothing in the overlay
+    /// opened them.
+    #[test]
+    fn test_gallery_can_be_opened_from_the_hud() {
+        assert!(hud_source().contains("ShadowPlayView::Gallery"), "the HUD has no way into the gallery");
+    }
+
+    /// "Save 1 min" and "Save 10 min" both saved the whole buffer, and
+    /// "Pause" only closed the menu.
+    #[test]
+    fn test_hud_menus_offer_only_what_they_do() {
+        for fake in ["\"Save 1 min\"", "\"Save 10 min\"", "\"Pause\""] {
+            assert!(!hud_source().contains(fake), "the HUD still offers {}", fake);
+        }
+    }
+
+    /// The overlay draws on a transparent surface. This puts a stand-in for
+    /// a game frame behind it, with a bright band, so the translucent parts
+    /// and the text over them can be judged.
+    fn composite_over_backdrop(image: &mut image::RgbaImage) {
+        let (w, h) = image.dimensions();
+        for (x, y, px) in image.enumerate_pixels_mut() {
+            let fx = x as f32 / w.max(1) as f32;
+            let fy = y as f32 / h.max(1) as f32;
+            let band = if (0.30..0.38).contains(&fy) { 70.0 } else { 0.0 };
+            let backdrop = [40.0 + 120.0 * fx + band, 70.0 + 90.0 * fy + band, 110.0 + 70.0 * (1.0 - fx) + band];
+            // The render target holds premultiplied colour.
+            let uncovered = 1.0 - px[3] as f32 / 255.0;
+            for (channel, behind) in px.0.iter_mut().take(3).zip(backdrop) {
+                *channel = (*channel as f32 + behind * uncovered).min(255.0) as u8;
+            }
+            px[3] = 255;
+        }
+    }
+
+    fn save_shot<State>(harness: &mut egui_kittest::Harness<'_, State>, dir: &std::path::Path, name: &str) {
+        harness.run_steps(6);
+        let mut image = harness.render().unwrap_or_else(|e| panic!("rendering {}: {}", name, e));
+        composite_over_backdrop(&mut image);
+        image.save(dir.join(format!("{}.png", name))).unwrap_or_else(|e| panic!("saving {}: {}", name, e));
+    }
+
+    fn sample_clips() -> Vec<VideoClipInfo> {
+        let day = Duration::from_secs(86_400);
+        [
+            ("Replay-21-14-07_12-12-2026.mp4", 48_300_000u64, true, 0u32),
+            ("Recording-20-58-31_12-12-2026.mp4", 1_920_000_000, false, 0),
+            ("Replay-19-02-44_11-12-2026.mp4", 61_700_000, true, 1),
+            ("Replay-18-40-10_11-12-2026.mp4", 12_100_000, true, 1),
+            ("Recording-16-22-05_09-12-2026.mp4", 734_000_000, false, 3),
+            ("Replay-23-51-36_05-12-2026.mp4", 97_400_000, true, 7),
+        ]
+        .into_iter()
+        .map(|(name, size_bytes, is_replay, days_ago)| VideoClipInfo {
+            filename: name.to_string(),
+            path: PathBuf::from("/home/user/Videos").join(name),
+            size_bytes,
+            modified: SystemTime::UNIX_EPOCH + day * (20_800 - days_ago),
+            is_replay,
+        })
+        .collect()
+    }
+
+    /// Renders every overlay view to a PNG so the interface can be reviewed
+    /// without opening it over a live desktop. It needs a GPU or a software
+    /// Vulkan driver, so it only runs when SCYTHE_UI_SHOTS names the output
+    /// directory. CI sets it and uploads the images.
+    #[test]
+    fn render_overlay_views_to_png() {
+        let Ok(dir) = std::env::var("SCYTHE_UI_SHOTS") else { return };
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("screenshot directory");
+
+        let config = ScytheConfig {
+            output_directory: "/home/user/Videos".to_string(),
+            screenshot_directory: "/home/user/Pictures/Screenshots".to_string(),
+            ..ScytheConfig::default()
+        };
+        let (status_tx, status_rx) = channel::<DaemonStatus>();
+        let app = ScytheOverlayApp::from_config(config, status_rx, Vec::new());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1920.0, 1080.0))
+            .build_eframe(|cc| {
+                setup_custom_fonts(&cc.egui_ctx, false);
+                app
+            });
+
+        save_shot(&mut harness, &dir, "00-hud-no-daemon");
+
+        let idle = DaemonStatus {
+            audio_mode: "system".to_string(),
+            show_cursor: true,
+            mic_volume: 0.6,
+            system_volume: 1.0,
+            ..DaemonStatus::default()
+        };
+        // A running recorder answers several times a second. Each shot
+        // steps 1.5 s of overlay time, so it gets a fresh answer first.
+        let shoot = |harness: &mut egui_kittest::Harness<'_, ScytheOverlayApp>, status: &DaemonStatus, name: &str| {
+            status_tx.send(status.clone()).unwrap();
+            save_shot(harness, &dir, name);
+        };
+        shoot(&mut harness, &idle, "01-hud-idle");
+
+        let busy = DaemonStatus {
+            is_recording: true,
+            recording_duration_sec: 83,
+            is_replay_active: true,
+            mic_level_peak: 0.35,
+            system_level_peak: 0.7,
+            ..idle.clone()
+        };
+        shoot(&mut harness, &busy, "02-hud-recording-replay-on");
+
+        harness.press_key(egui::Key::Tab);
+        shoot(&mut harness, &busy, "02b-hud-keyboard-focus");
+        harness.press_key(egui::Key::Tab);
+        harness.press_key(egui::Key::Tab);
+        harness.press_key(egui::Key::Tab);
+
+        harness.state_mut().replay_dropdown_open = true;
+        shoot(&mut harness, &busy, "03-hud-replay-menu");
+        harness.state_mut().replay_dropdown_open = false;
+        harness.state_mut().record_dropdown_open = true;
+        shoot(&mut harness, &busy, "04-hud-record-menu");
+        harness.state_mut().record_dropdown_open = false;
+        harness.state_mut().stream_dropdown_open = true;
+        shoot(&mut harness, &busy, "05-hud-stream-menu");
+        harness.state_mut().stream_dropdown_open = false;
+
+        // Views are set directly: switch_view() saves the config on the way
+        // out of Settings, and this test must not write one.
+        for (name, tab) in [
+            ("06-settings-replay", SettingsTab::Replay),
+            ("07-settings-record", SettingsTab::Record),
+            ("08-settings-livestream", SettingsTab::Livestream),
+            ("09-settings-screenshot", SettingsTab::Screenshot),
+            ("10-settings-general", SettingsTab::General),
+        ] {
+            let app = harness.state_mut();
+            app.active_settings_tab = tab;
+            app.current_view = ShadowPlayView::Settings(tab);
+            shoot(&mut harness, &busy, name);
+        }
+
+        harness.state_mut().listening_keybind = Some(KeybindAction::SaveReplay);
+        shoot(&mut harness, &busy, "11-settings-general-capturing-hotkey");
+        harness.state_mut().listening_keybind = None;
+
+        harness.state_mut().current_view = ShadowPlayView::Gallery;
+        shoot(&mut harness, &busy, "12-gallery-empty");
+        harness.state_mut().clips = sample_clips();
+        shoot(&mut harness, &busy, "13-gallery");
+        {
+            let app = harness.state_mut();
+            app.selected_clip_idx = Some(0);
+            app.clip_duration_sec = 42.0;
+            app.trim_start_sec = 6.0;
+            app.trim_end_sec = 30.0;
+        }
+        shoot(&mut harness, &busy, "14-gallery-clip-selected");
+        harness.state_mut().selected_clip_idx = None;
+
+        harness.state_mut().current_view = ShadowPlayView::MainHud;
+        harness.state_mut().show_hud_notification("INSTANT REPLAY", "Saved to Videos", crate::overlay::ToastIcon::Replay);
+        // The notification animates on wall-clock time; let it slide in.
+        std::thread::sleep(Duration::from_millis(500));
+        shoot(&mut harness, &busy, "15-hud-notification");
+        harness.state_mut().hud_notification = None;
+        harness.state_mut().in_overlay_toast = None;
+
+        *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Available(crate::updater::ReleaseInfo {
+            tag_name: "v0.3.0".to_string(),
+            version: "0.3.0".to_string(),
+            name: "Scythe v0.3.0".to_string(),
+            html_url: "https://github.com/oiupoyt/scythe/releases/tag/v0.3.0".to_string(),
+            release_notes: "### Fixed\n- Replays play their sound in step with the picture.\n- Recordings at 240 fps play at the right speed.\n\n### Changed\n- New overlay.".to_string(),
+            has_update: true,
+            assets: Vec::new(),
+        });
+        shoot(&mut harness, &busy, "16-update-available");
+        *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Idle;
+
+        harness.set_size(egui::vec2(1280.0, 720.0));
+        shoot(&mut harness, &busy, "17-hud-720p");
+        {
+            let app = harness.state_mut();
+            app.active_settings_tab = SettingsTab::Replay;
+            app.current_view = ShadowPlayView::Settings(SettingsTab::Replay);
+        }
+        shoot(&mut harness, &busy, "18-settings-replay-720p");
+        {
+            let app = harness.state_mut();
+            app.active_settings_tab = SettingsTab::General;
+            app.current_view = ShadowPlayView::Settings(SettingsTab::General);
+        }
+        shoot(&mut harness, &busy, "19-settings-general-720p");
+        drop(harness);
+
+        for (name, title, subtitle, icon) in [
+            ("20-toast-replay", "INSTANT REPLAY", "Saved to Videos", crate::overlay::ToastIcon::Replay),
+            ("21-toast-recording", "RECORDING", "Recording started", crate::overlay::ToastIcon::Record),
+            ("22-toast-error", "SCYTHE", "Error: failed to connect to daemon", crate::overlay::ToastIcon::Error),
+        ] {
+            let toast = ShadowPlayToastApp {
+                title: title.to_string(),
+                subtitle: subtitle.to_string(),
+                icon,
+                accent: resolve_accent_color(&ScytheConfig::default().accent_color),
+                created_at: Instant::now(),
+                duration: Duration::from_millis(2800),
+                initial_setup: true,
+            };
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(380.0, 60.0))
+                .build_eframe(|cc| {
+                    setup_custom_fonts(&cc.egui_ctx, false);
+                    toast
+                });
+            std::thread::sleep(Duration::from_millis(400));
+            save_shot(&mut harness, &dir, name);
+        }
+    }
+
     /// Settings offered 15 to 360 fps. The encoders run at 20 to 144, so
     /// anything outside that recorded at a rate the user had not chosen.
     #[test]
@@ -4635,7 +5174,8 @@ mod tests {
         assert_eq!(resolve_accent_color("amd"), Color32::from_rgb(221, 0, 49));
         assert_eq!(resolve_accent_color("nvidia"), Color32::from_rgb(118, 185, 0));
         assert_eq!(resolve_accent_color("intel"), Color32::from_rgb(8, 109, 183));
-        assert_eq!(resolve_accent_color("green"), Color32::from_rgb(118, 185, 0));
+        assert_eq!(resolve_accent_color("green"), Color32::from_rgb(34, 197, 94));
+        assert_eq!(resolve_accent_color("blue"), Color32::from_rgb(56, 189, 248));
         assert_eq!(resolve_accent_color("yellow"), Color32::from_rgb(250, 204, 21));
         assert_eq!(resolve_accent_color("purple"), Color32::from_rgb(168, 85, 247));
         assert_eq!(resolve_accent_color("pink"), Color32::from_rgb(244, 63, 94));

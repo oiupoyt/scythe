@@ -43,6 +43,7 @@ jobs:
           ln -sf scythe dist/scythe-linux-x86_64/vrec-ui
           ln -sf scythe dist/scythe-linux-x86_64/vrec
           cp packaging/scythe.desktop dist/scythe-linux-x86_64/
+          cp assets/logo/scythe.svg assets/logo/scythe-256.png dist/scythe-linux-x86_64/
           tar -czvf dist/scythe-linux-x86_64.tar.gz -C dist scythe-linux-x86_64
 
       - name: Build Debian Package (.deb)
@@ -57,6 +58,8 @@ jobs:
           fi
           echo "Packaging Debian version: ${VERSION}"
           mkdir -p "deb/scythe_${VERSION}/DEBIAN" "deb/scythe_${VERSION}/usr/bin" "deb/scythe_${VERSION}/usr/share/applications"
+          install -Dm644 assets/logo/scythe-256.png "deb/scythe_${VERSION}/usr/share/icons/hicolor/256x256/apps/scythe.png"
+          install -Dm644 assets/logo/scythe.svg "deb/scythe_${VERSION}/usr/share/icons/hicolor/scalable/apps/scythe.svg"
           cat > "deb/scythe_${VERSION}/DEBIAN/control" << EOF
           Package: scythe
           Provides: vrec
@@ -135,6 +138,8 @@ jobs:
           ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec-ui
           ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec
           install -m 0644 %{_desktop_path} %{buildroot}%{_datadir}/applications/scythe.desktop
+          install -D -m 0644 %{_logo_dir}/scythe-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/scythe.png
+          install -D -m 0644 %{_logo_dir}/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/scythe.svg
           ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applications/vrec.desktop
 
           %files
@@ -146,6 +151,8 @@ jobs:
           %{_bindir}/vrec
           %{_datadir}/applications/scythe.desktop
           %{_datadir}/applications/vrec.desktop
+          %{_datadir}/icons/hicolor/256x256/apps/scythe.png
+          %{_datadir}/icons/hicolor/scalable/apps/scythe.svg
 
           %changelog
           * Tue Oct 21 2026 oiupoyt - RPM_VERSION-1
@@ -163,6 +170,7 @@ jobs:
           rpmbuild --define "_topdir ${PWD}/rpmbuild" \
                    --define "_binary_path ${PWD}/target/release/scythe" \
                    --define "_desktop_path ${PWD}/packaging/scythe.desktop" \
+                   --define "_logo_dir ${PWD}/assets/logo" \
                    -bb rpmbuild/scythe.spec
           mv rpmbuild/RPMS/x86_64/*.rpm dist/
 
@@ -173,7 +181,7 @@ jobs:
 
       - name: Package Standalone AppImage
         run: |
-          mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps
+          mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/applications
           cp target/release/scythe AppDir/usr/bin/
           ln -sf scythe AppDir/usr/bin/scythe-ui
           ln -sf scythe AppDir/usr/bin/scythe-daemon
@@ -219,8 +227,12 @@ jobs:
           EOF
           chmod +x AppDir/AppRun
 
-          touch AppDir/usr/share/icons/hicolor/scalable/apps/media-record.svg
-          touch AppDir/media-record.svg
+          # The desktop entry says Icon=scythe; appimagetool looks for that
+          # name at the top of the AppDir.
+          install -Dm644 assets/logo/scythe-256.png AppDir/usr/share/icons/hicolor/256x256/apps/scythe.png
+          install -Dm644 assets/logo/scythe.svg AppDir/usr/share/icons/hicolor/scalable/apps/scythe.svg
+          cp assets/logo/scythe-256.png AppDir/scythe.png
+          ln -s scythe.png AppDir/.DirIcon
           ln -s usr/share/applications/scythe.desktop AppDir/scythe.desktop
 
           wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
