@@ -229,6 +229,13 @@ fn capture_needed(recording: bool, replay: bool, streaming: bool) -> bool {
     recording || replay || streaming
 }
 
+/// Whether a resumed recorder should fall back to the frame it held before
+/// the pause: a portal sends nothing until the screen changes, so a static
+/// screen can leave a resumed capture without any frame.
+fn use_paused_frame(_waited: std::time::Duration, _have_fresh_frame: bool) -> bool {
+    false
+}
+
 /// How often a paused capture thread checks whether to resume.
 const CAPTURE_PAUSED_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
@@ -2048,6 +2055,28 @@ mod tests {
         let encode = arm.find("encode_cached_frame").expect("ticker encodes");
         assert!(arm[..encode].contains("latest_frame.is_none()"), "the ticker re-encodes the frame from before the pause");
         assert!(recorder_loop_head().contains("latest_frame = None"), "pausing keeps the old frame");
+    }
+
+    /// A static screen produces no frames, so after a resume the recorder
+    /// may wait forever. After a short wait the picture from before the
+    /// pause is still the current one, and is used.
+    #[test]
+    fn test_resumed_capture_falls_back_to_the_paused_frame() {
+        let ms = std::time::Duration::from_millis;
+        assert!(!use_paused_frame(ms(100), false), "gave up on a fresh frame after 100 ms");
+        assert!(use_paused_frame(ms(1500), false), "still waiting after 1.5 s");
+        assert!(!use_paused_frame(ms(1500), true), "used the old frame although a fresh one arrived");
+    }
+
+    #[test]
+    fn test_recorder_keeps_the_paused_frame_for_the_fallback() {
+        let head = recorder_loop_head();
+        assert!(head.contains("paused_frame = latest_frame.take()"), "pausing throws away the only frame a static screen will have");
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("                recv(ticker) -> _ => {").expect("ticker arm");
+        let arm = &body[start..start + 3500];
+        assert!(arm.contains("use_paused_frame("), "the ticker never falls back to the paused frame");
     }
 
     const RATE: u32 = 48_000;

@@ -180,4 +180,15 @@ mod tests {
         assert!(body.contains("pub fn set_active(&self, active: bool)"), "PipeWireStream has no way to pause");
         assert!(body.contains(".set_active(active)"), "the PipeWire stream is never deactivated");
     }
+
+    /// Frames queued before a pause would come out first after it, and
+    /// open a recording on a picture from before the user pressed record.
+    #[test]
+    fn test_resuming_discards_frames_queued_before_the_pause() {
+        let src = include_str!("wayland_stream.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("pub fn set_active(&self, active: bool)").expect("set_active");
+        let f = &body[start..start + body[start..].find("\n    }\n").unwrap()];
+        assert!(f.contains("self.receiver.try_recv()"), "set_active keeps frames queued before the pause");
+    }
 }
