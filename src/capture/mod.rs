@@ -45,6 +45,10 @@ pub trait FrameSource: Send {
     fn next_frame_timeout(&mut self, _timeout: std::time::Duration) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
         self.next_frame()
     }
+    /// Pauses or resumes a source that produces frames on its own. Sources
+    /// that capture only when asked need nothing: not calling next_frame
+    /// is enough.
+    fn set_active(&mut self, _active: bool) {}
 }
 
 pub mod mock;

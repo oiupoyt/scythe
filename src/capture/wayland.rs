@@ -102,6 +102,10 @@ impl WaylandCapture {
 }
 
 impl FrameSource for WaylandCapture {
+    fn set_active(&mut self, active: bool) {
+        self.stream.set_active(active);
+    }
+
     fn next_frame(&mut self) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
         match self.stream.next_frame() {
             Ok(f) => {

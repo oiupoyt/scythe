@@ -12,12 +12,15 @@ struct UserData {
 
 pub struct PipeWireStream {
     pub receiver: Receiver<Frame>,
+    /// Reaches the PipeWire thread, which owns the stream.
+    active_tx: pw::channel::Sender<bool>,
 }
 
 impl PipeWireStream {
     pub fn new(node_id: u32, fd: OwnedFd) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (tx, rx) = bounded(2);
-        
+        let (active_tx, active_rx) = pw::channel::channel::<bool>();
+
         std::thread::spawn(move || {
             pw::init();
             let mainloop = pw::main_loop::MainLoopRc::new(None).unwrap();
@@ -37,8 +40,8 @@ impl PipeWireStream {
                 tx,
             };
 
-            let stream = pw::stream::StreamBox::new(
-                &core,
+            let stream = pw::stream::StreamRc::new(
+                core,
                 "scythe-capture",
                 properties! {
                     *pw::keys::MEDIA_TYPE => "Video",
@@ -136,10 +139,24 @@ impl PipeWireStream {
                 &mut params,
             ).unwrap();
 
+            // An inactive stream stops pulling buffers, so the portal stops
+            // copying the screen until it is activated again.
+            let stream_ctl = stream.clone();
+            let _active_rx = active_rx.attach(mainloop.loop_(), move |active| {
+                if let Err(e) = stream_ctl.set_active(active) {
+                    eprintln!("Could not {} the screencast: {}", if active { "resume" } else { "pause" }, e);
+                }
+            });
+
             mainloop.run();
         });
-        
-        Ok(Self { receiver: rx })
+
+        Ok(Self { receiver: rx, active_tx })
+    }
+
+    /// Pauses or resumes the screencast.
+    pub fn set_active(&self, active: bool) {
+        let _ = self.active_tx.send(active);
     }
 
     pub fn next_frame(&mut self) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {

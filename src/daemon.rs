@@ -225,9 +225,12 @@ fn discard_queued_audio(rx: &crossbeam_channel::Receiver<Vec<f32>>) -> usize {
 }
 
 /// Whether the recorder needs frames from the screen.
-fn capture_needed(_recording: bool, _replay: bool, _streaming: bool) -> bool {
-    true
+fn capture_needed(recording: bool, replay: bool, streaming: bool) -> bool {
+    recording || replay || streaming
 }
+
+/// How often a paused capture thread checks whether to resume.
+const CAPTURE_PAUSED_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// What the Wayland capture startup should do after a portal failure.
 struct PortalRetryPlan {
@@ -763,10 +766,23 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
 
     let _ = frame_tx.send(first_frame);
 
+    // Set by the recorder: false while nothing records, replays or streams.
+    let capture_wanted = Arc::new(AtomicBool::new(true));
+    let capture_wanted_thread = Arc::clone(&capture_wanted);
     let capture_tx = frame_tx.clone();
     thread::spawn(move || {
         let mut err_count = 0;
+        let mut active = true;
         loop {
+            let wanted = capture_wanted_thread.load(Ordering::Relaxed);
+            if wanted != active {
+                source.set_active(wanted);
+                active = wanted;
+            }
+            if !active {
+                std::thread::sleep(CAPTURE_PAUSED_POLL);
+                continue;
+            }
             match source.next_frame() {
                 Ok(frame) => {
                     err_count = 0;
@@ -992,6 +1008,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         let target_frame_duration = std::time::Duration::from_nanos(1_000_000_000 / config.fps.max(1) as u64);
         let mut ticker = crossbeam_channel::tick(target_frame_duration);
         let mut latest_frame: Option<Frame> = None;
+        let mut capture_was_wanted = true;
         let mut has_new_frame = false;
         let mut last_encoded_raw_ptr: usize = 0;
         let mut last_malloc_trim = std::time::Instant::now();
@@ -1164,6 +1181,20 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
             // Draining audio first on every pass keeps audio_rx from filling
             // up and the sound server from dropping samples.
             drain_audio!();
+
+            // Keep the screencast running only while something uses frames.
+            let wanted = capture_needed(normal_recording, replay_effective, stream_sender.is_some());
+            if wanted != capture_was_wanted {
+                capture_wanted.store(wanted, Ordering::Relaxed);
+                capture_was_wanted = wanted;
+                if !wanted {
+                    // What is queued now is stale by the time capture resumes.
+                    while frame_rx.try_recv().is_ok() {}
+                    latest_frame = None;
+                    has_new_frame = false;
+                    last_encoded_raw_ptr = 0;
+                }
+            }
             crossbeam_channel::select! {
                 recv(shutdown_rx) -> ack_res => {
                     if let Ok(ack) = ack_res {
@@ -1551,6 +1582,12 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                             unsafe { libc::malloc_trim(0); }
                         }
                         has_new_frame = false;
+                        continue;
+                    }
+
+                    // Just resumed: wait for a fresh frame rather than repeat
+                    // the one from before the pause.
+                    if latest_frame.is_none() {
                         continue;
                     }
 
