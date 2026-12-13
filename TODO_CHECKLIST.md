@@ -422,6 +422,23 @@ Open, found by this test (most severe first):
 
 ---
 
+## 4i. Logo and Overlay Rework (2026-12-13)
+
+- [x] **Logo**: a white scythe with a red record dot on a dark tile, in [`assets/logo/`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/assets/logo/) as SVG, a 256 px PNG and a multi-size ICO. It is the icon in the desktop entry (was the generic `media-record`), in the deb, rpm, tarball and AppImage (which shipped an empty file as its icon), in both Windows installers and their shortcuts, in the overlay's top bar and on its window. Checked by unpacking the packages from a release dry run. Drawn by hand as SVG: image generation was not available.
+- [x] **Overlay screenshots in CI**: the test `render_overlay_views_to_png` in [`overlay_egui.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/overlay_egui.rs) builds the real app in an `egui_kittest` harness, puts it in 24 states and saves a PNG of each. It runs when `SCYTHE_UI_SHOTS` names a directory; the Linux CI job sets it, renders with Mesa's software Vulkan driver and uploads the `overlay-screenshots` artifact. Review UI changes from that artifact.
+- [x] **Overlay rework**, each item seen in those screenshots before and after:
+  - The Charming Blue and Emerald Green accent chips applied Intel blue and NVIDIA green. Chips and resolver now share one table.
+  - Status text in a dark accent was under 3:1 (AMD red 2.75:1 measured). Accent text is lightened to 4.5:1, and recording and streaming are always red.
+  - With no recorder running the HUD looked idle and nothing worked. It now says so and offers to start it.
+  - Nothing opened the gallery. The HUD has a Clips button; the window was rebuilt (the list was one row tall), shows kind, size and age per clip, and asks twice before deleting.
+  - Save 1 min, Save 10 min (both saved the whole buffer) and Pause (closed the menu) are removed. The pause hotkey is labelled for what it does, a second start/stop key.
+  - The HUD screenshot button ignored the screenshot folder, format and resolution settings.
+  - The settings window was 540 px tall on any screen; it now uses the screen height (846 px at 1080p). Labels say what they set, and two controls that did nothing are gone (the always-on Focused monitor chip, the Restart replay on save switch).
+  - Keyboard focus is drawn on every custom widget (from branch `ui/keyboard-focus-visible`, now superseded).
+- [ ] **Not done in the overlay**: it has not been looked at on a real screen since the rework, only in the CI renders, so blur, transparency over a live game and the open animation are unchecked. The gallery reads each clip's length with `ffprobe` and trims with `ffmpeg` on the UI thread. `screenshot_quality` and `screenshot_preset` are still saved and unused. The pictograms in `assets/images/` and the `gsr-notify` binary come from GPU Screen Recorder, which is GPL-3.0, while this repository is MIT or Apache-2.0.
+
+---
+
 ## 5. Verification Commands
 
 Run these commands before any commit or release to verify project health:

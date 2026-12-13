@@ -3104,7 +3104,7 @@ impl ScytheOverlayApp {
                 (KeybindAction::Menu, "Menu Overlay", &self.config.menu_hotkey),
                 (KeybindAction::SaveReplay, "Save Instant Replay", &self.config.save_hotkey),
                 (KeybindAction::ToggleRecord, "Start / Stop Record", &self.config.record_hotkey),
-                (KeybindAction::PauseRecord, "Pause / Resume Record", &self.config.pause_hotkey),
+                (KeybindAction::PauseRecord, "Start / Stop Record (second key)", &self.config.pause_hotkey),
                 (KeybindAction::Screenshot, "Take Screenshot", &self.config.screenshot_hotkey),
                 (KeybindAction::ToggleCursor, "Toggle Mouse Cursor", &self.config.cursor_hotkey),
                 (KeybindAction::MuteMic, "Mute / Unmute Microphone", &self.config.mute_mic_hotkey),
@@ -3144,8 +3144,11 @@ impl ScytheOverlayApp {
             }
 
             ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if squared_button_sized(ui, "Reset Hotkeys", false, accent, Some(Vec2::new(96.0, 24.0))) {
+            // One row high. A bare with_layout here took all the height
+            // left in the window and stretched the card to the bottom.
+            let row = egui::vec2(ui.available_width(), 24.0);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if squared_button_sized(ui, "Reset hotkeys", false, accent, Some(Vec2::new(104.0, 24.0))) {
                     let old_menu = self.config.menu_hotkey.clone();
                     let old_save = self.config.save_hotkey.clone();
                     let old_rec = self.config.record_hotkey.clone();
