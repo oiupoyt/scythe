@@ -5,6 +5,12 @@ use std::os::unix::io::OwnedFd;
 use crate::capture::Frame;
 use crossbeam_channel::{bounded, Sender, Receiver};
 
+/// Requests sent to the PipeWire thread, which owns the stream.
+enum Control {
+    Active(bool),
+    Stop,
+}
+
 struct UserData {
     format: spa::param::video::VideoInfoRaw,
     tx: Sender<Frame>,
@@ -13,13 +19,13 @@ struct UserData {
 pub struct PipeWireStream {
     pub receiver: Receiver<Frame>,
     /// Reaches the PipeWire thread, which owns the stream.
-    active_tx: pw::channel::Sender<bool>,
+    control_tx: pw::channel::Sender<Control>,
 }
 
 impl PipeWireStream {
     pub fn new(node_id: u32, fd: OwnedFd) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (tx, rx) = bounded(2);
-        let (active_tx, active_rx) = pw::channel::channel::<bool>();
+        let (control_tx, control_rx) = pw::channel::channel::<Control>();
 
         std::thread::spawn(move || {
             pw::init();
@@ -142,16 +148,22 @@ impl PipeWireStream {
             // An inactive stream stops pulling buffers, so the portal stops
             // copying the screen until it is activated again.
             let stream_ctl = stream.clone();
-            let _active_rx = active_rx.attach(mainloop.loop_(), move |active| {
-                if let Err(e) = stream_ctl.set_active(active) {
-                    eprintln!("Could not {} the screencast: {}", if active { "resume" } else { "pause" }, e);
+            let loop_ctl = mainloop.clone();
+            let _control_rx = control_rx.attach(mainloop.loop_(), move |msg| match msg {
+                Control::Active(active) => {
+                    if let Err(e) = stream_ctl.set_active(active) {
+                        eprintln!("Could not {} the screencast: {}", if active { "resume" } else { "pause" }, e);
+                    }
                 }
+                // Leaving run() drops the stream, core and context, which
+                // disconnects from PipeWire and ends the screencast.
+                Control::Stop => loop_ctl.quit(),
             });
 
             mainloop.run();
         });
 
-        Ok(Self { receiver: rx, active_tx })
+        Ok(Self { receiver: rx, control_tx })
     }
 
     /// Pauses or resumes the screencast. Resuming first throws away the
@@ -160,7 +172,7 @@ impl PipeWireStream {
         if active {
             while self.receiver.try_recv().is_ok() {}
         }
-        let _ = self.active_tx.send(active);
+        let _ = self.control_tx.send(Control::Active(active));
     }
 
     pub fn next_frame(&mut self) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
@@ -169,6 +181,12 @@ impl PipeWireStream {
 
     pub fn next_frame_timeout(&mut self, timeout: std::time::Duration) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
         self.receiver.recv_timeout(timeout).map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+    }
+}
+
+impl Drop for PipeWireStream {
+    fn drop(&mut self) {
+        let _ = self.control_tx.send(Control::Stop);
     }
 }
 
