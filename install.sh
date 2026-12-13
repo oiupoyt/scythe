@@ -77,13 +77,16 @@ elif pgrep -x scythe-daemon > /dev/null || pgrep -x vrec-daemon > /dev/null; the
 fi
 
 echo "[3/4] Creating application launcher..."
+ICON_DIR="$HOME/.local/share/icons/hicolor"
+install -Dm644 assets/logo/scythe-256.png "$ICON_DIR/256x256/apps/scythe.png"
+install -Dm644 assets/logo/scythe.svg "$ICON_DIR/scalable/apps/scythe.svg"
 cat > "$APP_DIR/scythe.desktop" << EOF
 [Desktop Entry]
 Type=Application
 Name=Scythe Screen Recorder
 Comment=Fast GPU Hardware Screen Recorder & Instant Replay
 Exec=scythe-ui --menu
-Icon=media-record
+Icon=scythe
 Terminal=false
 Categories=AudioVideo;Recorder;
 Keywords=screen;recorder;replay;capture;scythe;shadowplay;

@@ -337,7 +337,7 @@ impl ScytheConfig {
 Type=Application\n\
 Name=Scythe Replay Engine\n\
 Comment=Scythe Background Screen Recorder & Instant Replay Daemon\n\
-Icon=media-record\n\
+Icon=scythe\n\
 Exec=scythe daemon\n\
 Terminal=false\n\
 Hidden=false\n\
@@ -354,7 +354,7 @@ X-GNOME-Autostart-enabled=true\n";
 Type=Application\n\
 Name=Scythe Overlay\n\
 Comment=Scythe Screen Recorder HUD Overlay\n\
-Icon=media-record\n\
+Icon=scythe\n\
 Exec=scythe --menu\n\
 Terminal=false\n\
 Hidden=false\n\
