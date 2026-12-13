@@ -31,6 +31,12 @@ pub fn check_raw_frame(
     Ok(())
 }
 
+/// Options for the scale_vaapi filter that converts BGRX frames to the
+/// encoder's NV12 on the GPU, matching what the swscale path produces.
+pub fn vpp_filter_args(_is_full: bool) -> String {
+    String::new()
+}
+
 pub struct VaapiEncoder {
     codec_ctx: *mut AVCodecContext,
     hw_device_ctx: *mut AVBufferRef,
@@ -1165,6 +1171,32 @@ mod tests {
             let packets = enc.encode_pcm(&one_second).expect("encode_pcm");
             assert!(packets.len() >= 40, "{}: 1 s of audio produced {} packets", codec, packets.len());
         }
+    }
+
+    /// The GPU conversion has to produce what the swscale path produced:
+    /// NV12, BT.709 coefficients, and the range the user picked.
+    #[test]
+    fn test_gpu_conversion_matches_the_software_path() {
+        for (full, range) in [(false, "limited"), (true, "full")] {
+            let args = vpp_filter_args(full);
+            assert!(args.contains("format=nv12"), "{}", args);
+            assert!(args.contains("out_color_matrix=bt709"), "{}", args);
+            assert!(args.contains(&format!("out_range={}", range)), "{}", args);
+        }
+    }
+
+    /// With the screen unchanged the recorder still encodes 60 frames a
+    /// second. Each one uploaded the same NV12 image to the GPU again. The
+    /// surface already there must be sent instead.
+    #[test]
+    fn test_unchanged_frames_resend_the_surface_already_on_the_gpu() {
+        let src = include_str!("encoder.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("pub fn encode_cached_frame(").expect("encode_cached_frame");
+        let end = start + body[start..].find("\n    }\n").unwrap();
+        let f = &body[start..end];
+        assert!(!f.contains("send_staged_frame"), "encode_cached_frame uploads the staged image again");
+        assert!(f.contains("av_frame_clone"), "encode_cached_frame does not reuse the surface on the GPU");
     }
 
     /// Audio that comes back after capture was down must be stamped where
