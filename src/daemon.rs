@@ -224,6 +224,11 @@ fn discard_queued_audio(rx: &crossbeam_channel::Receiver<Vec<f32>>) -> usize {
     discarded
 }
 
+/// Whether the recorder needs frames from the screen.
+fn capture_needed(_recording: bool, _replay: bool, _streaming: bool) -> bool {
+    true
+}
+
 /// What the Wayland capture startup should do after a portal failure.
 struct PortalRetryPlan {
     retry: bool,
@@ -1960,6 +1965,52 @@ mod tests {
         let second = clock.next(std::time::Duration::from_millis(30_016), fps);
         assert!(first > prev, "timeline went backwards: {} after {}", first, prev);
         assert_eq!(second - first, 1, "gap after the segment's first frame: {} -> {}", first, second);
+    }
+
+    /// With replay off and nothing recording, the screencast kept running:
+    /// measured on Hyprland, 3.3% of a core in the compositor and PipeWire
+    /// and 1.7% in the daemon, for frames nobody used.
+    #[test]
+    fn test_capture_is_needed_only_while_something_uses_frames() {
+        assert!(!capture_needed(false, false, false), "an idle recorder asked for frames");
+        assert!(capture_needed(true, false, false));
+        assert!(capture_needed(false, true, false));
+        assert!(capture_needed(false, false, true));
+    }
+
+    fn recorder_loop_head() -> &'static str {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let sel = body.find("            crossbeam_channel::select! {").expect("recorder select");
+        let loop_start = body[..sel].rfind("        loop {").expect("recorder loop");
+        &body[loop_start..sel]
+    }
+
+    #[test]
+    fn test_recorder_tells_the_capture_thread_when_frames_are_needed() {
+        assert!(recorder_loop_head().contains("capture_wanted.store("), "the recorder never pauses capture");
+    }
+
+    #[test]
+    fn test_capture_thread_pauses_its_source() {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("    let capture_tx = frame_tx.clone();").expect("capture thread");
+        let thread = &body[start..start + 1500];
+        assert!(thread.contains("source.set_active("), "the capture thread keeps the source running while paused");
+    }
+
+    /// After a pause the last frame can be minutes old. Encoding it would
+    /// open a recording on a picture from before the user pressed record.
+    #[test]
+    fn test_no_frame_is_encoded_before_a_fresh_one_after_a_pause() {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("                recv(ticker) -> _ => {").expect("ticker arm");
+        let arm = &body[start..start + 3000];
+        let encode = arm.find("encode_cached_frame").expect("ticker encodes");
+        assert!(arm[..encode].contains("latest_frame.is_none()"), "the ticker re-encodes the frame from before the pause");
+        assert!(recorder_loop_head().contains("latest_frame = None"), "pausing keeps the old frame");
     }
 
     const RATE: u32 = 48_000;

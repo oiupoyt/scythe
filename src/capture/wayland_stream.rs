@@ -150,3 +150,17 @@ impl PipeWireStream {
         self.receiver.recv_timeout(timeout).map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Deactivating the stream is what makes the portal stop copying the
+    /// screen; the stream lives on the PipeWire thread, so the request has
+    /// to reach it there.
+    #[test]
+    fn test_stream_can_be_paused_from_outside_its_loop() {
+        let src = include_str!("wayland_stream.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(body.contains("pub fn set_active(&self, active: bool)"), "PipeWireStream has no way to pause");
+        assert!(body.contains(".set_active(active)"), "the PipeWire stream is never deactivated");
+    }
+}
