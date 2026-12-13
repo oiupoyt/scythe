@@ -241,10 +241,10 @@ const RESUME_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(
 
 /// How long one wait for a frame lasts before the capture thread checks
 /// again whether it should pause.
-const CAPTURE_POLL: std::time::Duration = std::time::Duration::from_millis(1);
+const CAPTURE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// How long the daemon waits for the first frame at start-up.
-const FIRST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+const FIRST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How often a paused capture thread checks whether to resume.
 const CAPTURE_PAUSED_POLL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -755,7 +755,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         }
     };
 
-    let first_frame = match source.next_frame_timeout(std::time::Duration::from_millis(600)) {
+    let first_frame = match source.next_frame_timeout(FIRST_FRAME_WAIT) {
         Ok(f) => f,
         Err(_) => {
             let mut black_buf = vec![0u8; 1920 * 1080 * 4];
@@ -800,11 +800,13 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                 std::thread::sleep(CAPTURE_PAUSED_POLL);
                 continue;
             }
-            match source.next_frame() {
+            match source.next_frame_timeout(CAPTURE_POLL) {
                 Ok(frame) => {
                     err_count = 0;
                     let _ = capture_tx.try_send(frame);
                 }
+                // A quiet screen: go round and check whether to pause.
+                Err(e) if crate::capture::is_no_frame_yet(e.as_ref()) => {}
                 Err(e) => {
                     err_count += 1;
                     if err_count % 60 == 1 {

@@ -130,14 +130,16 @@ impl FrameSource for WaylandCapture {
                 self.last_frame = Some(f.clone());
                 Ok(f)
             }
-            Err(e) => {
+            // The screen has not changed. Not a fault in the stream.
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => Err(Box::new(crate::capture::NoFrameYet)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 if self.try_reconnect() {
-                    return self.stream.next_frame_timeout(timeout);
+                    return self.stream.next_frame_timeout(timeout).map_err(|e| e.into());
                 }
                 if let Some(ref f) = self.last_frame {
                     return Ok(f.clone());
                 }
-                Err(e)
+                Err("the screencast stream disconnected".into())
             }
         }
     }

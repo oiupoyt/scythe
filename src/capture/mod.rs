@@ -65,8 +65,8 @@ impl std::fmt::Display for NoFrameYet {
 impl std::error::Error for NoFrameYet {}
 
 /// Whether a capture error only means that no frame came in time.
-pub fn is_no_frame_yet(_e: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
-    false
+pub fn is_no_frame_yet(e: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    e.is::<NoFrameYet>()
 }
 
 pub mod mock;
