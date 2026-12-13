@@ -1322,19 +1322,24 @@ mod tests {
         assert!(check_raw_frame(1920, 1080, 1920, 1080, stride, stride * 1080).is_ok());
     }
 
-    /// encode_cached_frame re-sends staged_nv12 whenever has_frame is set.
-    /// The direct DMA-BUF path encodes a mapped surface and never writes
-    /// staged_nv12, so it must not set has_frame: otherwise every tick with
-    /// no new frame re-encodes uninitialised or stale NV12 data.
+    /// encode_cached_frame re-sends the surface in hw_frame whenever
+    /// has_frame is set. The direct DMA-BUF path encodes a mapped surface
+    /// and never fills hw_frame, so it must not set has_frame: otherwise
+    /// every tick with no new frame re-encodes a stale picture. has_frame
+    /// may only be set where hw_frame is filled: from the GPU converter, or
+    /// from the swscale output that send_staged_frame uploads into it.
     #[test]
-    fn test_cached_frame_flag_set_only_where_staged_buffer_is_written() {
+    fn test_cached_frame_flag_set_only_where_the_cached_surface_is_filled() {
         let src = include_str!("encoder.rs");
         let vaapi = &src[src.find("impl VaapiEncoder").expect("VaapiEncoder impl")..src.find("impl Drop for VaapiEncoder").expect("Drop")];
         for (idx, _) in vaapi.match_indices("self.has_frame = true;") {
-            let before = &vaapi[idx.saturating_sub(700)..idx];
+            let before = &vaapi[idx.saturating_sub(400)..idx];
+            let after = &vaapi[idx..(idx + 120).min(vaapi.len())];
+            let from_gpu = before.contains("av_frame_move_ref(self.hw_frame, gpu.out)");
+            let from_swscale = before.contains("(*self.staged_nv12).data.as_ptr()") && after.contains("send_staged_frame");
             assert!(
-                before.contains("(*self.staged_nv12).data.as_ptr()"),
-                "has_frame is set where staged_nv12 was not written:\n{}",
+                from_gpu || from_swscale,
+                "has_frame is set where hw_frame was not filled:\n{}",
                 &vaapi[idx.saturating_sub(300)..idx + 30]
             );
         }
