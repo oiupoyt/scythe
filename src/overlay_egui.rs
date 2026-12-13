@@ -97,7 +97,7 @@ pub fn numeric_input_box(
 
         if !unit.is_empty() {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(unit).size(12.0).color(accent));
+            ui.label(egui::RichText::new(unit).size(12.0).color(readable_accent(accent)));
         }
     });
     changed
@@ -901,6 +901,14 @@ fn pill_button(ui: &mut egui::Ui, text: &str, active: bool, accent: Color32) -> 
 }
 
 // Sleek Modern Switch Toggle
+/// Whether a custom widget should draw its highlight: when the pointer is
+/// over it, or when it holds keyboard focus. Widgets that sense clicks are
+/// focusable and activate with Space or Enter, so a hover-only highlight
+/// leaves keyboard users with no visible position.
+fn is_highlighted(resp: &egui::Response) -> bool {
+    resp.hovered() || resp.has_focus()
+}
+
 fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: Color32) -> egui::Response {
     let desired_size = egui::vec2(38.0, 20.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
@@ -919,6 +927,16 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: Color32) -> egui::Res
         };
         let stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28));
         ui.painter().rect(rect, CornerRadius::ZERO, bg_color, stroke, egui::StrokeKind::Inside);
+        // Hover or keyboard focus draws a ring outside the switch, against
+        // the dark panel, so it stays visible whatever the accent fill is.
+        if is_highlighted(&response) {
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                CornerRadius::ZERO,
+                Stroke::new(1.5_f32, Color32::from_rgb(220, 225, 230)),
+                egui::StrokeKind::Outside,
+            );
+        }
         let knob_w = rect.height() - 4.0;
         let knob_x = egui::lerp((rect.left() + 2.0)..=(rect.right() - knob_w - 2.0), how_on);
         let knob_rect = egui::Rect::from_min_size(egui::pos2(knob_x, rect.top() + 2.0), egui::vec2(knob_w, knob_w));
@@ -1092,7 +1110,7 @@ fn render_aux_button(
     icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
 ) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click()).on_hover_text(tooltip);
-    let hovered = resp.hovered();
+    let hovered = is_highlighted(&resp);
     let painter = ui.painter();
     if hovered {
         painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
@@ -1134,7 +1152,7 @@ fn render_gsr_card(
     active_tint: Color32,
 ) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click());
-    let hovered = resp.hovered();
+    let hovered = is_highlighted(&resp);
     let painter = ui.painter();
 
     // 1. Background fill & outlines
@@ -1210,7 +1228,7 @@ fn render_dropdown_item(
     is_last: bool,
 ) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click());
-    let hovered = resp.hovered();
+    let hovered = is_highlighted(&resp);
     let painter = ui.painter();
 
     let inner_rect = rect.shrink2(Vec2::new(2.0, 1.0));
@@ -1255,7 +1273,7 @@ fn render_dropdown_item(
             egui::Align2::CENTER_CENTER,
             hk,
             FontId::proportional(10.5),
-            if hovered { accent } else { Color32::from_rgb(175, 180, 190) },
+            if hovered { readable_accent(accent) } else { Color32::from_rgb(175, 180, 190) },
         );
     }
 
@@ -1844,7 +1862,7 @@ impl ScytheOverlayApp {
             _ => {
                 let back_rect = egui::Rect::from_min_size(egui::pos2(top_left.x + 12.0, top_left.y + 10.0), Vec2::new(88.0, 28.0));
                 let back_resp = ui.allocate_rect(back_rect, egui::Sense::click());
-                let back_hov = back_resp.hovered();
+                let back_hov = is_highlighted(&back_resp);
 
                 let bg = if back_hov {
                     Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 32)
@@ -1863,7 +1881,7 @@ impl ScytheOverlayApp {
                     egui::Align2::CENTER_CENTER,
                     "< BACK",
                     FontId::proportional(11.5),
-                    if back_hov { accent } else { Color32::WHITE },
+                    if back_hov { readable_accent(accent) } else { Color32::WHITE },
                 );
 
                 if back_resp.clicked() {
@@ -1898,7 +1916,7 @@ impl ScytheOverlayApp {
             Vec2::new(close_size, close_size),
         );
         let close_resp = ui.allocate_rect(close_rect, egui::Sense::click());
-        let close_hov = close_resp.hovered();
+        let close_hov = is_highlighted(&close_resp);
 
         let painter = ui.painter();
         if close_hov {
@@ -2099,7 +2117,7 @@ impl ScytheOverlayApp {
                 Vec2::new(130.0, 28.0),
             );
             let start_resp = ui.allocate_rect(start_rect, egui::Sense::click());
-            let start_hov = start_resp.hovered();
+            let start_hov = is_highlighted(&start_resp);
             let painter = ui.painter();
             painter.rect_filled(strip, CornerRadius::ZERO, theme::HUD_TILE);
             painter.rect_filled(
@@ -2320,7 +2338,7 @@ impl ScytheOverlayApp {
                 ui.label(
                     egui::RichText::new(format!("Scythe v{}", crate::updater::CURRENT_VERSION))
                         .size(10.0)
-                        .color(Color32::from_rgb(100, 108, 120)),
+                        .color(theme::TEXT_FAINT),
                 );
                 ui.add_space(6.0);
                 let reset_resp = ui.add(
@@ -2357,7 +2375,7 @@ impl ScytheOverlayApp {
                     for (tab, label) in tabs {
                         let is_active = self.active_settings_tab == tab;
                         let (btn_rect, btn_resp) = ui.allocate_exact_size(egui::vec2(tab_btn_w, tab_btn_h), egui::Sense::click());
-                        let is_hovered = btn_resp.hovered();
+                        let is_hovered = is_highlighted(&btn_resp);
 
                         let bg = if is_active {
                             Color32::from_rgb(28, 34, 42)
@@ -2692,7 +2710,7 @@ impl ScytheOverlayApp {
             ui.label(
                 egui::RichText::new("Set by the replay length and the video bitrate.")
                     .size(10.0)
-                    .color(Color32::from_rgb(115, 120, 130)),
+                    .color(theme::TEXT_FAINT),
             );
         });
 
@@ -2993,7 +3011,7 @@ impl ScytheOverlayApp {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Screenshot shortcut:").size(11.5).color(Color32::WHITE));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(&self.config.screenshot_hotkey).font(FontId::monospace(11.5)).color(accent));
+                    ui.label(egui::RichText::new(&self.config.screenshot_hotkey).font(FontId::monospace(11.5)).color(readable_accent(accent)));
                 });
             });
 
@@ -3031,7 +3049,7 @@ impl ScytheOverlayApp {
                     for &(id, name, col) in chunk {
                         let is_sel = self.config.accent_color.to_lowercase() == id;
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(btn_w, btn_h), egui::Sense::click());
-                        let is_hovered = resp.hovered();
+                        let is_hovered = is_highlighted(&resp);
 
                         let bg = if is_sel {
                             col
@@ -3121,7 +3139,7 @@ impl ScytheOverlayApp {
                     egui::RichText::new("Listening... Press key combination or Esc to cancel.")
                         .size(11.0)
                         .strong()
-                        .color(accent),
+                        .color(readable_accent(accent)),
                 );
             }
 
@@ -3215,7 +3233,7 @@ impl ScytheOverlayApp {
         render_section_card(ui, "Software Updates", accent, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Scythe Version:").size(12.0).color(Color32::WHITE));
-                ui.label(egui::RichText::new(format!("v{} (Latest)", crate::updater::CURRENT_VERSION)).size(12.0).color(accent).strong());
+                ui.label(egui::RichText::new(format!("v{} (Latest)", crate::updater::CURRENT_VERSION)).size(12.0).color(readable_accent(accent)).strong());
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button_sized(ui, "Check for Updates", false, accent, Some(egui::vec2(130.0, 26.0))) {
@@ -4495,6 +4513,33 @@ mod tests {
     /// Leaving Settings by Back, Escape or a click outside used to drop the
     /// edited fields silently, while the panel kept showing them, so the UI
     /// and the daemon disagreed. Any exit from Settings must apply them.
+    /// Custom widgets sense clicks, so egui makes them keyboard-focusable
+    /// and activates them with Space or Enter. They painted their highlight
+    /// only on hover, so Tab moved an invisible focus. Every custom
+    /// highlight must also show for keyboard focus.
+    #[test]
+    fn test_custom_widget_highlights_show_keyboard_focus() {
+        let src = include_str!("overlay_egui.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let hover_only: Vec<&str> = body
+            .lines()
+            .filter(|l| {
+                let t = l.trim_start();
+                t.starts_with("let ") && t.contains(".hovered();") && !t.contains("has_focus")
+            })
+            .collect();
+        assert!(hover_only.is_empty(), "highlights that ignore keyboard focus:\n{}", hover_only.join("\n"));
+    }
+
+    /// The toggle switch had no hover or focus state at all.
+    #[test]
+    fn test_toggle_switch_shows_hover_and_focus() {
+        let src = include_str!("overlay_egui.rs");
+        let start = src.find("fn toggle_switch(").expect("toggle_switch");
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("is_highlighted(&response)"), "toggle_switch draws no hover or focus state");
+    }
+
     /// Two of the eight accent chips in Settings applied a different colour
     /// from the one they show: "Charming Blue" gave Intel blue and "Emerald
     /// Green" gave NVIDIA green.
@@ -4706,6 +4751,12 @@ mod tests {
             ..idle.clone()
         };
         shoot(&mut harness, &busy, "02-hud-recording-replay-on");
+
+        harness.press_key(egui::Key::Tab);
+        shoot(&mut harness, &busy, "02b-hud-keyboard-focus");
+        harness.press_key(egui::Key::Tab);
+        harness.press_key(egui::Key::Tab);
+        harness.press_key(egui::Key::Tab);
 
         harness.state_mut().replay_dropdown_open = true;
         shoot(&mut harness, &busy, "03-hud-replay-menu");
