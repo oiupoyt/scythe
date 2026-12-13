@@ -133,7 +133,11 @@ jobs:
         shell: msys2 {0}
         env:
           LIBCLANG_PATH: /mingw64/bin
-          BINDGEN_EXTRA_CLANG_ARGS: "--target=x86_64-w64-windows-gnu"
+          # windows.h reaches clang's x86 intrinsics through winnt.h, and
+          # bindgen emits a struct rustc rejects for the AMX tile type in
+          # them (zmwangx/rust-ffmpeg-sys#138). No FFmpeg API uses those
+          # declarations, so their header is skipped via its include guard.
+          BINDGEN_EXTRA_CLANG_ARGS: "--target=x86_64-w64-windows-gnu -D__X86INTRIN_H"
         run: |
           cargo build --release
           ls -la target/release/scythe.exe
