@@ -239,6 +239,13 @@ fn use_paused_frame(waited: std::time::Duration, have_fresh_frame: bool) -> bool
 /// How long a resumed recorder waits for a fresh frame.
 const RESUME_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// How long one wait for a frame lasts before the capture thread checks
+/// again whether it should pause.
+const CAPTURE_POLL: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// How long the daemon waits for the first frame at start-up.
+const FIRST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// How often a paused capture thread checks whether to resume.
 const CAPTURE_PAUSED_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
@@ -2072,6 +2079,29 @@ mod tests {
         let start = body.find("    let capture_tx = frame_tx.clone();").expect("capture thread");
         let thread = &body[start..start + 1500];
         assert!(thread.contains("source.set_active("), "the capture thread keeps the source running while paused");
+    }
+
+    /// The capture thread blocked in next_frame. On a static screen no
+    /// frame came, so it never got back to check whether to pause.
+    #[test]
+    fn test_capture_thread_waits_in_short_steps() {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("    let capture_tx = frame_tx.clone();").expect("capture thread");
+        let thread = &body[start..start + 2000];
+        assert!(thread.contains("source.next_frame_timeout(CAPTURE_POLL)"), "the capture thread can block forever waiting for a frame");
+        assert!(thread.contains("is_no_frame_yet("), "a quiet screen is counted as a capture error");
+        assert!(CAPTURE_POLL <= std::time::Duration::from_millis(100));
+    }
+
+    /// The first frame was given 600 ms; a static screen can take longer,
+    /// and running out started a reconnect and a second screencast.
+    #[test]
+    fn test_first_frame_gets_time_to_arrive() {
+        assert!(FIRST_FRAME_WAIT >= std::time::Duration::from_secs(2));
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(body.contains("source.next_frame_timeout(FIRST_FRAME_WAIT)"), "the first frame still has its own short wait");
     }
 
     /// After a pause the last frame can be minutes old. Encoding it would
