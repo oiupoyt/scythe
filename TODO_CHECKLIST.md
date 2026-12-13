@@ -439,6 +439,20 @@ Open, found by this test (most severe first):
 
 ---
 
+## 4j. Licence and Recorder CPU (2026-12-13)
+
+- [x] **Relicensed under GPL-3.0-only**: the pictograms and `gsr-notify` come from GPU Screen Recorder, which is GPL-3.0-only, so MIT or Apache-2.0 could not cover the program. All commits are by the maintainer's own accounts. `LICENSE`, `NOTICE.md` (third-party material) and `assets/fonts/LICENSE` (OFL) are in every package; checked by unpacking a release dry run.
+- [x] **Colour conversion on the GPU**: [`encoder.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/encoder.rs) uploads captured BGRX frames to a VAAPI surface and converts them with `scale_vaapi` (BT.709, configured range), falling back to swscale if the driver cannot. `SCYTHE_CPU_CONVERSION=1` forces swscale. Unchanged frames re-send the surface already on the GPU instead of uploading again. Measured with the Arch CI artifact on the Ryzen 5 3500U, 1080p60, replay on, CPU of the daemon as a share of one core:
+  - real Wayland capture: v0.2.24 22.4% and 23.8%, this build 5.8% and 5.8%; same build forced to swscale 21.2%;
+  - mock source with a new frame every tick: swscale 51.0% and 52.4%, GPU 12.8% and 12.9%;
+  - colour bars decoded from both paths are identical (largest channel difference 0) and within 2 levels of the drawn values;
+  - recordings stay at 59.8 to 60.1 fps with no decode errors.
+- [ ] **The screencast runs while nothing needs it**: with replay off and no recording, an open screencast costs Hyprland and PipeWire about 3.3% of a core and the daemon 1.7%. Pause the PipeWire stream (and parec) while idle.
+- [ ] **Scythe's Hyprland window rule is half rejected on 0.57**: `hyprctl eval hl.window_rule(...)` reports `unknown field 'border'` and `'shadow'`. Float, pin, position and size still apply.
+- [ ] **The reworked overlay has not been seen on a real screen**: a live run opened it (mapped in 270 ms, 0.7% CPU idle, 107 MB) but the session was locked, so only the lock screen was visible and no input was sent.
+
+---
+
 ## 5. Verification Commands
 
 Run these commands before any commit or release to verify project health:
