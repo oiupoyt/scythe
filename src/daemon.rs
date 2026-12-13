@@ -2038,6 +2038,15 @@ mod tests {
         assert!(capture_needed(false, false, true));
     }
 
+    /// The recorder's ticker branch, up to the end of the select! it is in.
+    fn ticker_arm() -> &'static str {
+        let src = include_str!("daemon.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("                recv(ticker) -> _ => {").expect("ticker arm");
+        let end = start + body[start..].find("\n            }\n").expect("end of the recorder select");
+        &body[start..end]
+    }
+
     fn recorder_loop_head() -> &'static str {
         let src = include_str!("daemon.rs");
         let body = &src[..src.find("#[cfg(test)]").unwrap()];
@@ -2066,8 +2075,7 @@ mod tests {
     fn test_no_frame_is_encoded_before_a_fresh_one_after_a_pause() {
         let src = include_str!("daemon.rs");
         let body = &src[..src.find("#[cfg(test)]").unwrap()];
-        let start = body.find("                recv(ticker) -> _ => {").expect("ticker arm");
-        let arm = &body[start..start + 3000];
+        let arm = ticker_arm();
         let encode = arm.find("encode_cached_frame").expect("ticker encodes");
         assert!(arm[..encode].contains("latest_frame.is_none()"), "the ticker re-encodes the frame from before the pause");
         let head = recorder_loop_head();
@@ -2091,9 +2099,8 @@ mod tests {
         assert!(head.contains("paused_frame = latest_frame.take()"), "pausing throws away the only frame a static screen will have");
         let src = include_str!("daemon.rs");
         let body = &src[..src.find("#[cfg(test)]").unwrap()];
-        let start = body.find("                recv(ticker) -> _ => {").expect("ticker arm");
-        let arm = &body[start..start + 3500];
-        assert!(arm.contains("use_paused_frame("), "the ticker never falls back to the paused frame");
+        let _ = body;
+        assert!(ticker_arm().contains("use_paused_frame("), "the ticker never falls back to the paused frame");
     }
 
     const RATE: u32 = 48_000;
