@@ -644,6 +644,53 @@ fn render_keycap(ui: &mut egui::Ui, text: &str) {
         });
 }
 
+/// Colours of the overlay's own surfaces.
+mod theme {
+    use eframe::egui::Color32;
+
+    /// The lightest of the dark surfaces that text is drawn on.
+    pub const TEXT_SURFACE: Color32 = Color32::from_rgb(40, 44, 52);
+}
+
+/// The accent themes offered in Settings: config value, label, colour.
+const ACCENT_PALETTE: [(&str, &str, Color32); 8] = [
+    ("amd", "AMD Red", Color32::from_rgb(221, 0, 49)),
+    ("nvidia", "NVIDIA Green", Color32::from_rgb(118, 185, 0)),
+    ("intel", "Intel Blue", Color32::from_rgb(8, 109, 183)),
+    ("blue", "Charming Blue", Color32::from_rgb(56, 189, 248)),
+    ("green", "Emerald Green", Color32::from_rgb(34, 197, 94)),
+    ("yellow", "Solar Yellow", Color32::from_rgb(250, 204, 21)),
+    ("purple", "Royal Purple", Color32::from_rgb(168, 85, 247)),
+    ("pink", "Neon Pink", Color32::from_rgb(244, 63, 94)),
+];
+
+/// WCAG relative luminance of an opaque colour.
+fn relative_luminance(c: Color32) -> f32 {
+    let linear = |v: u8| {
+        let s = v as f32 / 255.0;
+        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+}
+
+/// WCAG contrast ratio between two opaque colours, from 1 to 21.
+fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The colour to draw accent-coloured text in.
+fn readable_accent(accent: Color32) -> Color32 {
+    accent
+}
+
+/// Whether the overlay should say the recorder is not running. `last_status`
+/// is when the recorder last answered and `now` the current time, both in
+/// seconds since the overlay opened.
+fn recorder_is_offline(_last_status: Option<f64>, _now: f64) -> bool {
+    false
+}
+
 pub fn resolve_accent_color(accent: &str) -> Color32 {
     let trimmed = accent.trim();
     if trimmed.starts_with('#') && trimmed.len() == 7
@@ -2825,16 +2872,7 @@ impl ScytheOverlayApp {
 
     fn render_tab_general(&mut self, ui: &mut egui::Ui, accent: Color32) {
         render_section_card(ui, "Interface Accent Theme", accent, |ui| {
-            let palettes: [(&str, &str, Color32); 8] = [
-                ("amd", "AMD Red", Color32::from_rgb(221, 0, 49)),
-                ("nvidia", "NVIDIA Green", Color32::from_rgb(118, 185, 0)),
-                ("intel", "Intel Blue", Color32::from_rgb(8, 109, 183)),
-                ("blue", "Charming Blue", Color32::from_rgb(56, 189, 248)),
-                ("green", "Emerald Green", Color32::from_rgb(34, 197, 94)),
-                ("yellow", "Solar Yellow", Color32::from_rgb(250, 204, 21)),
-                ("purple", "Royal Purple", Color32::from_rgb(168, 85, 247)),
-                ("pink", "Neon Pink", Color32::from_rgb(244, 63, 94)),
-            ];
+            let palettes = ACCENT_PALETTE;
 
             let total_w = ui.available_width();
             let gap = 6.0_f32;
@@ -4326,6 +4364,71 @@ mod tests {
     /// Leaving Settings by Back, Escape or a click outside used to drop the
     /// edited fields silently, while the panel kept showing them, so the UI
     /// and the daemon disagreed. Any exit from Settings must apply them.
+    /// Two of the eight accent chips in Settings applied a different colour
+    /// from the one they show: "Charming Blue" gave Intel blue and "Emerald
+    /// Green" gave NVIDIA green.
+    #[test]
+    fn test_every_accent_chip_applies_the_colour_it_shows() {
+        for (key, label, shown) in ACCENT_PALETTE {
+            assert_eq!(resolve_accent_color(key), shown, "the {} chip applies a different colour", label);
+        }
+    }
+
+    /// Status text is drawn in the accent. Intel blue and AMD red are too
+    /// dark for 12 px text on the panels, under 3:1, so text uses the
+    /// accent lightened until it reaches 4.5:1.
+    #[test]
+    fn test_accent_text_is_readable_on_the_panels() {
+        for (_, label, accent) in ACCENT_PALETTE {
+            let ratio = contrast_ratio(readable_accent(accent), theme::TEXT_SURFACE);
+            assert!(ratio >= 4.5, "{} text has a contrast of {:.2} on the panels", label, ratio);
+        }
+    }
+
+    /// An accent that is already readable is the user's colour and stays
+    /// exactly as chosen.
+    #[test]
+    fn test_readable_accents_are_left_alone() {
+        let green = Color32::from_rgb(118, 185, 0);
+        assert_eq!(readable_accent(green), green);
+    }
+
+    /// With no recorder running the HUD looked exactly as it does when the
+    /// recorder is idle, and every control silently did nothing.
+    #[test]
+    fn test_recorder_is_reported_offline_once_it_stops_answering() {
+        // Just opened: the recorder is still being started.
+        assert!(!recorder_is_offline(None, 0.4));
+        assert!(recorder_is_offline(None, 2.0), "no answer since the overlay opened");
+        // It polls about seven times a second.
+        assert!(!recorder_is_offline(Some(10.0), 10.9));
+        assert!(recorder_is_offline(Some(10.0), 13.0), "no answer for 3 s");
+    }
+
+    fn hud_source() -> &'static str {
+        let src = include_str!("overlay_egui.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        let start = body.find("    fn render_main_hud(").expect("render_main_hud");
+        let end = start + body[start..].find("    fn render_settings_view(").expect("render_settings_view");
+        &body[start..end]
+    }
+
+    /// The gallery and its trimmer existed, but nothing in the overlay
+    /// opened them.
+    #[test]
+    fn test_gallery_can_be_opened_from_the_hud() {
+        assert!(hud_source().contains("ShadowPlayView::Gallery"), "the HUD has no way into the gallery");
+    }
+
+    /// "Save 1 min" and "Save 10 min" both saved the whole buffer, and
+    /// "Pause" only closed the menu.
+    #[test]
+    fn test_hud_menus_offer_only_what_they_do() {
+        for fake in ["\"Save 1 min\"", "\"Save 10 min\"", "\"Pause\""] {
+            assert!(!hud_source().contains(fake), "the HUD still offers {}", fake);
+        }
+    }
+
     /// The overlay draws on a transparent surface. This puts a stand-in for
     /// a game frame behind it, with a bright band, so the translucent parts
     /// and the text over them can be judged.
