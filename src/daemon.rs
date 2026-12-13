@@ -2089,6 +2089,8 @@ mod tests {
         let ms = std::time::Duration::from_millis;
         assert!(!use_paused_frame(ms(100), false), "gave up on a fresh frame after 100 ms");
         assert!(use_paused_frame(ms(1500), false), "still waiting after 1.5 s");
+        // A static screen otherwise starts every recording this late.
+        assert!(use_paused_frame(ms(400), false), "a recording on a static screen started 400 ms late");
         assert!(!use_paused_frame(ms(1500), true), "used the old frame although a fresh one arrived");
     }
 
@@ -2097,6 +2099,14 @@ mod tests {
         let head = recorder_loop_head();
         assert!(head.contains("paused_frame = latest_frame.take()"), "pausing throws away the only frame a static screen will have");
         assert!(ticker_arm().contains("use_paused_frame("), "the ticker never falls back to the paused frame");
+        // The daemon starts idle, so the first pass pauses capture while the
+        // only frame it has is still in the queue. Emptying the queue must
+        // keep the newest frame, or the fallback has nothing to use.
+        let pause = &head[head.find("if !wanted").or_else(|| head.find("} else {")).expect("pause branch")..];
+        assert!(
+            pause.contains("while let Ok(f) = frame_rx.try_recv()"),
+            "pausing throws away the queued frames, including the only one captured at start-up"
+        );
     }
 
     const RATE: u32 = 48_000;
