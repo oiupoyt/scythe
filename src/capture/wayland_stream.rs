@@ -154,8 +154,12 @@ impl PipeWireStream {
         Ok(Self { receiver: rx, active_tx })
     }
 
-    /// Pauses or resumes the screencast.
+    /// Pauses or resumes the screencast. Resuming first throws away the
+    /// frames queued before the pause.
     pub fn set_active(&self, active: bool) {
+        if active {
+            while self.receiver.try_recv().is_ok() {}
+        }
         let _ = self.active_tx.send(active);
     }
 

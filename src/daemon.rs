@@ -232,9 +232,12 @@ fn capture_needed(recording: bool, replay: bool, streaming: bool) -> bool {
 /// Whether a resumed recorder should fall back to the frame it held before
 /// the pause: a portal sends nothing until the screen changes, so a static
 /// screen can leave a resumed capture without any frame.
-fn use_paused_frame(_waited: std::time::Duration, _have_fresh_frame: bool) -> bool {
-    false
+fn use_paused_frame(waited: std::time::Duration, have_fresh_frame: bool) -> bool {
+    !have_fresh_frame && waited >= RESUME_FRAME_WAIT
 }
+
+/// How long a resumed recorder waits for a fresh frame.
+const RESUME_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// How often a paused capture thread checks whether to resume.
 const CAPTURE_PAUSED_POLL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -1016,6 +1019,9 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         let mut ticker = crossbeam_channel::tick(target_frame_duration);
         let mut latest_frame: Option<Frame> = None;
         let mut capture_was_wanted = true;
+        // The last frame before a pause, and when capture resumed.
+        let mut paused_frame: Option<Frame> = None;
+        let mut resumed_at = std::time::Instant::now();
         let mut has_new_frame = false;
         let mut last_encoded_raw_ptr: usize = 0;
         let mut last_malloc_trim = std::time::Instant::now();
@@ -1194,10 +1200,14 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
             if wanted != capture_was_wanted {
                 capture_wanted.store(wanted, Ordering::Relaxed);
                 capture_was_wanted = wanted;
-                if !wanted {
+                if wanted {
+                    resumed_at = std::time::Instant::now();
+                } else {
                     // What is queued now is stale by the time capture resumes.
                     while frame_rx.try_recv().is_ok() {}
-                    latest_frame = None;
+                    // Kept for a static screen, where nothing new may come.
+                    // A DMA-BUF frame only borrows a buffer PipeWire reuses.
+                    paused_frame = latest_frame.take().filter(|f| matches!(f, Frame::Raw { .. }));
                     has_new_frame = false;
                     last_encoded_raw_ptr = 0;
                 }
@@ -1518,6 +1528,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                         }
                         latest_frame = Some(current);
                         has_new_frame = true;
+                        paused_frame = None;
                     }
 
                     let is_streaming = stream_sender.is_some();
@@ -1593,9 +1604,14 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                     }
 
                     // Just resumed: wait for a fresh frame rather than repeat
-                    // the one from before the pause.
+                    // the one from before the pause, unless none comes.
                     if latest_frame.is_none() {
-                        continue;
+                        if use_paused_frame(resumed_at.elapsed(), false) && paused_frame.is_some() {
+                            latest_frame = paused_frame.take();
+                            has_new_frame = true;
+                        } else {
+                            continue;
+                        }
                     }
 
                     let now = std::time::Instant::now();
@@ -2054,7 +2070,8 @@ mod tests {
         let arm = &body[start..start + 3000];
         let encode = arm.find("encode_cached_frame").expect("ticker encodes");
         assert!(arm[..encode].contains("latest_frame.is_none()"), "the ticker re-encodes the frame from before the pause");
-        assert!(recorder_loop_head().contains("latest_frame = None"), "pausing keeps the old frame");
+        let head = recorder_loop_head();
+        assert!(head.contains("latest_frame.take()") || head.contains("latest_frame = None"), "pausing keeps the old frame as the current one");
     }
 
     /// A static screen produces no frames, so after a resume the recorder
