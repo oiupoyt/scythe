@@ -317,6 +317,9 @@ jobs:
             throw 'portable launcher did not exit within 180 s'
           }
           Write-Host "portable launcher exit code: $($launcher.ExitCode)"
+          if ($launcher.ExitCode -ne 0) {
+            throw "portable launcher exited with code $($launcher.ExitCode)"
+          }
 
           $app = Join-Path $target 'scythe.exe'
           if (-not (Test-Path $app)) {
@@ -326,6 +329,39 @@ jobs:
             throw "portable launcher unpacked scythe.exe without the FFmpeg DLLs"
           }
           Write-Host "unpacked $((Get-ChildItem $target -File).Count) files into $target"
+
+      - name: Verify portable launcher stops a running instance
+        # Unpacking over a running scythe.exe needs that process gone first,
+        # or its locked files keep the old version. The launcher must stop it
+        # without stopping itself.
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'scythe\scythe.exe'
+          $running = Start-Process -FilePath $app -ArgumentList '--hotkeys' -PassThru
+          $null = $running.Handle
+          try {
+            Start-Sleep -Seconds 3
+            if ($running.HasExited) {
+              throw "scythe.exe --hotkeys exited on its own with code $($running.ExitCode), so there is no running instance to test against"
+            }
+
+            $launcher = Start-Process -FilePath dist\scythe.exe -ArgumentList '--help' -PassThru
+            $null = $launcher.Handle
+            if (-not $launcher.WaitForExit(180000)) {
+              $launcher.Kill()
+              throw 'portable launcher did not exit within 180 s'
+            }
+            Write-Host "portable launcher exit code: $($launcher.ExitCode)"
+            if ($launcher.ExitCode -ne 0) {
+              throw "portable launcher exited with code $($launcher.ExitCode)"
+            }
+            if (-not $running.HasExited) {
+              throw 'portable launcher left the running scythe.exe alive'
+            }
+            Write-Host 'running instance was stopped'
+          } finally {
+            if (-not $running.HasExited) { $running.Kill() }
+          }
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
