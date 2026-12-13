@@ -388,6 +388,16 @@ Open (most severe first):
 
 ---
 
+## 4g. Fixes (2026-12-13)
+
+Each was reproduced on CI before the change and passed on CI after it.
+
+- [x] **The portable `scythe.exe` closed as soon as it was started** ([#1](https://github.com/oiupoyt/scythe/issues/1)): the launcher is run under the same image name as the program it unpacks, and its first step was `taskkill /F /IM scythe.exe`, so it terminated itself (exit code 1, nothing unpacked). That line has been there since v0.2.19. [`scythe-standalone.nsi`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/packaging/windows/scythe-standalone.nsi) now excludes its own PID. [`release.yml`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/.github/workflows/release.yml) runs the built launcher and fails unless it exits 0, unpacks the bundle, and still stops an instance that is already running. The fix reaches users with the next release; v0.2.19 to v0.2.23 are affected.
+- [x] **The Arch and Windows builds stopped compiling**: both distributions moved to FFmpeg 9.1, whose `hwcontext_cuda.h` uses two types `ffmpeg-sys-next` 9.0.0 has no stand-in for, so bindgen failed. Bumped to `ffmpeg-sys-next` 9.1.1 and `ffmpeg-next` 9.1.0. The Ubuntu job (FFmpeg 6.1) was never affected.
+- [x] **The Windows bindings did not compile after that bump**: on MinGW the crate's D3D11 wrapper pulls in `windows.h`, which reaches clang's AMX intrinsics, and bindgen emits a struct rustc rejects ([zmwangx/rust-ffmpeg-sys#138](https://github.com/zmwangx/rust-ffmpeg-sys/issues/138), open). Both Windows jobs pass `-D__X86INTRIN_H` in `BINDGEN_EXTRA_CLANG_ARGS` so that header is skipped. Drop it once the crate fixes this upstream.
+
+---
+
 ## 5. Verification Commands
 
 Run these commands before any commit or release to verify project health:

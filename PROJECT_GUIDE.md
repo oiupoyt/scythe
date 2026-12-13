@@ -6,7 +6,7 @@ This document is the definitive technical reference for developers and AI agents
 
 ## 1. Project Overview & Current Status
 
-**Current Version:** `v0.2.22`  
+**Current Version:** `v0.2.23`  
 **License:** Dual MIT / Apache 2.0  
 
 ### Repository Topology
@@ -401,15 +401,18 @@ The script therefore:
 FFMPEG_DIR="$HOME/.local/share/ffmpeg-win64/ffmpeg-n9.0-latest-win64-gpl-shared-9.0" \
 PKG_CONFIG_PATH="$HOME/.local/share/ffmpeg-win64/ffmpeg-n9.0-latest-win64-gpl-shared-9.0/lib/pkgconfig" \
 PKG_CONFIG_ALLOW_CROSS=1 \
+BINDGEN_EXTRA_CLANG_ARGS="-D__X86INTRIN_H" \
 cargo build --release --target x86_64-pc-windows-gnu
 ```
+
+`-D__X86INTRIN_H` keeps clang's x86 intrinsics out of the generated bindings. Without it the MinGW target fails to compile `ffmpeg-sys-next` 9.1.1 ([zmwangx/rust-ffmpeg-sys#138](https://github.com/zmwangx/rust-ffmpeg-sys/issues/138)); the Windows jobs in both workflows set the same flag.
 
 ### GitHub Actions:
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | [`ci.yml`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/.github/workflows/ci.yml) | push to `main`, pull request, manual | Compiles and tests both targets on every push. Linux job: `cargo check --all-targets`, `cargo test`, `cargo clippy -D warnings`, `cargo build --release`, then runs `scythe --help` to prove the binary starts. Windows job: MSYS2 MINGW64 `cargo build --release`. Both binaries upload as artifacts. |
-| [`release.yml`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/.github/workflows/release.yml) | push of a `v*` tag | Packages `.tar.gz`, `.deb`, `.rpm`, `.AppImage` and the NSIS Windows installer, then publishes a GitHub Release. |
+| [`release.yml`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/.github/workflows/release.yml) | push of a `v*` tag | Packages `.tar.gz`, `.deb`, `.rpm`, `.AppImage` and the NSIS Windows installer, runs the portable Windows launcher to check that it unpacks and replaces a running instance, then publishes a GitHub Release. A manual dispatch on a branch does all of that except publishing. |
 
 ### Cutting a Release:
 
