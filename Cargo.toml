@@ -2,6 +2,7 @@
 name = "scythe"
 version = "0.2.24"
 edition = "2024"
+license = "GPL-3.0-only"
 
 [[bin]]
 name = "scythe"

@@ -3,7 +3,7 @@ Version:        0.2.24
 Release:        1%{?dist}
 Summary:        High-performance GPU hardware screen recorder and instant replay overlay
 
-License:        MIT
+License:        GPL-3.0-only
 URL:            https://github.com/oiupoyt/scythe
 Source0:        %{name}-%{version}.tar.gz
 
@@ -46,6 +46,7 @@ install -D -m 0644 assets/logo/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/
 ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applications/vrec.desktop
 
 %files
+%license LICENSE NOTICE.md
 %{_bindir}/scythe
 %{_bindir}/scythe-daemon
 %{_bindir}/scythe-ui

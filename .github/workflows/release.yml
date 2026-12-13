@@ -44,6 +44,7 @@ jobs:
           ln -sf scythe dist/scythe-linux-x86_64/vrec
           cp packaging/scythe.desktop dist/scythe-linux-x86_64/
           cp assets/logo/scythe.svg assets/logo/scythe-256.png dist/scythe-linux-x86_64/
+          cp LICENSE NOTICE.md dist/scythe-linux-x86_64/
           tar -czvf dist/scythe-linux-x86_64.tar.gz -C dist scythe-linux-x86_64
 
       - name: Build Debian Package (.deb)
@@ -59,6 +60,8 @@ jobs:
           echo "Packaging Debian version: ${VERSION}"
           mkdir -p "deb/scythe_${VERSION}/DEBIAN" "deb/scythe_${VERSION}/usr/bin" "deb/scythe_${VERSION}/usr/share/applications"
           install -Dm644 assets/logo/scythe-256.png "deb/scythe_${VERSION}/usr/share/icons/hicolor/256x256/apps/scythe.png"
+          install -Dm644 LICENSE "deb/scythe_${VERSION}/usr/share/doc/scythe/copyright"
+          install -Dm644 NOTICE.md "deb/scythe_${VERSION}/usr/share/doc/scythe/NOTICE.md"
           install -Dm644 assets/logo/scythe.svg "deb/scythe_${VERSION}/usr/share/icons/hicolor/scalable/apps/scythe.svg"
           cat > "deb/scythe_${VERSION}/DEBIAN/control" << EOF
           Package: scythe
@@ -115,7 +118,7 @@ jobs:
           Version:        RPM_VERSION
           Release:        1%{?dist}
           Summary:        High-performance GPU hardware screen recorder and instant replay overlay
-          License:        MIT
+          License:        GPL-3.0-only
           URL:            https://github.com/oiupoyt/scythe
           BuildArch:      x86_64
           Provides:       vrec
@@ -140,6 +143,8 @@ jobs:
           install -m 0644 %{_desktop_path} %{buildroot}%{_datadir}/applications/scythe.desktop
           install -D -m 0644 %{_logo_dir}/scythe-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/scythe.png
           install -D -m 0644 %{_logo_dir}/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/scythe.svg
+          install -D -m 0644 %{_src_dir}/LICENSE %{buildroot}%{_datadir}/licenses/scythe/LICENSE
+          install -D -m 0644 %{_src_dir}/NOTICE.md %{buildroot}%{_datadir}/licenses/scythe/NOTICE.md
           ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applications/vrec.desktop
 
           %files
@@ -153,6 +158,8 @@ jobs:
           %{_datadir}/applications/vrec.desktop
           %{_datadir}/icons/hicolor/256x256/apps/scythe.png
           %{_datadir}/icons/hicolor/scalable/apps/scythe.svg
+          %{_datadir}/licenses/scythe/LICENSE
+          %{_datadir}/licenses/scythe/NOTICE.md
 
           %changelog
           * Tue Oct 21 2026 oiupoyt - RPM_VERSION-1
@@ -171,6 +178,7 @@ jobs:
                    --define "_binary_path ${PWD}/target/release/scythe" \
                    --define "_desktop_path ${PWD}/packaging/scythe.desktop" \
                    --define "_logo_dir ${PWD}/assets/logo" \
+                   --define "_src_dir ${PWD}" \
                    -bb rpmbuild/scythe.spec
           mv rpmbuild/RPMS/x86_64/*.rpm dist/
 
@@ -292,6 +300,8 @@ jobs:
           cargo build --release
           mkdir -p dist/bundle
           cp target/release/scythe.exe dist/bundle/
+          cp LICENSE dist/bundle/LICENSE.txt
+          cp NOTICE.md dist/bundle/NOTICE.md
           python3 packaging/windows/bundle_deps.py dist/bundle
           strip dist/bundle/*.exe || true
           strip --strip-unneeded dist/bundle/*.dll || true

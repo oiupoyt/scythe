@@ -15,7 +15,7 @@ ShadowPlay for people who don't own a green GPU.
 [![Build](https://img.shields.io/github/actions/workflow/status/oiupoyt/scythe/ci.yml?branch=main&style=for-the-badge&label=build&labelColor=14171c)](https://github.com/oiupoyt/scythe/actions/workflows/ci.yml)
 [![Issues](https://img.shields.io/github/issues/oiupoyt/scythe?style=for-the-badge&label=issues&labelColor=14171c&color=3a4048)](https://github.com/oiupoyt/scythe/issues)
 [![Last commit](https://img.shields.io/github/last-commit/oiupoyt/scythe?style=for-the-badge&label=last%20commit&labelColor=14171c&color=3a4048)](https://github.com/oiupoyt/scythe/commits/main)
-[![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-3a4048?style=for-the-badge&labelColor=14171c)](#license)
+[![License](https://img.shields.io/badge/license-GPL--3.0-3a4048?style=for-the-badge&labelColor=14171c)](LICENSE)
 
 ### Download
 
@@ -141,4 +141,4 @@ Settings live in `~/.config/scythe/config.json` on Linux and `%APPDATA%\scythe\c
 
 ## License
 
-Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT License](LICENSE-MIT), at your option.
+GPL-3.0-only. See [LICENSE](LICENSE), and [NOTICE.md](NOTICE.md) for the third-party pictograms, fonts and notification helper Scythe ships with.

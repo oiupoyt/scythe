@@ -7,7 +7,7 @@ This document is the definitive technical reference for developers and AI agents
 ## 1. Project Overview & Current Status
 
 **Current Version:** `v0.2.24`  
-**License:** Dual MIT / Apache 2.0  
+**License:** GPL-3.0-only (see `NOTICE.md` for third-party assets)  
 
 ### Repository Topology
 

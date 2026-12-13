@@ -1,0 +1,20 @@
+# Notices
+
+Scythe is licensed under the GNU General Public License, version 3 only (GPL-3.0-only). The full text is in [LICENSE](LICENSE).
+
+Copyright (C) 2026 oiupoyt
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+## Third-party material
+
+| Path | From | Licence |
+|---|---|---|
+| `assets/images/` | [gpu-screen-recorder-ui](https://git.dec05eba.com/gpu-screen-recorder-ui/) by dec05eba | GPL-3.0-only |
+| `assets/images/ps4_*.png` | [Free Input Prompts](https://juliocacko.itch.io/free-input-prompts) by Julio Cacko, via gpu-screen-recorder-ui | CC0 1.0 |
+| `assets/gsr-notify/` | [gpu-screen-recorder-notification](https://git.dec05eba.com/gpu-screen-recorder-notification/) by dec05eba, binary build; the source is at that address | GPL-3.0-only |
+| `assets/fonts/` | [Adwaita Fonts](https://gitlab.gnome.org/GNOME/adwaita-fonts), based on Inter and Iosevka | SIL Open Font License 1.1, see [assets/fonts/LICENSE](assets/fonts/LICENSE) |
+
+The Windows packages include FFmpeg and its dependencies as built by MSYS2. The AppImage includes the FFmpeg libraries of Ubuntu 24.04. Their licences travel with those projects' own distributions.
