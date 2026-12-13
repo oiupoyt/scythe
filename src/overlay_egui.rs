@@ -860,6 +860,16 @@ fn render_keycap_button(
 }
 
 // Modern squared button matching GPU Screen Recorder Button styling
+/// Text colour for a label drawn on a fill of `accent`: dark on the bright
+/// accents, white on the dark ones.
+fn text_on(accent: Color32) -> Color32 {
+    if accent.r() as u16 + accent.g() as u16 + accent.b() as u16 > 400 {
+        Color32::from_rgb(10, 15, 6)
+    } else {
+        Color32::WHITE
+    }
+}
+
 fn squared_button(ui: &mut egui::Ui, text: &str, active: bool, accent: Color32) -> bool {
     squared_button_sized(ui, text, active, accent, None)
 }
@@ -875,15 +885,7 @@ fn squared_button_sized(ui: &mut egui::Ui, text: &str, active: bool, accent: Col
     } else {
         Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22))
     };
-    let text_color = if active {
-        if accent.r() as u16 + accent.g() as u16 + accent.b() as u16 > 400 {
-            Color32::from_rgb(10, 15, 6)
-        } else {
-            Color32::WHITE
-        }
-    } else {
-        Color32::from_rgb(220, 220, 225)
-    };
+    let text_color = if active { text_on(accent) } else { Color32::from_rgb(220, 220, 225) };
     let sz = min_size.unwrap_or(Vec2::new(36.0, 26.0));
     let btn = egui::Button::new(egui::RichText::new(text).size(11.5).strong().color(text_color))
         .fill(fill)
@@ -2432,7 +2434,7 @@ impl ScytheOverlayApp {
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let done_clicked = squared_button_sized(ui, "Save and close", true, accent, Some(egui::vec2(95.0, 26.0)));
+                    let done_clicked = squared_button_sized(ui, "Save and close", true, accent, Some(egui::vec2(116.0, 26.0)));
                     if done_clicked {
                         // switch_view applies the edits on the way out.
                         self.switch_view(ShadowPlayView::MainHud, ctx);
@@ -3417,6 +3419,8 @@ impl ScytheOverlayApp {
 
             render_section_card(ui, "Trim", accent, |ui| {
                 let max_dur = if self.clip_duration_sec > 0.0 { self.clip_duration_sec } else { 300.0 };
+                // Long enough to place a cut within a clip of several minutes.
+                ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(120.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Start").size(11.5).color(theme::TEXT_DIM));
                     let mut start = self.trim_start_sec;
@@ -3446,7 +3450,11 @@ impl ScytheOverlayApp {
                 );
                 ui.add_space(8.0);
                 let full_width = ui.available_width();
-                if squared_button_sized(ui, "Save trimmed copy", true, accent, Some(egui::vec2(full_width, 30.0))) {
+                let save = egui::Button::new(egui::RichText::new("Save trimmed copy").size(11.5).strong().color(text_on(accent)))
+                    .fill(accent)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::ZERO);
+                if ui.add_sized([full_width, 30.0], save).clicked() {
                     match trim_clip(&clip.path, self.trim_start_sec, self.trim_end_sec) {
                         Ok(out) => {
                             let fname = out.file_name().unwrap_or_default().to_string_lossy().to_string();
