@@ -447,7 +447,17 @@ Open, found by this test (most severe first):
   - mock source with a new frame every tick: swscale 51.0% and 52.4%, GPU 12.8% and 12.9%;
   - colour bars decoded from both paths are identical (largest channel difference 0) and within 2 levels of the drawn values;
   - recordings stay at 59.8 to 60.1 fps with no decode errors.
-- [x] **The screencast ran while nothing needed it**: with replay off and no recording, an open screencast cost Hyprland and PipeWire about 3.3% of a core and the daemon 1.7% (measured while the screen was changing). The recorder now tells the capture thread whether anything records, replays or streams; while nothing does, the thread stops pulling frames and deactivates the PipeWire stream. PipeWire confirms it: idle, the stream and the portal's source are `idle` (they stay `running` on the previous build), turning replay on makes them `running`, and turning it off again makes them `idle`. On resume, frames queued before the pause are dropped; if no fresh frame comes within a second, as on a static screen, the frame from before the pause is used. Not re-measured as CPU: the screen was static during the test, so neither build used any.
+- [x] **The screencast ran while nothing needed it**: with replay off and no recording, an open screencast cost Hyprland and PipeWire about 3.3% of a core and the daemon 1.7%, measured while the screen was changing. The recorder now tells the capture thread whether anything records, replays or streams. While nothing does, the thread stops pulling frames and deactivates the PipeWire stream. Checked with the Arch CI artifact through PipeWire's own node states over two daemon starts:
+  - idle, the stream is `idle`; it is `running` on the previous build;
+  - each recording runs it and leaves it `idle` afterwards;
+  - turning replay on runs it, and turning it off makes it `idle` again;
+  - recordings started from a pause have a keyframe first and no decode errors.
+  Not measured as CPU: the screen was static, so neither build spent any on frames.
+- [x] **Frames from before a pause opened recordings**: the stream's queue survived a pause. Resuming now empties it. On a static screen the portal then sends nothing, so after 300 ms the recorder uses the newest frame from before the pause; a recording from a pause on a static screen starts about 300 ms after the request.
+- [x] **The capture thread could not see a pause on a static screen**: it blocked waiting for a frame that never came. It now waits 100 ms at a time.
+- [x] **A quiet screen was taken for a dropped stream**: the Wayland source reconnected whenever 600 ms passed without a frame, including at start-up, which opened a second screencast. A timeout is now `NoFrameYet`; only a disconnect reconnects, and the first frame gets 3 s.
+- [x] **A replaced screencast kept running**: a reconnect swapped in a new stream and left the old PipeWire loop running for the life of the daemon. Dropping a stream now stops its loop.
+- [ ] **The daemon idles at about 2% CPU** on a static screen, on this build and the previous one alike, so it is not the screencast. Likely candidates: the 60 Hz ticker and audio, which keeps being captured and encoded while nothing uses it.
 - [ ] **parec keeps running while idle**: audio capture is left on because the overlay's level meters read it.
 - [ ] **Scythe's Hyprland window rule is half rejected on 0.57**: `hyprctl eval hl.window_rule(...)` reports `unknown field 'border'` and `'shadow'`. Float, pin, position and size still apply.
 - [ ] **The reworked overlay has not been seen on a real screen**: a live run opened it (mapped in 270 ms, 0.7% CPU idle, 107 MB) but the session was locked, so only the lock screen was visible and no input was sent.
