@@ -4326,6 +4326,205 @@ mod tests {
     /// Leaving Settings by Back, Escape or a click outside used to drop the
     /// edited fields silently, while the panel kept showing them, so the UI
     /// and the daemon disagreed. Any exit from Settings must apply them.
+    /// The overlay draws on a transparent surface. This puts a stand-in for
+    /// a game frame behind it, with a bright band, so the translucent parts
+    /// and the text over them can be judged.
+    fn composite_over_backdrop(image: &mut image::RgbaImage) {
+        let (w, h) = image.dimensions();
+        for (x, y, px) in image.enumerate_pixels_mut() {
+            let fx = x as f32 / w.max(1) as f32;
+            let fy = y as f32 / h.max(1) as f32;
+            let band = if (0.30..0.38).contains(&fy) { 70.0 } else { 0.0 };
+            let backdrop = [40.0 + 120.0 * fx + band, 70.0 + 90.0 * fy + band, 110.0 + 70.0 * (1.0 - fx) + band];
+            // The render target holds premultiplied colour.
+            let uncovered = 1.0 - px[3] as f32 / 255.0;
+            for (channel, behind) in px.0.iter_mut().take(3).zip(backdrop) {
+                *channel = (*channel as f32 + behind * uncovered).min(255.0) as u8;
+            }
+            px[3] = 255;
+        }
+    }
+
+    fn save_shot<State>(harness: &mut egui_kittest::Harness<'_, State>, dir: &std::path::Path, name: &str) {
+        harness.run_steps(6);
+        let mut image = harness.render().unwrap_or_else(|e| panic!("rendering {}: {}", name, e));
+        composite_over_backdrop(&mut image);
+        image.save(dir.join(format!("{}.png", name))).unwrap_or_else(|e| panic!("saving {}: {}", name, e));
+    }
+
+    fn sample_clips() -> Vec<VideoClipInfo> {
+        let day = Duration::from_secs(86_400);
+        [
+            ("Replay-21-14-07_12-12-2026.mp4", 48_300_000u64, true, 0u32),
+            ("Recording-20-58-31_12-12-2026.mp4", 1_920_000_000, false, 0),
+            ("Replay-19-02-44_11-12-2026.mp4", 61_700_000, true, 1),
+            ("Replay-18-40-10_11-12-2026.mp4", 12_100_000, true, 1),
+            ("Recording-16-22-05_09-12-2026.mp4", 734_000_000, false, 3),
+            ("Replay-23-51-36_05-12-2026.mp4", 97_400_000, true, 7),
+        ]
+        .into_iter()
+        .map(|(name, size_bytes, is_replay, days_ago)| VideoClipInfo {
+            filename: name.to_string(),
+            path: PathBuf::from("/home/user/Videos").join(name),
+            size_bytes,
+            modified: SystemTime::UNIX_EPOCH + day * (20_800 - days_ago),
+            is_replay,
+        })
+        .collect()
+    }
+
+    /// Renders every overlay view to a PNG so the interface can be reviewed
+    /// without opening it over a live desktop. It needs a GPU or a software
+    /// Vulkan driver, so it only runs when SCYTHE_UI_SHOTS names the output
+    /// directory. CI sets it and uploads the images.
+    #[test]
+    fn render_overlay_views_to_png() {
+        let Ok(dir) = std::env::var("SCYTHE_UI_SHOTS") else { return };
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("screenshot directory");
+
+        let config = ScytheConfig {
+            output_directory: "/home/user/Videos".to_string(),
+            screenshot_directory: "/home/user/Pictures/Screenshots".to_string(),
+            ..ScytheConfig::default()
+        };
+        let (status_tx, status_rx) = channel::<DaemonStatus>();
+        let app = ScytheOverlayApp::from_config(config, status_rx, Vec::new());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1920.0, 1080.0))
+            .build_eframe(|cc| {
+                setup_custom_fonts(&cc.egui_ctx, false);
+                app
+            });
+
+        save_shot(&mut harness, &dir, "00-hud-no-daemon");
+
+        let idle = DaemonStatus {
+            audio_mode: "system".to_string(),
+            show_cursor: true,
+            mic_volume: 0.6,
+            system_volume: 1.0,
+            ..DaemonStatus::default()
+        };
+        status_tx.send(idle.clone()).unwrap();
+        save_shot(&mut harness, &dir, "01-hud-idle");
+
+        status_tx
+            .send(DaemonStatus {
+                is_recording: true,
+                recording_duration_sec: 83,
+                is_replay_active: true,
+                mic_level_peak: 0.35,
+                system_level_peak: 0.7,
+                ..idle.clone()
+            })
+            .unwrap();
+        save_shot(&mut harness, &dir, "02-hud-recording-replay-on");
+
+        harness.state_mut().replay_dropdown_open = true;
+        save_shot(&mut harness, &dir, "03-hud-replay-menu");
+        harness.state_mut().replay_dropdown_open = false;
+        harness.state_mut().record_dropdown_open = true;
+        save_shot(&mut harness, &dir, "04-hud-record-menu");
+        harness.state_mut().record_dropdown_open = false;
+        harness.state_mut().stream_dropdown_open = true;
+        save_shot(&mut harness, &dir, "05-hud-stream-menu");
+        harness.state_mut().stream_dropdown_open = false;
+
+        // Views are set directly: switch_view() saves the config on the way
+        // out of Settings, and this test must not write one.
+        for (name, tab) in [
+            ("06-settings-replay", SettingsTab::Replay),
+            ("07-settings-record", SettingsTab::Record),
+            ("08-settings-livestream", SettingsTab::Livestream),
+            ("09-settings-screenshot", SettingsTab::Screenshot),
+            ("10-settings-general", SettingsTab::General),
+        ] {
+            let app = harness.state_mut();
+            app.active_settings_tab = tab;
+            app.current_view = ShadowPlayView::Settings(tab);
+            save_shot(&mut harness, &dir, name);
+        }
+
+        harness.state_mut().listening_keybind = Some(KeybindAction::SaveReplay);
+        save_shot(&mut harness, &dir, "11-settings-general-capturing-hotkey");
+        harness.state_mut().listening_keybind = None;
+
+        harness.state_mut().current_view = ShadowPlayView::Gallery;
+        save_shot(&mut harness, &dir, "12-gallery-empty");
+        harness.state_mut().clips = sample_clips();
+        save_shot(&mut harness, &dir, "13-gallery");
+        {
+            let app = harness.state_mut();
+            app.selected_clip_idx = Some(0);
+            app.clip_duration_sec = 42.0;
+            app.trim_start_sec = 6.0;
+            app.trim_end_sec = 30.0;
+        }
+        save_shot(&mut harness, &dir, "14-gallery-clip-selected");
+        harness.state_mut().selected_clip_idx = None;
+
+        harness.state_mut().current_view = ShadowPlayView::MainHud;
+        harness.state_mut().show_hud_notification("INSTANT REPLAY", "Saved to Videos", crate::overlay::ToastIcon::Replay);
+        // The notification animates on wall-clock time; let it slide in.
+        std::thread::sleep(Duration::from_millis(500));
+        save_shot(&mut harness, &dir, "15-hud-notification");
+        harness.state_mut().hud_notification = None;
+        harness.state_mut().in_overlay_toast = None;
+
+        *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Available(crate::updater::ReleaseInfo {
+            tag_name: "v0.3.0".to_string(),
+            version: "0.3.0".to_string(),
+            name: "Scythe v0.3.0".to_string(),
+            html_url: "https://github.com/oiupoyt/scythe/releases/tag/v0.3.0".to_string(),
+            release_notes: "### Fixed\n- Replays play their sound in step with the picture.\n- Recordings at 240 fps play at the right speed.\n\n### Changed\n- New overlay.".to_string(),
+            has_update: true,
+            assets: Vec::new(),
+        });
+        save_shot(&mut harness, &dir, "16-update-available");
+        *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Idle;
+
+        harness.set_size(egui::vec2(1280.0, 720.0));
+        save_shot(&mut harness, &dir, "17-hud-720p");
+        {
+            let app = harness.state_mut();
+            app.active_settings_tab = SettingsTab::Replay;
+            app.current_view = ShadowPlayView::Settings(SettingsTab::Replay);
+        }
+        save_shot(&mut harness, &dir, "18-settings-replay-720p");
+        {
+            let app = harness.state_mut();
+            app.active_settings_tab = SettingsTab::General;
+            app.current_view = ShadowPlayView::Settings(SettingsTab::General);
+        }
+        save_shot(&mut harness, &dir, "19-settings-general-720p");
+        drop(harness);
+
+        for (name, title, subtitle, icon) in [
+            ("20-toast-replay", "INSTANT REPLAY", "Saved to Videos", crate::overlay::ToastIcon::Replay),
+            ("21-toast-recording", "RECORDING", "Recording started", crate::overlay::ToastIcon::Record),
+            ("22-toast-error", "SCYTHE", "Error: failed to connect to daemon", crate::overlay::ToastIcon::Error),
+        ] {
+            let toast = ShadowPlayToastApp {
+                title: title.to_string(),
+                subtitle: subtitle.to_string(),
+                icon,
+                accent: resolve_accent_color(&ScytheConfig::default().accent_color),
+                created_at: Instant::now(),
+                duration: Duration::from_millis(2800),
+                initial_setup: true,
+            };
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(380.0, 60.0))
+                .build_eframe(|cc| {
+                    setup_custom_fonts(&cc.egui_ctx, false);
+                    toast
+                });
+            std::thread::sleep(Duration::from_millis(400));
+            save_shot(&mut harness, &dir, name);
+        }
+    }
+
     /// Settings offered 15 to 360 fps. The encoders run at 20 to 144, so
     /// anything outside that recorded at a rate the user had not chosen.
     #[test]

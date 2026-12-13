@@ -30,7 +30,8 @@ jobs:
             libavcodec-dev libavformat-dev libavutil-dev \
             libswresample-dev libswscale-dev libavfilter-dev libavdevice-dev \
             libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev \
-            libasound2-dev
+            libasound2-dev \
+            mesa-vulkan-drivers libvulkan1
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -55,7 +56,19 @@ jobs:
         run: cargo check --locked --all-targets
 
       - name: Unit tests
+        # SCYTHE_UI_SHOTS makes the overlay screenshot test render every view
+        # with the software Vulkan driver installed above.
+        env:
+          SCYTHE_UI_SHOTS: ${{ github.workspace }}/ui-shots
         run: cargo test --locked
+
+      - name: Upload overlay screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: overlay-screenshots
+          path: ui-shots/*.png
+          if-no-files-found: warn
 
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
