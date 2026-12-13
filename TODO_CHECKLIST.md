@@ -447,7 +447,8 @@ Open, found by this test (most severe first):
   - mock source with a new frame every tick: swscale 51.0% and 52.4%, GPU 12.8% and 12.9%;
   - colour bars decoded from both paths are identical (largest channel difference 0) and within 2 levels of the drawn values;
   - recordings stay at 59.8 to 60.1 fps with no decode errors.
-- [ ] **The screencast runs while nothing needs it**: with replay off and no recording, an open screencast costs Hyprland and PipeWire about 3.3% of a core and the daemon 1.7%. Pause the PipeWire stream (and parec) while idle.
+- [x] **The screencast ran while nothing needed it**: with replay off and no recording, an open screencast cost Hyprland and PipeWire about 3.3% of a core and the daemon 1.7% (measured while the screen was changing). The recorder now tells the capture thread whether anything records, replays or streams; while nothing does, the thread stops pulling frames and deactivates the PipeWire stream. PipeWire confirms it: idle, the stream and the portal's source are `idle` (they stay `running` on the previous build), turning replay on makes them `running`, and turning it off again makes them `idle`. On resume, frames queued before the pause are dropped; if no fresh frame comes within a second, as on a static screen, the frame from before the pause is used. Not re-measured as CPU: the screen was static during the test, so neither build used any.
+- [ ] **parec keeps running while idle**: audio capture is left on because the overlay's level meters read it.
 - [ ] **Scythe's Hyprland window rule is half rejected on 0.57**: `hyprctl eval hl.window_rule(...)` reports `unknown field 'border'` and `'shadow'`. Float, pin, position and size still apply.
 - [ ] **The reworked overlay has not been seen on a real screen**: a live run opened it (mapped in 270 ms, 0.7% CPU idle, 107 MB) but the session was locked, so only the lock screen was visible and no input was sent.
 

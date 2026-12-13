@@ -2074,8 +2074,6 @@ mod tests {
     /// open a recording on a picture from before the user pressed record.
     #[test]
     fn test_no_frame_is_encoded_before_a_fresh_one_after_a_pause() {
-        let src = include_str!("daemon.rs");
-        let body = &src[..src.find("#[cfg(test)]").unwrap()];
         let arm = ticker_arm();
         let encode = arm.find("encode_cached_frame").expect("ticker encodes");
         assert!(arm[..encode].contains("latest_frame.is_none()"), "the ticker re-encodes the frame from before the pause");
