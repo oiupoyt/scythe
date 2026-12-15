@@ -464,6 +464,19 @@ Open, found by this test (most severe first):
 
 ---
 
+## 4k. Refactor Phases 0 and 1 (2026-12-15)
+
+Plan: `docs/superpowers/plans/2026-12-15-refactor-phase-0-1.md`, from the design in `docs/superpowers/specs/2026-12-15-codebase-refactor-design.md` and the audit in `docs/audit/`.
+
+- [x] **Overlay pixel baseline**: the 24 overlay renders are committed under `tests/snapshots/overlay/` and CI fails when one differs. The version label and clip ages are pinned. Two CI runs of one commit (49452026158, 49452075354) rendered identically.
+- [x] **Isolated end-to-end script**: `tests/e2e_mock.sh <binary>` replaces `tests/e2e_test.sh`, which built locally and restarted the running daemon. It checks a recording, a replay save, a bitrate reload and SIGTERM with ffprobe, and that the real config is untouched. It needs a GPU, so it runs locally against a CI artifact.
+- [x] **Replay audio ran about 2.6 s early after a recording** (found by the new script, 5 of 5 runs on main): after the screencast resumed, the encoder released frames from before the pause, the first a keyframe, and the replay opened on it. The replay ring now waits for a keyframe from after the resume (`RingGate`), and one is forced. The script passes 3 of 3 runs on the fix. This came in with the paused screencast and was never released. Real Wayland capture of the fix is not yet checked: the session was logged out.
+- [x] **No `vrec` names**: removed from the code, packages, installers and scripts, with a CI check. Release note in `packaging/release-notes/unreleased.md`.
+- [x] **Dead code**: unused overlay fields, helpers, textures and five settings views that were never shown; unused encoder, audio and packet methods.
+- [x] **Shared helpers**: `platform::self_command()` and `platform::no_window()` replace five ways of starting Scythe and fifteen copies of `CREATE_NO_WINDOW`; `ipc::write_frame()` and `ipc::runtime_dir()` replace five length-prefix writers and the copies of the runtime-directory fallback.
+- [ ] **`hyprland_binds.rs` keeps its own runtime-directory fallback** (`/run/user/1000`, wrong for other users). Left for the Hyprland work in phase 3.
+- [ ] **This machine shows random segfaults in unrelated programs** (Python, cargo, the Claude CLI, a scythe test daemon in the dynamic loader) across five boots since 2026-12-13, at addresses with one high bit set. Most likely unstable memory; a memtest is worth running. Local test results were repeated before being trusted.
+
 ## 5. Verification Commands
 
 Run these commands before any commit or release to verify project health:
