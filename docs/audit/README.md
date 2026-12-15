@@ -5,7 +5,7 @@ Four read-only audits of the code at commit `d41a9f8`, one per area. Nothing was
 | Report | Covers | Findings |
 |---|---|---|
 | [daemon](2026-12-15-daemon.md) | `daemon.rs`, `ipc.rs`, `ring.rs`, `muxer.rs` | 32 (D-1 to D-32) |
-| [overlay](2026-12-15-overlay.md) | `overlay_egui.rs`, `overlay.rs`, `hotkey.rs` | 37 (O-1 to O-25 plus details) |
+| [overlay](2026-12-15-overlay.md) | `overlay_egui.rs`, `overlay.rs`, `hotkey.rs` | 25 (O-1 to O-25) |
 | [media](2026-12-15-media.md) | `encoder.rs`, `capture/` | 33 (M-1 to M-33) |
 | [app](2026-12-15-app.md) | `main.rs`, `config.rs`, `updater.rs`, `hyprland_binds.rs` | 38 (A-1 to A-38) |
 
