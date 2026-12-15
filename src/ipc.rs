@@ -86,9 +86,7 @@ fn default_audio_mode_str() -> String {
 
 #[cfg(unix)]
 pub fn get_socket_path() -> String {
-    let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
-    format!("{}/scythe.sock", runtime_dir)
+    runtime_dir().join("scythe.sock").to_string_lossy().to_string()
 }
 
 #[cfg(windows)]
@@ -122,11 +120,9 @@ pub fn is_daemon_running() -> bool {
 }
 
 pub fn send_command(cmd: Command) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use std::io::Write;
     use std::time::Duration;
 
     let payload = serde_json::to_vec(&cmd)?;
-    let len_buf = (payload.len() as u32).to_le_bytes();
 
     let mut last_err = None;
     for attempt in 0..3 {
@@ -143,7 +139,7 @@ pub fn send_command(cmd: Command) -> Result<(), Box<dyn std::error::Error + Send
                 Ok(mut stream) => {
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
-                    if stream.write_all(&len_buf).is_ok() && stream.write_all(&payload).is_ok() {
+                    if write_frame(&mut stream, &payload).is_ok() {
                         return Ok(());
                     }
                 }
@@ -162,7 +158,7 @@ pub fn send_command(cmd: Command) -> Result<(), Box<dyn std::error::Error + Send
                     && let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) {
                         let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
-                        if stream.write_all(&len_buf).is_ok() && stream.write_all(&payload).is_ok() {
+                        if write_frame(&mut stream, &payload).is_ok() {
                             return Ok(());
                         }
                 }
@@ -176,20 +172,17 @@ pub fn send_command(cmd: Command) -> Result<(), Box<dyn std::error::Error + Send
 
 #[cfg(windows)]
 pub fn query_status_port(port: u16) -> Result<DaemonStatus, Box<dyn std::error::Error + Send + Sync>> {
-    use std::io::Write;
     use std::time::Duration;
     use std::net::{SocketAddr, TcpStream};
 
     let payload = serde_json::to_vec(&Command::GetStatus)?;
-    let len_buf = (payload.len() as u32).to_le_bytes();
 
     let addr: SocketAddr = format!("127.0.0.1:{}", port).parse()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(200))?;
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
 
-    stream.write_all(&len_buf)?;
-    stream.write_all(&payload)?;
+    write_frame(&mut stream, &payload)?;
 
     let resp_payload = read_frame(&mut stream)?;
     let status = serde_json::from_slice::<DaemonStatus>(&resp_payload)?;
@@ -197,11 +190,9 @@ pub fn query_status_port(port: u16) -> Result<DaemonStatus, Box<dyn std::error::
 }
 
 pub fn query_status() -> Result<DaemonStatus, Box<dyn std::error::Error + Send + Sync>> {
-    use std::io::Write;
     use std::time::Duration;
 
     let payload = serde_json::to_vec(&Command::GetStatus)?;
-    let len_buf = (payload.len() as u32).to_le_bytes();
 
     let mut last_err = None;
     for attempt in 0..3 {
@@ -236,7 +227,7 @@ pub fn query_status() -> Result<DaemonStatus, Box<dyn std::error::Error + Send +
                 let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
 
-                if stream.write_all(&len_buf).is_err() || stream.write_all(&payload).is_err() {
+                if write_frame(&mut stream, &payload).is_err() {
                     continue;
                 }
 
@@ -260,9 +251,7 @@ pub fn query_status() -> Result<DaemonStatus, Box<dyn std::error::Error + Send +
 pub fn get_overlay_pid_path() -> std::path::PathBuf {
     #[cfg(unix)]
     {
-        let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
-            .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
-        std::path::PathBuf::from(runtime_dir).join("scythe-overlay.pid")
+        runtime_dir().join("scythe-overlay.pid")
     }
     #[cfg(not(unix))]
     {
@@ -277,9 +266,7 @@ pub fn clean_overlay_pid() {
 pub fn get_toast_pid_path() -> std::path::PathBuf {
     #[cfg(unix)]
     {
-        let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
-            .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
-        std::path::PathBuf::from(runtime_dir).join("scythe-toast.pid")
+        runtime_dir().join("scythe-toast.pid")
     }
     #[cfg(not(unix))]
     {
@@ -292,14 +279,29 @@ pub fn clean_toast_pid() {
 }
 
 /// Writes one length-prefixed (u32 little-endian) IPC frame.
-pub fn write_frame(_stream: &mut impl std::io::Write, _payload: &[u8]) -> std::io::Result<()> {
-    Ok(())
+pub fn write_frame(stream: &mut impl std::io::Write, payload: &[u8]) -> std::io::Result<()> {
+    if payload.len() > MAX_FRAME_LEN {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("IPC frame of {} bytes exceeds the {} byte limit", payload.len(), MAX_FRAME_LEN),
+        ));
+    }
+    stream.write_all(&(payload.len() as u32).to_le_bytes())?;
+    stream.write_all(payload)
 }
 
 /// Where the socket and pid files live: $XDG_RUNTIME_DIR, else /run/user/<uid>.
 #[cfg(unix)]
-pub fn runtime_dir_from(_xdg: Option<String>, _uid: u32) -> std::path::PathBuf {
-    std::path::PathBuf::new()
+pub fn runtime_dir_from(xdg: Option<String>, uid: u32) -> std::path::PathBuf {
+    match xdg {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => std::path::PathBuf::from(format!("/run/user/{}", uid)),
+    }
+}
+
+#[cfg(unix)]
+pub fn runtime_dir() -> std::path::PathBuf {
+    runtime_dir_from(std::env::var("XDG_RUNTIME_DIR").ok(), unsafe { libc::getuid() })
 }
 
 /// Largest IPC message accepted, in bytes. Commands and status replies are

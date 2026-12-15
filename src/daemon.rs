@@ -9,7 +9,6 @@ use ringbuf::traits::{RingBuffer, Consumer, Observer};
 use crossbeam_channel::bounded;
 use std::thread;
 use std::env;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -480,8 +479,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
 
     #[cfg(unix)]
     let _lock_file = {
-        let runtime_dir = env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
-        let lock_path = format!("{}/scythe.lock", runtime_dir);
+        let lock_path = crate::ipc::runtime_dir().join("scythe.lock");
         match std::fs::OpenOptions::new()
             .create(true)
             .read(true)
@@ -636,9 +634,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                                                 streaming_duration_sec: stream_duration,
                                             };
                                             if let Ok(resp) = serde_json::to_vec(&status) {
-                                                let len_resp = (resp.len() as u32).to_le_bytes();
-                                                let _ = stream.write_all(&len_resp);
-                                                let _ = stream.write_all(&resp);
+                                                let _ = crate::ipc::write_frame(&mut stream, &resp);
                                             }
                                         },
                                         Command::ToggleCursor => {
