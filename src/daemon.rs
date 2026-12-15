@@ -288,6 +288,42 @@ impl SegmentStartGate {
     }
 }
 
+/// Decides which video packets enter the replay ring after capture resumes.
+///
+/// The encoder still holds the last frames from before the pause, and the
+/// first one out can be a keyframe. A replay saved later opened on it: its
+/// video began with the idle time between the pause and the resume, while
+/// its audio began at the resume, so the sound ran seconds early. Until a
+/// keyframe from after the resume arrives, video stays out of the ring.
+struct RingGate {
+    waiting: Option<SegmentStartGate>,
+}
+
+impl RingGate {
+    fn new() -> Self {
+        Self { waiting: None }
+    }
+
+    /// Capture resumed; `start_pts` is the first pts the encoder can issue now.
+    fn arm(&mut self, start_pts: i64) {
+        self.waiting = Some(SegmentStartGate::new(start_pts));
+    }
+
+    fn admit(&mut self, is_video: bool, is_keyframe: bool, pts: i64) -> bool {
+        if !is_video {
+            return true;
+        }
+        match &self.waiting {
+            None => true,
+            Some(gate) if gate.accepts(is_keyframe, pts) => {
+                self.waiting = None;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
 /// Arguments for re-launching this daemon after a capture-settings change.
 ///
 /// current_exe() resolves the scythe-daemon symlink to the plain `scythe`
@@ -1023,6 +1059,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         let mut audio_pts_clock = AudioPtsClock::new(audio_rate);
         let mut video_pts_clock = VideoPtsClock::new();
         let mut normal_start_gate = SegmentStartGate::new(0);
+        let mut ring_gate = RingGate::new();
         let mut stream_start_gate = SegmentStartGate::new(0);
         let target_frame_duration = std::time::Duration::from_nanos(1_000_000_000 / config.fps.max(1) as u64);
         let mut ticker = crossbeam_channel::tick(target_frame_duration);
@@ -1179,7 +1216,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                                 }
                             }
 
-                            if replay_effective {
+                            if replay_effective && ring_gate.admit(true, pkt.is_keyframe(), pkt.pts()) {
                                 ring.push_overwrite(pkt);
                             }
                         }
@@ -1211,6 +1248,10 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                 capture_was_wanted = wanted;
                 if wanted {
                     resumed_at = std::time::Instant::now();
+                    // The encoder still holds frames from before the pause;
+                    // the replay starts on a keyframe from after it.
+                    ring_gate.arm(video_pts_clock.next_floor(resumed_at.duration_since(stream_start), config.fps));
+                    encoder.force_keyframe();
                 } else {
                     // What is queued now is stale by the time capture resumes,
                     // except as the picture of a static screen: the newest
@@ -2146,6 +2187,29 @@ mod tests {
             pause.contains("while let Ok(f) = frame_rx.try_recv()"),
             "pausing throws away the queued frames, including the only one captured at start-up"
         );
+    }
+
+    #[test]
+    fn test_ring_gate_lets_everything_through_until_armed() {
+        let mut gate = RingGate::new();
+        assert!(gate.admit(true, false, 10));
+        assert!(gate.admit(true, true, 11));
+        assert!(gate.admit(false, true, 12));
+    }
+
+    /// After a resume the encoder releases a keyframe from before the pause.
+    /// The ring must skip it and everything after it until a keyframe from
+    /// after the resume arrives.
+    #[test]
+    fn test_ring_gate_skips_video_from_before_the_resume() {
+        let mut gate = RingGate::new();
+        gate.arm(1000);
+        assert!(!gate.admit(true, true, 870), "took a keyframe from before the pause");
+        assert!(!gate.admit(true, false, 871), "took the frame after the stale keyframe");
+        assert!(!gate.admit(true, false, 1001), "took a fresh frame that is not a keyframe");
+        assert!(gate.admit(false, true, 12_000), "held back audio");
+        assert!(gate.admit(true, true, 1002), "refused the first keyframe after the resume");
+        assert!(gate.admit(true, false, 1003), "closed again after opening");
     }
 
     const RATE: u32 = 48_000;
