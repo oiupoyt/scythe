@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Scythe">
   <rect width="512" height="512" rx="84" fill="#14171c"/>
-  <path d="M150 438 L330 126" stroke="#f2f4f7" stroke-width="38" stroke-linecap="round" fill="none"/>
-  <path d="M380 62 C296 22 136 62 62 250 C158 156 256 132 334 156 Z" fill="#f2f4f7"/>
+  <path d="M149.6 436.0 L339.0 96.4" stroke="#f2f4f7" stroke-width="38" stroke-linecap="round" fill="none"/>
+  <path d="M380.0 62.0 C327.6 32.8 136 62 62 250 C158 156 265.3 124.0 326.4 158.1 Z" fill="#f2f4f7"/>
   <circle cx="368" cy="376" r="50" fill="#e5232e"/>
 </svg>
