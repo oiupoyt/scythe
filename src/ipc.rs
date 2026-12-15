@@ -91,13 +91,6 @@ pub fn get_socket_path() -> String {
     format!("{}/scythe.sock", runtime_dir)
 }
 
-#[cfg(unix)]
-pub fn get_legacy_socket_path() -> String {
-    let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
-    format!("{}/vrec.sock", runtime_dir)
-}
-
 #[cfg(windows)]
 pub fn get_ipc_port_path() -> std::path::PathBuf {
     std::env::temp_dir().join("scythe-ipc.port")
@@ -106,11 +99,6 @@ pub fn get_ipc_port_path() -> std::path::PathBuf {
 #[cfg(windows)]
 pub fn read_active_ipc_port() -> u16 {
     if let Ok(content) = std::fs::read_to_string(get_ipc_port_path())
-        && let Ok(port) = content.trim().parse::<u16>() {
-            return port;
-    }
-    let legacy = std::env::temp_dir().join("vrec-ipc.port");
-    if let Ok(content) = std::fs::read_to_string(legacy)
         && let Ok(port) = content.trim().parse::<u16>() {
             return port;
     }
@@ -150,8 +138,7 @@ pub fn send_command(cmd: Command) -> Result<(), Box<dyn std::error::Error + Send
         {
             use std::os::unix::net::UnixStream;
             let socket_path = get_socket_path();
-            let connect_res = UnixStream::connect(&socket_path)
-                .or_else(|_| UnixStream::connect(get_legacy_socket_path()));
+            let connect_res = UnixStream::connect(&socket_path);
             match connect_res {
                 Ok(mut stream) => {
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
@@ -227,7 +214,6 @@ pub fn query_status() -> Result<DaemonStatus, Box<dyn std::error::Error + Send +
             use std::os::unix::net::UnixStream;
             let socket_path = get_socket_path();
             UnixStream::connect(&socket_path)
-                .or_else(|_| UnixStream::connect(get_legacy_socket_path()))
         };
 
         #[cfg(windows)]

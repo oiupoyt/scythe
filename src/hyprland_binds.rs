@@ -9,8 +9,6 @@ use std::os::unix::net::UnixStream;
 #[cfg(unix)]
 use std::path::PathBuf;
 use crate::config::ScytheConfig;
-pub type VrecConfig = ScytheConfig;
-
 pub fn is_hyprland() -> bool {
     #[cfg(unix)]
     {
@@ -131,9 +129,6 @@ pub fn register_hyprland_binds(config: &ScytheConfig) {
         let _ = Command::new("hyprctl")
             .args(["eval", r#"hl.window_rule({ match = { class = "org.kde.kdialog" }, float = true, pin = true, stay_focused = true, center = true })"#])
             .output();
-        let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.layer_rule({ match = { namespace = "vrec-overlay" }, blur = true, ignore_alpha = 0.1 })"#])
-            .output();
 
     // Also register legacy window rules for backward compatibility with older Hyprland versions
     let legacy_rules = [
@@ -165,11 +160,6 @@ pub fn register_hyprland_binds(config: &ScytheConfig) {
         "pin, class:^(scythe-toast)$",
         "noborder, class:^(scythe-toast)$",
         "move 100%-w 16, class:^(scythe-toast)$",
-        "float, class:^(vrec-overlay)$",
-        "move 0 0, class:^(vrec-overlay)$",
-        "size 100% 100%, class:^(vrec-overlay)$",
-        "pin, class:^(vrec-overlay)$",
-        "noborder, class:^(vrec-overlay)$",
     ];
         for rule in legacy_rules {
             let _ = Command::new("hyprctl")

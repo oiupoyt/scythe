@@ -390,18 +390,13 @@ fn run_auto_update(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) -> Res
 
         // Maintain aliases in ~/.local/bin if installed there
         if exe_dir.ends_with(".local/bin") {
-            for link in ["scythe", "vrec", "vrec-ui"] {
+            for link in ["scythe"] {
                 let link_path = exe_dir.join(link);
                 let target_path = exe_dir.join("scythe-ui");
                 if !link_path.exists() {
                     #[cfg(unix)]
                     let _ = std::os::unix::fs::symlink(&target_path, &link_path);
                 }
-            }
-            let daemon_link = exe_dir.join("vrec-daemon");
-            if !daemon_link.exists() {
-                #[cfg(unix)]
-                let _ = std::os::unix::fs::symlink(exe_dir.join("scythe-daemon"), &daemon_link);
             }
         }
 

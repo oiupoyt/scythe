@@ -21,9 +21,6 @@ install -m 755 target/release/scythe "$BIN_DIR/scythe"
 # Backward-compatible multicall symlinks
 ln -sf "$BIN_DIR/scythe" "$BIN_DIR/scythe-daemon"
 ln -sf "$BIN_DIR/scythe" "$BIN_DIR/scythe-ui"
-ln -sf "$BIN_DIR/scythe" "$BIN_DIR/vrec-daemon"
-ln -sf "$BIN_DIR/scythe" "$BIN_DIR/vrec-ui"
-ln -sf "$BIN_DIR/scythe" "$BIN_DIR/vrec"
 
 # Install gsr-notify for native 1:1 notifications (matching gpu-screen-recorder-ui)
 if [ -f "assets/gsr-notify/gsr-notify" ]; then
@@ -55,22 +52,13 @@ WantedBy=default.target
 EOF
 systemctl --user daemon-reload 2>/dev/null || true
 
-if [ -f "$SYSTEMD_USER_DIR/vrec-daemon.service" ] || systemctl --user is-active --quiet vrec-daemon.service 2>/dev/null; then
-    echo "Migrating legacy vrec-daemon systemd service to scythe-daemon.service..."
-    systemctl --user stop vrec-daemon.service 2>/dev/null || true
-    systemctl --user disable vrec-daemon.service 2>/dev/null || true
-    rm -f "$SYSTEMD_USER_DIR/vrec-daemon.service"
-    rm -f "$SYSTEMD_USER_DIR/default.target.wants/vrec-daemon.service"
-fi
-
 if [ -f "$SYSTEMD_USER_DIR/scythe-daemon.service" ] || systemctl --user is-enabled --quiet scythe-daemon.service 2>/dev/null; then
     echo "Restarting active scythe-daemon systemd service..."
     systemctl --user reset-failed scythe-daemon.service 2>/dev/null || true
     systemctl --user restart scythe-daemon.service
-elif pgrep -x scythe-daemon > /dev/null || pgrep -x vrec-daemon > /dev/null; then
+elif pgrep -x scythe-daemon > /dev/null; then
     echo "Restarting active scythe-daemon engine..."
     pkill -x scythe-daemon 2>/dev/null || true
-    pkill -x vrec-daemon 2>/dev/null || true
     sleep 0.5
     nohup "$BIN_DIR/scythe-daemon" > /dev/null 2>&1 &
     disown
@@ -92,7 +80,6 @@ Categories=AudioVideo;Recorder;
 Keywords=screen;recorder;replay;capture;scythe;shadowplay;
 EOF
 
-ln -sf "$APP_DIR/scythe.desktop" "$APP_DIR/vrec.desktop"
 
 echo "[4/4] Verifying PATH..."
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then

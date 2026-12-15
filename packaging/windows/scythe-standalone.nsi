@@ -16,9 +16,7 @@ Section
   nsExec::Exec 'taskkill /F /FI "PID ne $0" /IM scythe.exe /T'
   nsExec::Exec 'taskkill /F /IM scythe-ui.exe /T'
   nsExec::Exec 'taskkill /F /IM scythe-daemon.exe /T'
-  nsExec::Exec 'taskkill /F /IM vrec-ui.exe /T'
-  nsExec::Exec 'taskkill /F /IM vrec-daemon.exe /T'
-  nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon, vrec-ui, vrec-daemon -ErrorAction SilentlyContinue | Where-Object { $$_.Id -ne $0 } | Stop-Process -Force"'
+  nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon -ErrorAction SilentlyContinue | Where-Object { $$_.Id -ne $0 } | Stop-Process -Force"'
   Sleep 1500
 
   SetOverwrite try

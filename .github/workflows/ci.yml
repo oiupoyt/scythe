@@ -22,11 +22,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: No legacy vrec names
+      - name: No legacy program names
         # History (checklist, audit, specs, release notes) may mention it.
         run: |
           if git grep -n -i 'v[r]ec' -- . ':!TODO_CHECKLIST.md' ':!docs/audit' ':!docs/superpowers' ':!packaging/release-notes'; then
-            echo "Found legacy vrec names (listed above)."
+            echo "Found the old program name (listed above). Use scythe."
             exit 1
           fi
 

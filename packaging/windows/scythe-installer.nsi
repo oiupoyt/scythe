@@ -32,9 +32,7 @@ Section "Scythe" SecMain
   nsExec::Exec 'taskkill /F /IM scythe.exe /T'
   nsExec::Exec 'taskkill /F /IM scythe-ui.exe /T'
   nsExec::Exec 'taskkill /F /IM scythe-daemon.exe /T'
-  nsExec::Exec 'taskkill /F /IM vrec-ui.exe /T'
-  nsExec::Exec 'taskkill /F /IM vrec-daemon.exe /T'
-  nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon, vrec-ui, vrec-daemon -ErrorAction SilentlyContinue | Stop-Process -Force"'
+  nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon -ErrorAction SilentlyContinue | Stop-Process -Force"'
   Sleep 1500
 
   SetOverwrite try
@@ -59,9 +57,7 @@ Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM scythe.exe /T'
   nsExec::Exec 'taskkill /F /IM scythe-ui.exe /T'
   nsExec::Exec 'taskkill /F /IM scythe-daemon.exe /T'
-  nsExec::Exec 'taskkill /F /IM vrec-ui.exe /T'
-  nsExec::Exec 'taskkill /F /IM vrec-daemon.exe /T'
-  nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon, vrec-ui, vrec-daemon -ErrorAction SilentlyContinue | Stop-Process -Force"'
+  nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon -ErrorAction SilentlyContinue | Stop-Process -Force"'
   Sleep 1500
 
   Delete "$DESKTOP\scythe.lnk"

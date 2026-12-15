@@ -79,7 +79,7 @@ fn check_and_toggle_overlay() -> bool {
                 if exists && pid != std::process::id() as i32 {
                     let proc_cmd = format!("/proc/{}/cmdline", pid);
                     let is_scythe = std::fs::read_to_string(&proc_cmd)
-                        .map(|cmd| cmd.contains("scythe") || cmd.contains("vrec"))
+                        .map(|cmd| cmd.contains("scythe"))
                         .unwrap_or(false);
                     if is_scythe {
                         // Overlay already open: toggle it closed instantly!
@@ -140,8 +140,7 @@ fn ensure_daemon_running_async() {
     #[cfg(unix)]
     {
         use std::os::unix::net::UnixStream;
-        if UnixStream::connect(scythe::ipc::get_socket_path()).is_ok()
-            || UnixStream::connect(scythe::ipc::get_legacy_socket_path()).is_ok() {
+        if UnixStream::connect(scythe::ipc::get_socket_path()).is_ok() {
             return;
         }
         if scythe::hyprland_binds::is_hyprland() {
@@ -412,7 +411,6 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // Multicall dispatch: scythe-daemon executable, symlink, or subcommand
     let is_daemon = exe_name == "scythe-daemon"
-        || exe_name == "vrec-daemon"
         || (args.len() > 1 && (args[1] == "daemon" || args[1] == "--daemon" || args[1] == "--mock"));
 
     if is_daemon {

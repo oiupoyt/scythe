@@ -29,9 +29,6 @@ modules:
       - install -Dm755 target/release/scythe /app/bin/scythe
       - ln -sf /app/bin/scythe /app/bin/scythe-daemon
       - ln -sf /app/bin/scythe /app/bin/scythe-ui
-      - ln -sf /app/bin/scythe /app/bin/vrec-daemon
-      - ln -sf /app/bin/scythe /app/bin/vrec-ui
-      - ln -sf /app/bin/scythe /app/bin/vrec
       - install -Dm644 packaging/scythe.desktop /app/share/applications/com.scythe.Scythe.desktop
       - install -Dm644 assets/logo/scythe.svg /app/share/icons/hicolor/scalable/apps/com.scythe.Scythe.svg
     sources:
