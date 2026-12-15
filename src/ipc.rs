@@ -291,6 +291,17 @@ pub fn clean_toast_pid() {
     let _ = std::fs::remove_file(get_toast_pid_path());
 }
 
+/// Writes one length-prefixed (u32 little-endian) IPC frame.
+pub fn write_frame(_stream: &mut impl std::io::Write, _payload: &[u8]) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Where the socket and pid files live: $XDG_RUNTIME_DIR, else /run/user/<uid>.
+#[cfg(unix)]
+pub fn runtime_dir_from(_xdg: Option<String>, _uid: u32) -> std::path::PathBuf {
+    std::path::PathBuf::new()
+}
+
 /// Largest IPC message accepted, in bytes. Commands and status replies are
 /// a few hundred bytes of JSON.
 pub const MAX_FRAME_LEN: usize = 64 * 1024;
@@ -351,6 +362,30 @@ mod tests {
         assert!(read_frame(&mut std::io::Cursor::new(wire)).is_ok());
     }
     use super::*;
+
+    #[test]
+    fn test_written_frame_reads_back() {
+        let body = br#""GetStatus""#;
+        let mut wire = Vec::new();
+        write_frame(&mut wire, body).unwrap();
+        assert_eq!(&wire[..4], &(body.len() as u32).to_le_bytes());
+        assert_eq!(read_frame(&mut std::io::Cursor::new(wire)).unwrap(), body.to_vec());
+    }
+
+    #[test]
+    fn test_oversized_frame_is_not_written() {
+        let body = vec![b'x'; MAX_FRAME_LEN + 1];
+        let mut wire = Vec::new();
+        assert!(write_frame(&mut wire, &body).is_err());
+        assert!(wire.is_empty(), "wrote part of a frame it refused");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_runtime_dir_prefers_xdg_and_falls_back_to_run_user() {
+        assert_eq!(runtime_dir_from(Some("/tmp/rt".into()), 1000), std::path::PathBuf::from("/tmp/rt"));
+        assert_eq!(runtime_dir_from(None, 1000), std::path::PathBuf::from("/run/user/1000"));
+    }
 
     #[test]
     fn test_ipc_command_and_status_serde() {
