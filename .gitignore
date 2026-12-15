@@ -5,3 +5,6 @@ scratch/
 *.obOCNTS
 /*.py
 !packaging/**/*.py
+tests/snapshots/**/*.new.png
+tests/snapshots/**/*.diff.png
+tests/snapshots/**/*.old.png

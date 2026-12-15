@@ -1318,6 +1318,8 @@ fn render_section_card(ui: &mut egui::Ui, header: &str, _accent: Color32, add_co
 pub struct ScytheOverlayApp {
     config: ScytheConfig,
     status: DaemonStatus,
+    /// The version shown in Settings and the update popup.
+    app_version: &'static str,
     daemon_connected: bool,
     /// When the recorder last answered, in seconds since the overlay opened.
     last_status_time: Option<f64>,
@@ -1487,6 +1489,7 @@ impl ScytheOverlayApp {
         Self {
             config,
             status: DaemonStatus::default(),
+            app_version: crate::updater::CURRENT_VERSION,
             daemon_connected: false,
             last_status_time: None,
             delete_armed: false,
@@ -2336,7 +2339,7 @@ impl ScytheOverlayApp {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(format!("Scythe v{}", crate::updater::CURRENT_VERSION))
+                    egui::RichText::new(format!("Scythe v{}", self.app_version))
                         .size(10.0)
                         .color(theme::TEXT_FAINT),
                 );
@@ -3236,7 +3239,7 @@ impl ScytheOverlayApp {
         render_section_card(ui, "Software Updates", accent, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Scythe Version:").size(12.0).color(Color32::WHITE));
-                ui.label(egui::RichText::new(format!("v{} (Latest)", crate::updater::CURRENT_VERSION)).size(12.0).color(readable_accent(accent)).strong());
+                ui.label(egui::RichText::new(format!("v{} (Latest)", self.app_version)).size(12.0).color(readable_accent(accent)).strong());
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button_sized(ui, "Check for Updates", false, accent, Some(egui::vec2(130.0, 26.0))) {
@@ -3555,7 +3558,7 @@ impl ScytheOverlayApp {
                         "Update Available",
                         info.version.as_str(),
                         vec![
-                            format!("A new version of Scythe is available (v{}). Installed: v{}.", info.version, crate::updater::CURRENT_VERSION),
+                            format!("A new version of Scythe is available (v{}). Installed: v{}.", info.version, self.app_version),
                             "Would you like to download and install the update locally?".to_string(),
                         ],
                         true,
@@ -4676,29 +4679,45 @@ mod tests {
         }
     }
 
-    fn save_shot<State>(harness: &mut egui_kittest::Harness<'_, State>, dir: &std::path::Path, name: &str) {
+    /// Reference images, committed. A render that differs fails the test;
+    /// the new render and a diff image are written next to the reference.
+    const SNAPSHOT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots/overlay");
+
+    fn save_shot<State>(
+        harness: &mut egui_kittest::Harness<'_, State>,
+        dir: &std::path::Path,
+        name: &str,
+        failures: &mut Vec<String>,
+    ) {
         harness.run_steps(6);
         let mut image = harness.render().unwrap_or_else(|e| panic!("rendering {}: {}", name, e));
         composite_over_backdrop(&mut image);
         image.save(dir.join(format!("{}.png", name))).unwrap_or_else(|e| panic!("saving {}: {}", name, e));
+        let options = egui_kittest::SnapshotOptions::new().output_path(SNAPSHOT_DIR);
+        if let Err(e) = egui_kittest::try_image_snapshot_options(&image, name, &options) {
+            failures.push(format!("{}: {}", name, e));
+        }
     }
 
     fn sample_clips() -> Vec<VideoClipInfo> {
-        let day = Duration::from_secs(86_400);
+        // Ages sit in the middle of their display unit, so a render a few
+        // seconds later still shows the same label.
+        let now = SystemTime::now();
+        let minutes = |m: u64| now - Duration::from_secs(m * 60);
         [
-            ("Replay-21-14-07_12-12-2026.mp4", 48_300_000u64, true, 0u32),
-            ("Recording-20-58-31_12-12-2026.mp4", 1_920_000_000, false, 0),
-            ("Replay-19-02-44_11-12-2026.mp4", 61_700_000, true, 1),
-            ("Replay-18-40-10_11-12-2026.mp4", 12_100_000, true, 1),
-            ("Recording-16-22-05_09-12-2026.mp4", 734_000_000, false, 3),
-            ("Replay-23-51-36_05-12-2026.mp4", 97_400_000, true, 7),
+            ("Replay-21-14-07_12-12-2026.mp4", 48_300_000u64, true, minutes(12 * 60 + 30)),
+            ("Recording-20-58-31_12-12-2026.mp4", 1_920_000_000, false, minutes(12 * 60 + 40)),
+            ("Replay-19-02-44_11-12-2026.mp4", 61_700_000, true, minutes(30 * 60)),
+            ("Replay-18-40-10_11-12-2026.mp4", 12_100_000, true, minutes(31 * 60)),
+            ("Recording-16-22-05_09-12-2026.mp4", 734_000_000, false, minutes((3 * 24 + 2) * 60)),
+            ("Replay-23-51-36_05-12-2026.mp4", 97_400_000, true, minutes((7 * 24 + 2) * 60)),
         ]
         .into_iter()
-        .map(|(name, size_bytes, is_replay, days_ago)| VideoClipInfo {
+        .map(|(name, size_bytes, is_replay, modified)| VideoClipInfo {
             filename: name.to_string(),
             path: PathBuf::from("/home/user/Videos").join(name),
             size_bytes,
-            modified: SystemTime::UNIX_EPOCH + day * (20_800 - days_ago),
+            modified,
             is_replay,
         })
         .collect()
@@ -4713,6 +4732,7 @@ mod tests {
         let Ok(dir) = std::env::var("SCYTHE_UI_SHOTS") else { return };
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).expect("screenshot directory");
+        let mut failures = Vec::new();
 
         let config = ScytheConfig {
             output_directory: "/home/user/Videos".to_string(),
@@ -4720,7 +4740,8 @@ mod tests {
             ..ScytheConfig::default()
         };
         let (status_tx, status_rx) = channel::<DaemonStatus>();
-        let app = ScytheOverlayApp::from_config(config, status_rx, Vec::new());
+        let mut app = ScytheOverlayApp::from_config(config, status_rx, Vec::new());
+        app.app_version = "0.0.0";
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1920.0, 1080.0))
             .build_eframe(|cc| {
@@ -4728,7 +4749,7 @@ mod tests {
                 app
             });
 
-        save_shot(&mut harness, &dir, "00-hud-no-daemon");
+        save_shot(&mut harness, &dir, "00-hud-no-daemon", &mut failures);
 
         let idle = DaemonStatus {
             audio_mode: "system".to_string(),
@@ -4739,11 +4760,11 @@ mod tests {
         };
         // A running recorder answers several times a second. Each shot
         // steps 1.5 s of overlay time, so it gets a fresh answer first.
-        let shoot = |harness: &mut egui_kittest::Harness<'_, ScytheOverlayApp>, status: &DaemonStatus, name: &str| {
+        let shoot = |harness: &mut egui_kittest::Harness<'_, ScytheOverlayApp>, status: &DaemonStatus, name: &str, failures: &mut Vec<String>| {
             status_tx.send(status.clone()).unwrap();
-            save_shot(harness, &dir, name);
+            save_shot(harness, &dir, name, failures);
         };
-        shoot(&mut harness, &idle, "01-hud-idle");
+        shoot(&mut harness, &idle, "01-hud-idle", &mut failures);
 
         let busy = DaemonStatus {
             is_recording: true,
@@ -4753,22 +4774,22 @@ mod tests {
             system_level_peak: 0.7,
             ..idle.clone()
         };
-        shoot(&mut harness, &busy, "02-hud-recording-replay-on");
+        shoot(&mut harness, &busy, "02-hud-recording-replay-on", &mut failures);
 
         harness.press_key(egui::Key::Tab);
-        shoot(&mut harness, &busy, "02b-hud-keyboard-focus");
+        shoot(&mut harness, &busy, "02b-hud-keyboard-focus", &mut failures);
         harness.press_key(egui::Key::Tab);
         harness.press_key(egui::Key::Tab);
         harness.press_key(egui::Key::Tab);
 
         harness.state_mut().replay_dropdown_open = true;
-        shoot(&mut harness, &busy, "03-hud-replay-menu");
+        shoot(&mut harness, &busy, "03-hud-replay-menu", &mut failures);
         harness.state_mut().replay_dropdown_open = false;
         harness.state_mut().record_dropdown_open = true;
-        shoot(&mut harness, &busy, "04-hud-record-menu");
+        shoot(&mut harness, &busy, "04-hud-record-menu", &mut failures);
         harness.state_mut().record_dropdown_open = false;
         harness.state_mut().stream_dropdown_open = true;
-        shoot(&mut harness, &busy, "05-hud-stream-menu");
+        shoot(&mut harness, &busy, "05-hud-stream-menu", &mut failures);
         harness.state_mut().stream_dropdown_open = false;
 
         // Views are set directly: switch_view() saves the config on the way
@@ -4783,17 +4804,17 @@ mod tests {
             let app = harness.state_mut();
             app.active_settings_tab = tab;
             app.current_view = ShadowPlayView::Settings(tab);
-            shoot(&mut harness, &busy, name);
+            shoot(&mut harness, &busy, name, &mut failures);
         }
 
         harness.state_mut().listening_keybind = Some(KeybindAction::SaveReplay);
-        shoot(&mut harness, &busy, "11-settings-general-capturing-hotkey");
+        shoot(&mut harness, &busy, "11-settings-general-capturing-hotkey", &mut failures);
         harness.state_mut().listening_keybind = None;
 
         harness.state_mut().current_view = ShadowPlayView::Gallery;
-        shoot(&mut harness, &busy, "12-gallery-empty");
+        shoot(&mut harness, &busy, "12-gallery-empty", &mut failures);
         harness.state_mut().clips = sample_clips();
-        shoot(&mut harness, &busy, "13-gallery");
+        shoot(&mut harness, &busy, "13-gallery", &mut failures);
         {
             let app = harness.state_mut();
             app.selected_clip_idx = Some(0);
@@ -4801,14 +4822,14 @@ mod tests {
             app.trim_start_sec = 6.0;
             app.trim_end_sec = 30.0;
         }
-        shoot(&mut harness, &busy, "14-gallery-clip-selected");
+        shoot(&mut harness, &busy, "14-gallery-clip-selected", &mut failures);
         harness.state_mut().selected_clip_idx = None;
 
         harness.state_mut().current_view = ShadowPlayView::MainHud;
         harness.state_mut().show_hud_notification("INSTANT REPLAY", "Saved to Videos", crate::overlay::ToastIcon::Replay);
         // The notification animates on wall-clock time; let it slide in.
         std::thread::sleep(Duration::from_millis(500));
-        shoot(&mut harness, &busy, "15-hud-notification");
+        shoot(&mut harness, &busy, "15-hud-notification", &mut failures);
         harness.state_mut().hud_notification = None;
         harness.state_mut().in_overlay_toast = None;
 
@@ -4821,23 +4842,23 @@ mod tests {
             has_update: true,
             assets: Vec::new(),
         });
-        shoot(&mut harness, &busy, "16-update-available");
+        shoot(&mut harness, &busy, "16-update-available", &mut failures);
         *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Idle;
 
         harness.set_size(egui::vec2(1280.0, 720.0));
-        shoot(&mut harness, &busy, "17-hud-720p");
+        shoot(&mut harness, &busy, "17-hud-720p", &mut failures);
         {
             let app = harness.state_mut();
             app.active_settings_tab = SettingsTab::Replay;
             app.current_view = ShadowPlayView::Settings(SettingsTab::Replay);
         }
-        shoot(&mut harness, &busy, "18-settings-replay-720p");
+        shoot(&mut harness, &busy, "18-settings-replay-720p", &mut failures);
         {
             let app = harness.state_mut();
             app.active_settings_tab = SettingsTab::General;
             app.current_view = ShadowPlayView::Settings(SettingsTab::General);
         }
-        shoot(&mut harness, &busy, "19-settings-general-720p");
+        shoot(&mut harness, &busy, "19-settings-general-720p", &mut failures);
         drop(harness);
 
         for (name, title, subtitle, icon) in [
@@ -4861,8 +4882,14 @@ mod tests {
                     toast
                 });
             std::thread::sleep(Duration::from_millis(400));
-            save_shot(&mut harness, &dir, name);
+            save_shot(&mut harness, &dir, name, &mut failures);
         }
+        assert!(
+            failures.is_empty(),
+            "{} overlay render(s) differ from tests/snapshots/overlay (new and diff images are next to the references):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
 
     /// Settings offered 15 to 360 fps. The encoders run at 20 to 144, so
