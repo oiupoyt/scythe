@@ -57,20 +57,11 @@ fn spawn_overlay_once() {
     if overlay_alive() {
         return;
     }
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "scythe".to_string());
-
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = crate::platform::self_command();
     cmd.arg("--menu")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
     let _ = cmd.spawn();
 }
 
@@ -1316,19 +1307,12 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                                                 std::process::exit(0);
                                         }
                                     }
-                                    if let Ok(exe) = std::env::current_exe() {
-                                        let mut cmd = std::process::Command::new(exe);
-                                        cmd.args(daemon_restart_args(std::env::args().skip(1)))
-                                            .stdin(std::process::Stdio::null())
-                                            .stdout(std::process::Stdio::null())
-                                            .stderr(std::process::Stdio::null());
-                                        #[cfg(target_os = "windows")]
-                                        {
-                                            use std::os::windows::process::CommandExt;
-                                            cmd.creation_flags(0x08000000);
-                                        }
-                                        let _ = cmd.spawn();
-                                    }
+                                    let mut cmd = crate::platform::self_command();
+                                    cmd.args(daemon_restart_args(std::env::args().skip(1)))
+                                        .stdin(std::process::Stdio::null())
+                                        .stdout(std::process::Stdio::null())
+                                        .stderr(std::process::Stdio::null());
+                                    let _ = cmd.spawn();
                                     std::thread::sleep(std::time::Duration::from_millis(150));
                                     std::process::exit(0);
                                 }

@@ -249,11 +249,7 @@ fn probe_duration_sec(path: &std::path::Path) -> f32 {
         "-of", "default=noprint_wrappers=1:nokey=1",
     ])
     .arg(path);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    crate::platform::no_window(&mut cmd);
     let out = cmd.output();
     if let Ok(out) = out {
         let text = String::from_utf8_lossy(&out.stdout);
@@ -292,11 +288,7 @@ fn trim_clip(
         "-avoid_negative_ts", "make_zero",
     ])
     .arg(&out_path);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    crate::platform::no_window(&mut cmd);
 
     let res = cmd.output().map_err(|e| format!("Failed to spawn ffmpeg: {}", e))?;
     if res.status.success() {
@@ -421,20 +413,15 @@ fn open_folder(path: &std::path::Path) {
 
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new("explorer.exe");
             if is_file {
                 let p_str = p.to_string_lossy().replace('/', "\\");
-                let _ = std::process::Command::new("explorer.exe")
-                    .arg(format!("/select,{}", p_str))
-                    .creation_flags(0x08000000)
-                    .spawn();
+                cmd.arg(format!("/select,{}", p_str));
             } else {
                 let f_str = folder.to_string_lossy().replace('/', "\\");
-                let _ = std::process::Command::new("explorer.exe")
-                    .arg(&f_str)
-                    .creation_flags(0x08000000)
-                    .spawn();
+                cmd.arg(&f_str);
             }
+            let _ = crate::platform::no_window(&mut cmd).spawn();
         }
         #[cfg(target_os = "macos")]
         {
@@ -481,7 +468,6 @@ fn pick_folder(current_dir: &str, target: FolderTarget, tx: Sender<(FolderTarget
     std::thread::spawn(move || {
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
             use windows::Win32::System::Com::{CoInitializeEx, CoCreateInstance, COINIT_APARTMENTTHREADED, CLSCTX_INPROC_SERVER};
             use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
 
@@ -522,7 +508,7 @@ fn pick_folder(current_dir: &str, target: FolderTarget, tx: Sender<(FolderTarget
             );
             let mut cmd = std::process::Command::new("powershell.exe");
             cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-STA", "-Command", &script]);
-            cmd.creation_flags(0x08000000);
+            crate::platform::no_window(&mut cmd);
             if let Ok(out) = cmd.output() {
                 let sel = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !sel.is_empty() {
@@ -574,21 +560,8 @@ fn pick_folder(current_dir: &str, target: FolderTarget, tx: Sender<(FolderTarget
 }
 
 fn spawn_daemon_process() {
-    let mut cmd = if let Ok(self_exe) = std::env::current_exe() {
-        let mut c = std::process::Command::new(self_exe);
-        c.arg("daemon");
-        c
-    } else {
-        let mut c = std::process::Command::new("scythe");
-        c.arg("daemon");
-        c
-    };
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    let mut cmd = crate::platform::self_command();
+    cmd.arg("daemon");
 
     let _ = cmd
         .stdin(std::process::Stdio::null())

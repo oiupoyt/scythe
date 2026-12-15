@@ -92,11 +92,7 @@ pub fn check_for_updates() -> Option<ReleaseInfo> {
             "--max-time", "6",
             &url,
         ]);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
+        crate::platform::no_window(&mut cmd);
         if let Ok(output) = cmd.output()
             && output.status.success()
             && let Ok(release) = serde_json::from_slice::<ForgejoRelease>(&output.stdout) {
@@ -177,10 +173,9 @@ fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
 fn file_sha256(path: &std::path::Path) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     let output = {
-        use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new("certutil");
         cmd.arg("-hashfile").arg(path).arg("SHA256");
-        cmd.creation_flags(0x08000000);
+        crate::platform::no_window(&mut cmd);
         cmd.output()
     };
     #[cfg(not(target_os = "windows"))]
@@ -244,11 +239,7 @@ fn download_file(url: &str, dest: &std::path::Path) -> Result<(), String> {
         "-o", dest_str,
         url,
     ]);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    crate::platform::no_window(&mut cmd);
     let output = cmd.output().map_err(|e| format!("Failed to run curl: {}", e))?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
@@ -413,8 +404,7 @@ fn run_auto_update(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) -> Res
             set_progress("Launching installer...");
             let mut cmd = std::process::Command::new(&installer_path);
             cmd.arg("/S");
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
+            crate::platform::no_window(&mut cmd);
             let _ = cmd.spawn().map_err(|e| format!("Failed to launch installer: {}", e))?;
 
             return Ok(format!("Update installer launched for v{}.", info.version));
@@ -492,15 +482,7 @@ fn run_auto_update(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) -> Res
 }
 
 pub fn restart_application() {
-    if let Ok(exe) = std::env::current_exe() {
-        let mut cmd = std::process::Command::new(exe);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let _ = cmd.spawn();
-    }
+    let _ = crate::platform::self_command().spawn();
     std::process::exit(0);
 }
 
