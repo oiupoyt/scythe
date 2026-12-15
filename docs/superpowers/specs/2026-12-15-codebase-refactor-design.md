@@ -32,7 +32,7 @@ Out of scope:
 ## 3. Ground rules
 
 1. **One concern per commit.** A commit either moves or reshapes code with no change in behaviour, or changes behaviour on purpose. It never does both. Behaviour changes are marked `fix(...)` and come with a test that failed before them.
-2. **Tests before moves.** Any code that a source-text test inspects gets a behaviour test first, in an earlier commit. The source-text test is then deleted.
+2. **Tests before moves.** Any code that a source-text test inspects gets a behaviour test first, in an earlier commit, and the source-text test is then deleted. Most replacements need a seam the refactor itself introduces (a fake encoder, a fake capture source, a recorded effects list), so each is done in the step just before its code moves, not all up front.
 3. **Small steps, each mergeable.** Every step is a branch that passes CI on its own and is merged to `main` before the next one starts. `main` is never left half-refactored.
 4. **No local builds.** Everything is built and tested by CI on `oiupoyt/scythe`, as now. Steps that touch the recorder, capture or encoder are also run on the maintainer's machine from the CI's Arch artifact, in the isolated test setup used so far (private `HOME` and runtime directory, no access to the real config or hotkeys).
 5. **Push to both remotes** (`origin` and `forgejo`) after every merge.
@@ -43,8 +43,8 @@ Out of scope:
 |---|---|---|
 | Behaviour tests in place of the 29 source-text tests | Regressions in the behaviours those tests were written for: audio drained every pass, Stop writes queued audio, no rebind on the recorder thread, paused-frame fallback, capture pause, no fake menu items, keyboard focus, and so on | Each audit report lists a replacement per test. Most need a small seam first (a fake encoder, a fake capture source, a recorded effects list), and those seams are added in the same commit as the test that uses them. |
 | Overlay pixel baseline | Any visible change while code is only being moved | Enable `egui_kittest`'s `snapshot` feature. Commit the 24 current renders as reference images and fail CI when a render differs beyond a small tolerance. A deliberate visual change updates the references in the same commit. |
-| Mock end-to-end run in CI | The daemon as a whole: start, record, replay save, reload, shutdown | Run the release binary with `--mock` in the Linux job, in a private `HOME`. Check the produced files with `ffprobe` for duration, audio/video sync, a keyframe first and no decode errors. This is the check that has been run by hand on this machine all along, moved into CI. |
-| Characterization tests for the recorder | Accidental changes to which frame gets encoded, cached or skipped, and to A/V alignment, before the two encode paths and the three alignment rules are merged | Feed scripted frames, ticks and audio through the current logic and record the decisions. The refactored code must produce the same record. Where the two copies already differ (D-5), each difference is decided explicitly and written down. |
+| Mock end-to-end script | The daemon as a whole: start, record, replay save, reload, shutdown | `tests/e2e_mock.sh <binary>` runs the daemon with `--mock` in a private `HOME` and runtime directory and checks the produced files with `ffprobe`: duration, audio/video sync, a keyframe first, no decode errors. It cannot run in CI: GitHub's runners have no GPU and Scythe has no CPU encoder on Linux. It runs on the maintainer's machine against the CI's Arch artifact, as the hand checks so far did. |
+| Characterization tests for the recorder | Accidental changes to which frame gets encoded, cached or skipped, and to A/V alignment, before the two encode paths and the three alignment rules are merged | Written at the start of phase 4, once the recorder's decisions can be called from a test. Feed scripted frames, ticks and audio through the current logic and record the decisions; the refactored code must produce the same record. Where the two copies already differ (D-5), each difference is decided explicitly and written down. |
 
 ## 5. Target structure
 
@@ -107,7 +107,7 @@ Lowest risk first. Each numbered item is one or more merge-sized steps; the audi
 
 **Phase 0. Safety net.** Section 4.
 
-**Phase 1. Leaf cleanup, all modules.** Delete dead code (unused methods, fields, textures, view variants, aliases with no callers). Introduce the small shared helpers: `no_window()`, `self_command()`, `ipc::write_frame`, the time and runtime-directory helpers, the label formatters. No structure changes yet.
+**Phase 1. Leaf cleanup, all modules.** Remove the `vrec` names (decision 2). Delete dead code (unused methods, fields, textures, view variants, aliases with no callers). Introduce the small shared helpers: `no_window()`, `self_command()`, `ipc::write_frame`, the time and runtime-directory helpers, the label formatters. No structure changes yet.
 
 **Phase 2. Overlay foundations.** This phase comes early because the UI redesign builds on it.
 1. `theme.rs`: name every colour, size and metric with its current value. Renders stay pixel-identical.
@@ -168,9 +168,11 @@ Each is a separate `fix(...)` commit with a test that fails first, placed in the
 
 ## 8. Decisions
 
-1. **One commit model for Settings.** Today about 13 controls save immediately and about 17 apply only when Settings is left. "Reset to defaults" resets only the second group. Proposed: every control edits a draft; leaving Settings applies it; the header button becomes "Done"; "Reset to defaults" resets the whole draft. Saving each change immediately is the alternative, but changing the frame rate or codec restarts the recorder, which would happen on every click of a + button.
-2. **Legacy `vrec` names.** The `vrec`, `vrec-ui` and `vrec-daemon` symlinks, the `vrec.sock` fallback and the `VrecConfig` alias. Proposed: drop the code paths with no remaining caller now, and keep the installed symlinks for one more release with a deprecation note in the release notes.
-3. **Command replies.** Adding replies changes the IPC protocol. Proposed: a reply is optional on the client side, so a new CLI talking to an old daemon during an update still works. It then shows the old optimistic toast.
+Agreed with the maintainer on 2026-12-15.
+
+1. **One commit model for Settings.** Every control edits a draft; leaving Settings applies it; the header button becomes "Done"; "Reset to defaults" resets the whole draft. (Today about 13 controls save immediately and about 17 apply only when Settings is left. Saving each change immediately was rejected because changing the frame rate or codec restarts the recorder.)
+2. **No `vrec` names at all.** Removed in phase 1, with no compatibility period: the `vrec`, `vrec-ui` and `vrec-daemon` symlinks in every package and in `install.sh`, `vrec.desktop`, the `vrec.sock` and `vrec-ipc.port` fallbacks, the `~/.config/vrec` config directory (no longer read, written or migrated), the `vrec-overlay` Hyprland rules, the `VrecConfig` and `VrecOverlayApp` aliases, and `vrec` in package provides and conflicts. The `scythe-daemon` and `scythe-ui` names stay. The release notes say so.
+3. **Command replies.** A reply is optional on the client side, so a new CLI talking to an old daemon during an update still works and shows the old optimistic toast.
 
 ## 9. Verification per step
 
