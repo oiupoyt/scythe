@@ -11,51 +11,17 @@ fn ensure_wayland_env() {
 }
 
 fn get_daemon_cmd() -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = if let Ok(self_exe) = std::env::current_exe() {
-        let mut c = std::process::Command::new(self_exe);
-        c.arg("daemon");
-        c
-    } else {
-        let mut c = std::process::Command::new("scythe");
-        c.arg("daemon");
-        c
-    };
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-
+    let mut cmd = scythe::platform::self_command();
+    cmd.arg("daemon");
     cmd
 }
 
 fn get_ui_cmd() -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = if let Ok(path) = std::env::current_exe() {
-        let mut c = std::process::Command::new(&path);
-        if let Some(parent) = path.parent() {
-            c.current_dir(parent);
-        }
-        c
-    } else {
-        #[cfg(target_os = "windows")]
-        {
-            std::process::Command::new("scythe-ui.exe")
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            std::process::Command::new("scythe-ui")
-        }
-    };
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let mut cmd = scythe::platform::self_command();
+    if let Ok(path) = std::env::current_exe()
+        && let Some(parent) = path.parent() {
+            cmd.current_dir(parent);
     }
-
     cmd
 }
 

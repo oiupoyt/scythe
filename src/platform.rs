@@ -7,12 +7,23 @@ pub const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// Keeps a child process from opening a console window on Windows.
 pub fn no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd
 }
 
-/// A command that runs this same executable.
+/// A command that runs this same executable. Falls back to `scythe` on
+/// PATH when the running executable cannot be found.
 pub fn self_command() -> Command {
-    Command::new("scythe")
+    let mut cmd = match std::env::current_exe() {
+        Ok(exe) => Command::new(exe),
+        Err(_) => Command::new("scythe"),
+    };
+    no_window(&mut cmd);
+    cmd
 }
 
 #[cfg(test)]
