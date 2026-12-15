@@ -389,6 +389,16 @@ mod tests {
         assert_eq!(runtime_dir_from(None, 1000), std::path::PathBuf::from("/run/user/1000"));
     }
 
+    /// An empty XDG_RUNTIME_DIR used to give /scythe.sock, which fails to
+    /// bind. Joining onto an empty path gives a path relative to the working
+    /// directory instead, and a client started elsewhere then misses the
+    /// socket and starts a second daemon.
+    #[cfg(unix)]
+    #[test]
+    fn test_empty_runtime_dir_counts_as_unset() {
+        assert_eq!(runtime_dir_from(Some(String::new()), 1000), std::path::PathBuf::from("/run/user/1000"));
+    }
+
     #[test]
     fn test_ipc_command_and_status_serde() {
         let cmd = Command::ToggleStreaming;

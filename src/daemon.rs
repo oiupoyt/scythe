@@ -2168,6 +2168,24 @@ mod tests {
         );
     }
 
+    /// The ring gate is armed with next_floor() at the resume. Every frame
+    /// issued before the pause must sit below it, or a stale keyframe from
+    /// the encoder's queue passes the gate.
+    #[test]
+    fn test_next_floor_after_a_pause_is_above_every_earlier_frame() {
+        let ms = std::time::Duration::from_millis;
+        let mut clock = VideoPtsClock::new();
+        let mut issued = Vec::new();
+        for i in 0..120u64 {
+            issued.push(clock.next(ms(i * 1000 / 60), 60));
+        }
+        // Paused for 5 s, then resumed.
+        let floor = clock.next_floor(ms(2000 + 5000), 60);
+        assert!(issued.iter().all(|&p| p < floor), "floor {} is not above the last frame {}", floor, issued.last().unwrap());
+        let first_after = clock.next(ms(2000 + 5000), 60);
+        assert!(first_after >= floor, "the first frame after the resume ({}) sits below the gate ({})", first_after, floor);
+    }
+
     #[test]
     fn test_ring_gate_lets_everything_through_until_armed() {
         let mut gate = RingGate::new();
