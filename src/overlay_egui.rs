@@ -1400,8 +1400,6 @@ pub struct HudNotification {
     pub duration_secs: f32,
 }
 
-pub type VrecOverlayApp = ScytheOverlayApp;
-
 impl Default for ScytheOverlayApp {
     fn default() -> Self {
         Self::new()

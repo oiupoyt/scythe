@@ -134,8 +134,6 @@ pub struct ScytheConfig {
     pub use_monospace_font: bool,
 }
 
-pub type VrecConfig = ScytheConfig;
-
 impl Default for ScytheConfig {
     fn default() -> Self {
         Self {
@@ -218,11 +216,6 @@ impl ScytheConfig {
         base.join("scythe").join("config.json")
     }
 
-    pub fn legacy_config_path() -> PathBuf {
-        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        base.join("vrec").join("config.json")
-    }
-
     pub fn expand_tilde(path: &str) -> PathBuf {
         let trimmed = path.trim();
         if let Some(sub) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
@@ -264,20 +257,6 @@ impl ScytheConfig {
         if let Some(cfg) = Self::read_primary(&path) {
             return cfg;
         }
-        let legacy = Self::legacy_config_path();
-        if let Ok(content) = fs::read_to_string(&legacy)
-            && let Ok(mut cfg) = serde_json::from_str::<Self>(&content) {
-                // If the legacy config used the old default directory, update it to the new Scythe directory
-                if cfg.output_directory.ends_with("/Videos/vrec") || cfg.output_directory.ends_with("\\Videos\\vrec") {
-                    cfg.output_directory = Self::default_output_directory();
-                }
-                if cfg.autostart && !cfg.autostart_replay {
-                    cfg.autostart_replay = true;
-                }
-                cfg.fps = cfg.fps.clamp(MIN_FPS, MAX_FPS);
-                let _ = cfg.save();
-                return cfg;
-        }
         let default_cfg = Self::default();
         // Only create a config when none exists. A file that exists but
         // failed to parse (mid-edit, hand-edited typo) must not be replaced
@@ -306,13 +285,6 @@ impl ScytheConfig {
         }
         let json = serde_json::to_string_pretty(self)?;
         write_config_file(&path, &json)?;
-
-        // Also update legacy config if its directory exists, ensuring backward compatibility
-        let legacy = Self::legacy_config_path();
-        if let Some(parent) = legacy.parent()
-            && parent.exists() {
-                let _ = write_config_file(&legacy, &json);
-        }
 
         self.sync_autostart();
 

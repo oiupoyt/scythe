@@ -8,8 +8,8 @@ url="https://github.com/oiupoyt/scythe"
 license=('GPL-3.0-only')
 depends=('ffmpeg' 'pipewire' 'alsa-lib' 'libpulse' 'libva' 'libxcb')
 makedepends=('cargo' 'git' 'pkgconf' 'clang')
-provides=('scythe' 'vrec' 'vrec-git')
-conflicts=('scythe' 'vrec')
+provides=('scythe')
+conflicts=('scythe')
 source=("git+https://github.com/oiupoyt/scythe.git")
 sha256sums=('SKIP')
 
@@ -28,13 +28,9 @@ package() {
     install -Dm755 target/release/scythe "$pkgdir/usr/bin/scythe"
     ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/scythe-daemon"
     ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/scythe-ui"
-    ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/vrec-daemon"
-    ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/vrec-ui"
-    ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/vrec"
     install -Dm644 packaging/scythe.desktop "$pkgdir/usr/share/applications/scythe.desktop"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/scythe-git/LICENSE"
     install -Dm644 NOTICE.md "$pkgdir/usr/share/licenses/scythe-git/NOTICE.md"
     install -Dm644 assets/logo/scythe-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/scythe.png"
     install -Dm644 assets/logo/scythe.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/scythe.svg"
-    ln -sf "/usr/share/applications/scythe.desktop" "$pkgdir/usr/share/applications/vrec.desktop"
 }

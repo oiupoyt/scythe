@@ -39,9 +39,6 @@ jobs:
           cp target/release/scythe dist/scythe-linux-x86_64/
           ln -sf scythe dist/scythe-linux-x86_64/scythe-daemon
           ln -sf scythe dist/scythe-linux-x86_64/scythe-ui
-          ln -sf scythe dist/scythe-linux-x86_64/vrec-daemon
-          ln -sf scythe dist/scythe-linux-x86_64/vrec-ui
-          ln -sf scythe dist/scythe-linux-x86_64/vrec
           cp packaging/scythe.desktop dist/scythe-linux-x86_64/
           cp assets/logo/scythe.svg assets/logo/scythe-256.png dist/scythe-linux-x86_64/
           cp LICENSE NOTICE.md dist/scythe-linux-x86_64/
@@ -65,7 +62,6 @@ jobs:
           install -Dm644 assets/logo/scythe.svg "deb/scythe_${VERSION}/usr/share/icons/hicolor/scalable/apps/scythe.svg"
           cat > "deb/scythe_${VERSION}/DEBIAN/control" << EOF
           Package: scythe
-          Provides: vrec
           Version: ${VERSION}
           Section: video
           Priority: optional
@@ -77,9 +73,6 @@ jobs:
           cp target/release/scythe "deb/scythe_${VERSION}/usr/bin/scythe"
           ln -sf scythe "deb/scythe_${VERSION}/usr/bin/scythe-daemon"
           ln -sf scythe "deb/scythe_${VERSION}/usr/bin/scythe-ui"
-          ln -sf scythe "deb/scythe_${VERSION}/usr/bin/vrec-daemon"
-          ln -sf scythe "deb/scythe_${VERSION}/usr/bin/vrec-ui"
-          ln -sf scythe "deb/scythe_${VERSION}/usr/bin/vrec"
           cp packaging/scythe.desktop "deb/scythe_${VERSION}/usr/share/applications/"
           dpkg-deb --build "deb/scythe_${VERSION}" "dist/scythe_${VERSION}_amd64.deb"
 
@@ -121,7 +114,6 @@ jobs:
           License:        GPL-3.0-only
           URL:            https://github.com/oiupoyt/scythe
           BuildArch:      x86_64
-          Provides:       vrec
           RPM_REQUIRES
 
           %description
@@ -137,25 +129,17 @@ jobs:
           install -m 0755 %{_binary_path} %{buildroot}%{_bindir}/scythe
           ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/scythe-daemon
           ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/scythe-ui
-          ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec-daemon
-          ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec-ui
-          ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec
           install -m 0644 %{_desktop_path} %{buildroot}%{_datadir}/applications/scythe.desktop
           install -D -m 0644 %{_logo_dir}/scythe-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/scythe.png
           install -D -m 0644 %{_logo_dir}/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/scythe.svg
           install -D -m 0644 %{_src_dir}/LICENSE %{buildroot}%{_datadir}/licenses/scythe/LICENSE
           install -D -m 0644 %{_src_dir}/NOTICE.md %{buildroot}%{_datadir}/licenses/scythe/NOTICE.md
-          ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applications/vrec.desktop
 
           %files
           %{_bindir}/scythe
           %{_bindir}/scythe-daemon
           %{_bindir}/scythe-ui
-          %{_bindir}/vrec-daemon
-          %{_bindir}/vrec-ui
-          %{_bindir}/vrec
           %{_datadir}/applications/scythe.desktop
-          %{_datadir}/applications/vrec.desktop
           %{_datadir}/icons/hicolor/256x256/apps/scythe.png
           %{_datadir}/icons/hicolor/scalable/apps/scythe.svg
           %{_datadir}/licenses/scythe/LICENSE
@@ -193,9 +177,6 @@ jobs:
           cp target/release/scythe AppDir/usr/bin/
           ln -sf scythe AppDir/usr/bin/scythe-ui
           ln -sf scythe AppDir/usr/bin/scythe-daemon
-          ln -sf scythe AppDir/usr/bin/vrec-ui
-          ln -sf scythe AppDir/usr/bin/vrec-daemon
-          ln -sf scythe AppDir/usr/bin/vrec
           cp packaging/scythe.desktop AppDir/usr/share/applications/
 
           # Bundle the shared library closure. Without this the image only

@@ -566,7 +566,6 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
             Some((l, p)) => {
                 println!("Daemon listening on TCP IPC: 127.0.0.1:{}", p);
                 let _ = std::fs::write(crate::ipc::get_ipc_port_path(), p.to_string());
-                let _ = std::fs::write(std::env::temp_dir().join("vrec-ipc.port"), p.to_string());
                 l
             }
             None => {

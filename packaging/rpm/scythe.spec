@@ -37,24 +37,16 @@ rm -rf $RPM_BUILD_ROOT
 install -D -m 0755 target/release/scythe %{buildroot}%{_bindir}/scythe
 ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/scythe-daemon
 ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/scythe-ui
-ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec-daemon
-ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec-ui
-ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/vrec
 install -D -m 0644 packaging/scythe.desktop %{buildroot}%{_datadir}/applications/scythe.desktop
 install -D -m 0644 assets/logo/scythe-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/scythe.png
 install -D -m 0644 assets/logo/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/scythe.svg
-ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applications/vrec.desktop
 
 %files
 %license LICENSE NOTICE.md
 %{_bindir}/scythe
 %{_bindir}/scythe-daemon
 %{_bindir}/scythe-ui
-%{_bindir}/vrec-daemon
-%{_bindir}/vrec-ui
-%{_bindir}/vrec
 %{_datadir}/applications/scythe.desktop
-%{_datadir}/applications/vrec.desktop
 %{_datadir}/icons/hicolor/256x256/apps/scythe.png
 %{_datadir}/icons/hicolor/scalable/apps/scythe.svg
 
@@ -74,7 +66,7 @@ ln -sf %{_datadir}/applications/scythe.desktop %{buildroot}%{_datadir}/applicati
   recording or restart the screen-share portal
 * Tue Oct 21 2026 oiupoyt - 0.2.21-1
 - Unified multicall binary: install scythe with the scythe-daemon, scythe-ui
-  and vrec-* compatibility symlinks
+  and compatibility symlinks
 - Dropped the GTK 3 and GTK layer shell requirements, the GTK backend was
   retired
 - Corrected the runtime dependency list against the actual build output

@@ -1,0 +1,2 @@
+### Removed
+- The old `vrec` names are gone: the `vrec`, `vrec-ui` and `vrec-daemon` commands, the `vrec.desktop` entry, and the fallbacks to `vrec.sock`, `vrec-ipc.port` and `~/.config/vrec`. Use `scythe`, `scythe-ui` and `scythe-daemon`. If your settings still live only in `~/.config/vrec/config.json`, copy that file to `~/.config/scythe/config.json` before updating, or Scythe starts with default settings. Keybinds or scripts that call a `vrec` command need to call `scythe` instead.
