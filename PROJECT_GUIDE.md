@@ -384,17 +384,12 @@ cargo build --release
 # Install release binary and symlinks to ~/.local/bin
 bash install.sh
 
-# Run end-to-end integration test suite
-bash tests/e2e_test.sh
+# End-to-end run of a CI build with the mock capture source, isolated from
+# your own config and daemon (needs a GPU, so it runs locally, not in CI)
+bash tests/e2e_mock.sh path/to/scythe
 ```
 
-`tests/e2e_test.sh` treats a running daemon as a resource it borrows rather than deletes. Unix sockets cannot be re-linked: removing the path entry of a live daemon leaves the kernel socket bound but unreachable, and the session stays broken until that process dies.
-
-The script therefore:
-1. probes liveness by connecting to the socket directly (`scythe --status` cannot be used for this, because it calls `ensure_daemon_running()` and would spawn a daemon while probing);
-2. records the running daemon's command line and working directory;
-3. sends `StopDaemon` and waits for the socket to disappear, aborting without unlinking if it will not stop;
-4. restores that daemon on exit, so a developer's recorder survives a test run.
+`tests/e2e_mock.sh` never touches a running daemon. It starts the binary it is given with a private `HOME` and `XDG_RUNTIME_DIR`, so the test daemon has its own socket, lock and config, and checks afterwards that the real config file is unchanged. It records, saves a replay, reloads with a new bitrate and sends SIGTERM during a recording, and checks each file with `ffprobe` (length, keyframe first, no decode errors, and audio within 150 ms of video when a sound server is reachable).
 
 ### Windows Cross-Compilation (from Linux Host):
 ```bash

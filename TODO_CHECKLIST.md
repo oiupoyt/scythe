@@ -481,8 +481,9 @@ cargo clippy --all-targets -- -D warnings
 # Build the unified release binary
 cargo build --release
 
-# Run the automated end-to-end pipeline test (mock capture, ffprobe validation)
-bash tests/e2e_test.sh
+# End-to-end run of a CI build with the mock capture source, isolated from
+# your own config and daemon (needs a GPU, so it runs locally, not in CI)
+bash tests/e2e_mock.sh path/to/scythe
 
 # Hardware-dependent tests (needs a live audio server)
 SCYTHE_HW_TESTS=1 cargo test
