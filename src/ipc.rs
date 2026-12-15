@@ -293,7 +293,7 @@ pub fn write_frame(stream: &mut impl std::io::Write, payload: &[u8]) -> std::io:
 /// Where the socket and pid files live: $XDG_RUNTIME_DIR, else /run/user/<uid>.
 #[cfg(unix)]
 pub fn runtime_dir_from(xdg: Option<String>, uid: u32) -> std::path::PathBuf {
-    match xdg {
+    match xdg.filter(|dir| !dir.is_empty()) {
         Some(dir) => std::path::PathBuf::from(dir),
         None => std::path::PathBuf::from(format!("/run/user/{}", uid)),
     }

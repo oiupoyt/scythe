@@ -796,7 +796,6 @@ impl WindowsHwEncoder {
             };
 
             let mut opened_codec_ctx: *mut AVCodecContext = ptr::null_mut();
-            let mut selected_desc = String::new();
 
             for (name, desc) in candidates {
                 let c = avcodec_find_encoder_by_name(name.as_ptr());
@@ -877,7 +876,6 @@ impl WindowsHwEncoder {
                     if ret >= 0 {
                         println!("Successfully initialized Windows video encoder: {} ({:?})", desc, pix_fmt);
                         opened_codec_ctx = ctx;
-                        selected_desc = desc.to_string();
                         break;
                     } else {
                         let mut tmp = ctx;

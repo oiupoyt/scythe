@@ -36,8 +36,11 @@ fi
 
 DPID=""
 FAILS=0
+# The daemon runs in its own process group (setsid), which also holds any
+# daemon it restarts itself into. Cleanup kills the whole group, so a run
+# that fails never leaves a recorder behind on the real sound server.
 cleanup() {
-    [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null && kill -9 "$DPID" 2>/dev/null
+    [ -n "$DPID" ] && kill -9 -- "-$DPID" 2>/dev/null
     rm -rf "$T"
 }
 trap cleanup EXIT
@@ -118,7 +121,7 @@ check_file() {  # check_file <label> <file> <min seconds> <max seconds>
 
 write_cfg false 20000
 env -i PATH="$PATH" LANG=C HOME="$T/home" XDG_RUNTIME_DIR="$RUN" $PULSE \
-    "$BIN" daemon --mock > "$T/daemon.log" 2>&1 &
+    setsid "$BIN" daemon --mock > "$T/daemon.log" 2>&1 &
 DPID=$!
 
 for _ in $(seq 1 100); do
@@ -149,7 +152,7 @@ ipc StartRecording; sleep 4
 kill -TERM "$DPID"
 for _ in $(seq 1 50); do kill -0 "$DPID" 2>/dev/null || break; sleep 0.1; done
 if kill -0 "$DPID" 2>/dev/null; then fail "daemon still running 5 s after SIGTERM"; else pass "SIGTERM stops the daemon"; fi
-DPID=""
+if pgrep -g "$DPID" >/dev/null 2>&1; then fail "a restarted daemon is still running after SIGTERM"; fi
 check_file "recording finalized by SIGTERM" "$(newest Recording)" 2.5 5.0
 if [ -e "$SOCK" ]; then fail "socket left behind after exit"; else pass "socket removed on exit"; fi
 
