@@ -113,14 +113,6 @@ impl Muxer {
         }
     }
 
-    pub fn video_time_base(&self) -> AVRational {
-        self.video_time_base
-    }
-
-    pub fn audio_time_base(&self) -> Option<AVRational> {
-        self.audio_time_base
-    }
-
     pub fn write_packet(&mut self, packet: &Packet) -> Result<(), String> {
         unsafe {
             if packet.ptr.is_null() {
@@ -176,19 +168,5 @@ impl Drop for Muxer {
                 self.fmt_ctx = std::ptr::null_mut();
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn test_rtmp_url_classification() {
-        let rtmp_twitch = "rtmp://live.twitch.tv/app/live_test_key";
-        let rtmps_youtube = "rtmps://a.rtmp.youtube.com/live2/xxxx-yyyy-zzzz";
-        let local_mp4 = "/home/user/Videos/recording.mp4";
-
-        assert!(rtmp_twitch.starts_with("rtmp://") || rtmp_twitch.starts_with("rtmps://"));
-        assert!(rtmps_youtube.starts_with("rtmp://") || rtmps_youtube.starts_with("rtmps://"));
-        assert!(!local_mp4.starts_with("rtmp://") && !local_mp4.starts_with("rtmps://"));
     }
 }
