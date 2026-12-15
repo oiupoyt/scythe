@@ -318,33 +318,12 @@ fn spawn_parec_stream(
 }
 
 impl AudioCapture {
-    pub fn new(sender: Sender<Vec<f32>>) -> Result<(Self, u32, u16), Box<dyn std::error::Error + Send + Sync>> {
-        Self::new_with_device_mode_volumes_and_levels(sender, None, "system", 0.60, 1.0, None)
-    }
-
-    pub fn new_with_device(
-        sender: Sender<Vec<f32>>,
-        device_name: Option<&str>,
-    ) -> Result<(Self, u32, u16), Box<dyn std::error::Error + Send + Sync>> {
-        Self::new_with_device_mode_volumes_and_levels(sender, device_name, "system", 0.60, 1.0, None)
-    }
-
     pub fn new_with_device_and_mode(
         sender: Sender<Vec<f32>>,
         device_name: Option<&str>,
         audio_mode: &str,
     ) -> Result<(Self, u32, u16), Box<dyn std::error::Error + Send + Sync>> {
         Self::new_with_device_mode_volumes_and_levels(sender, device_name, audio_mode, 0.60, 1.0, None)
-    }
-
-    pub fn new_with_device_mode_and_volumes(
-        sender: Sender<Vec<f32>>,
-        device_name: Option<&str>,
-        audio_mode: &str,
-        mic_volume: f32,
-        system_volume: f32,
-    ) -> Result<(Self, u32, u16), Box<dyn std::error::Error + Send + Sync>> {
-        Self::new_with_device_mode_volumes_and_levels(sender, device_name, audio_mode, mic_volume, system_volume, None)
     }
 
     pub fn new_with_device_mode_volumes_and_levels(

@@ -32,15 +32,6 @@ fn draw_window_shadow(painter: &egui::Painter, rect: egui::Rect, spread: f32) {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct InOverlayToast {
-    pub title: String,
-    pub subtitle: String,
-    pub icon: crate::overlay::ToastIcon,
-    pub created_at: Instant,
-    pub duration: Duration,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn numeric_input_box(
     ui: &mut egui::Ui,
@@ -107,11 +98,6 @@ pub fn numeric_input_box(
 pub enum ShadowPlayView {
     MainHud,
     Settings(SettingsTab),
-    ReplaySettings,
-    RecordSettings,
-    StreamSettings,
-    GlobalSettings,
-    ScreenshotSettings,
     Gallery,
 }
 
@@ -125,10 +111,8 @@ pub struct OverlayTextures {
     pub settings_extra_small: egui::TextureHandle,
     pub cross: egui::TextureHandle,
     pub play: egui::TextureHandle,
-    pub pause: egui::TextureHandle,
     pub stop: egui::TextureHandle,
     pub save: egui::TextureHandle,
-    pub settings_large: egui::TextureHandle,
     pub logo: egui::TextureHandle,
 }
 
@@ -355,7 +339,7 @@ fn play_clip(path: &std::path::Path) {
     });
 }
 
-fn render_vu_meter(ui: &mut egui::Ui, level: f32, width: f32, height: f32, label: &str) {
+fn render_vu_meter(ui: &mut egui::Ui, level: f32, width: f32, height: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
     let clamped = level.clamp(0.0, 1.0);
 
@@ -381,16 +365,6 @@ fn render_vu_meter(ui: &mut egui::Ui, level: f32, width: f32, height: f32, label
         ui.painter().line_segment(
             [egui::pos2(tick_x, rect.top()), egui::pos2(tick_x, rect.bottom())],
             Stroke::new(1.5_f32, Color32::WHITE),
-        );
-    }
-
-    if !label.is_empty() {
-        ui.painter().text(
-            rect.left_center() + Vec2::new(3.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(8.5),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 200),
         );
     }
 }
@@ -628,24 +602,6 @@ fn async_send_command(cmd: Command) {
     std::thread::spawn(move || {
         let _ = ipc::send_command(cmd);
     });
-}
-
-// Helper to render mechanical keyboard keycap badges
-#[allow(dead_code)]
-fn render_keycap(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::NONE
-        .fill(Color32::from_rgb(18, 20, 26))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 26)))
-        .corner_radius(CornerRadius::ZERO)
-        .inner_margin(Margin::symmetric(7_i8, 3_i8))
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .font(FontId::monospace(9.5))
-                    .strong()
-                    .color(Color32::from_rgb(220, 222, 228)),
-            );
-        });
 }
 
 /// Colours of the overlay's own surfaces.
@@ -895,11 +851,6 @@ fn squared_button_sized(ui: &mut egui::Ui, text: &str, active: bool, accent: Col
     ui.add(btn).clicked()
 }
 
-#[allow(dead_code)]
-fn pill_button(ui: &mut egui::Ui, text: &str, active: bool, accent: Color32) -> bool {
-    squared_button(ui, text, active, accent)
-}
-
 // Sleek Modern Switch Toggle
 /// Whether a custom widget should draw its highlight: when the pointer is
 /// over it, or when it holds keyboard focus. Widgets that sense clicks are
@@ -976,7 +927,7 @@ fn draw_replay_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, is
     }
 }
 
-fn draw_record_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, is_recording: bool, _anim_time: f32) {
+fn draw_record_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, is_recording: bool) {
     let half = radius * 0.88;
     let arm = radius * 0.36;
 
@@ -1022,40 +973,6 @@ fn draw_record_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, is
 
         // Center standby dot
         painter.circle_filled(center, radius * 0.35, core_color);
-    }
-}
-
-#[allow(dead_code)]
-fn draw_settings_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32) {
-    let track_h = radius * 1.05;
-    let track_spacing = radius * 0.48;
-    let track_stroke = Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 140));
-
-    // 3 vertical tracks
-    let xs = [-track_spacing, 0.0, track_spacing];
-    for &x_off in &xs {
-        let x = center.x + x_off;
-        painter.line_segment(
-            [egui::pos2(x, center.y - track_h), egui::pos2(x, center.y + track_h)],
-            track_stroke,
-        );
-    }
-
-    // 3 slider knobs positioned at different heights for dynamic equalizer / settings look
-    let knob_w = radius * 0.42;
-    let knob_h = radius * 0.22;
-    let knob_offsets = [
-        (-track_spacing, -track_h * 0.35),
-        (0.0, track_h * 0.40),
-        (track_spacing, -track_h * 0.10),
-    ];
-
-    for (x_off, y_off) in knob_offsets {
-        let knob_rect = egui::Rect::from_center_size(
-            center + Vec2::new(x_off, y_off),
-            Vec2::new(knob_w, knob_h),
-        );
-        painter.rect_filled(knob_rect, CornerRadius::ZERO, color);
     }
 }
 
@@ -1202,7 +1119,7 @@ fn render_gsr_card(
 }
 
 // Sharp Slate Dropdown Frame with Drop Shadow (NO accent embed bar, ZERO roundness)
-fn draw_dropdown_frame(painter: &egui::Painter, frame_rect: egui::Rect, _accent: Color32) {
+fn draw_dropdown_frame(painter: &egui::Painter, frame_rect: egui::Rect) {
     draw_window_shadow(painter, frame_rect, 0.7);
     painter.rect_filled(
         frame_rect,
@@ -1289,7 +1206,7 @@ fn render_dropdown_item(
 }
 
 // Section card helper matching GPU Screen Recorder Subsection design (bg_color: #191E22, bold white title)
-fn render_section_card(ui: &mut egui::Ui, header: &str, _accent: Color32, add_contents: impl FnOnce(&mut egui::Ui)) {
+fn render_section_card(ui: &mut egui::Ui, header: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
     let screen_h = ui.ctx().screen_rect().height();
     let pad_y = if screen_h < 850.0 { 8_i8 } else { 12_i8 };
     let pad_x = if screen_h < 850.0 { 12_i8 } else { 16_i8 };
@@ -1320,7 +1237,6 @@ pub struct ScytheOverlayApp {
     status: DaemonStatus,
     /// The version shown in Settings and the update popup.
     app_version: &'static str,
-    daemon_connected: bool,
     /// When the recorder last answered, in seconds since the overlay opened.
     last_status_time: Option<f64>,
     /// The Delete button in the clips window has been pressed once.
@@ -1349,7 +1265,6 @@ pub struct ScytheOverlayApp {
     trim_end_sec: f32,
     trim_status_msg: Option<(String, Instant)>,
     clip_duration_sec: f32,
-    anim_time: f32,
     status_rx: Receiver<DaemonStatus>,
     folder_tx: Sender<(FolderTarget, String)>,
     folder_rx: Receiver<(FolderTarget, String)>,
@@ -1361,19 +1276,14 @@ pub struct ScytheOverlayApp {
     bitrate_input_str: String,
     replay_sec_input_str: String,
     panel_rect: egui::Rect,
-    frame_count: u32,
     update_status: Arc<std::sync::Mutex<crate::updater::UpdateStatus>>,
-    #[allow(dead_code)]
     update_dismissed: bool,
     popup_do_not_ask: bool,
     auto_check_updates: bool,
     autostart_replay: bool,
     autostart_overlay: bool,
-    pub settings_view_advanced: bool,
-    last_content_h: f32,
     hud_notification: Option<HudNotification>,
     pub active_settings_tab: SettingsTab,
-    pub in_overlay_toast: Option<InOverlayToast>,
     pub screenshot_dir: String,
     pub screenshot_format: String,
     pub screenshot_cursor: bool,
@@ -1488,7 +1398,6 @@ impl ScytheOverlayApp {
             config,
             status: DaemonStatus::default(),
             app_version: crate::updater::CURRENT_VERSION,
-            daemon_connected: false,
             last_status_time: None,
             delete_armed: false,
             current_view: ShadowPlayView::MainHud,
@@ -1515,7 +1424,6 @@ impl ScytheOverlayApp {
             trim_end_sec: 30.0,
             trim_status_msg: None,
             clip_duration_sec: 0.0,
-            anim_time: 0.0,
             status_rx,
             folder_tx,
             folder_rx,
@@ -1527,18 +1435,14 @@ impl ScytheOverlayApp {
             bitrate_input_str,
             replay_sec_input_str,
             panel_rect: egui::Rect::NOTHING,
-            frame_count: 0,
             update_status,
             update_dismissed: false,
             popup_do_not_ask: false,
             auto_check_updates,
             autostart_replay,
             autostart_overlay,
-            settings_view_advanced: false,
-            last_content_h: 520.0,
             hud_notification: None,
             active_settings_tab: SettingsTab::Replay,
-            in_overlay_toast: None,
             screenshot_dir,
             screenshot_format,
             screenshot_cursor,
@@ -1704,13 +1608,6 @@ impl ScytheOverlayApp {
     }
 
     pub fn show_hud_notification(&mut self, title: &str, subtitle: &str, icon: crate::overlay::ToastIcon) {
-        self.in_overlay_toast = Some(InOverlayToast {
-            title: title.to_string(),
-            subtitle: subtitle.to_string(),
-            icon,
-            created_at: Instant::now(),
-            duration: Duration::from_millis(2800),
-        });
         self.hud_notification = Some(HudNotification {
             title: title.to_string(),
             subtitle: subtitle.to_string(),
@@ -1722,11 +1619,6 @@ impl ScytheOverlayApp {
 
     pub fn accent_color(&self) -> Color32 {
         resolve_accent_color(&self.config.accent_color)
-    }
-
-    pub fn accent_alpha(&self, alpha: u8) -> Color32 {
-        let c = self.accent_color();
-        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
     }
 
     pub fn refresh_clips(&mut self) {
@@ -1750,7 +1642,6 @@ impl ScytheOverlayApp {
                 self.sys_vu * 0.85 + target_sys * 0.15
             };
             self.status = s;
-            self.daemon_connected = true;
         }
 
         while let Ok((target, picked)) = self.folder_rx.try_recv() {
@@ -1777,10 +1668,6 @@ impl ScytheOverlayApp {
         }
     }
 
-    pub fn update_window_size(&self, _ctx: &egui::Context) {
-        // Fullscreen surface handles internal layout dynamically without window resize jitter
-    }
-
     pub fn ensure_textures(&mut self, ctx: &egui::Context) {
         if self.textures.is_none() {
             self.textures = Some(OverlayTextures {
@@ -1792,10 +1679,8 @@ impl ScytheOverlayApp {
                 settings_extra_small: load_embedded_png(ctx, "gsr_settings_extra_small", include_bytes!("../assets/images/settings_extra_small.png")),
                 cross: load_embedded_png(ctx, "gsr_cross", include_bytes!("../assets/images/cross.png")),
                 play: load_embedded_png(ctx, "gsr_play", include_bytes!("../assets/images/play.png")),
-                pause: load_embedded_png(ctx, "gsr_pause", include_bytes!("../assets/images/pause.png")),
                 stop: load_embedded_png(ctx, "gsr_stop", include_bytes!("../assets/images/stop.png")),
                 save: load_embedded_png(ctx, "gsr_save", include_bytes!("../assets/images/save.png")),
-                settings_large: load_embedded_png(ctx, "gsr_settings_large", include_bytes!("../assets/images/settings.png")),
                 logo: load_embedded_png(ctx, "scythe_logo", LOGO_PNG),
             });
         }
@@ -1809,22 +1694,6 @@ impl ScytheOverlayApp {
             self.save_and_apply_settings();
         }
         match view {
-            ShadowPlayView::ReplaySettings => {
-                self.active_settings_tab = SettingsTab::Replay;
-                self.current_view = ShadowPlayView::Settings(SettingsTab::Replay);
-            }
-            ShadowPlayView::RecordSettings => {
-                self.active_settings_tab = SettingsTab::Record;
-                self.current_view = ShadowPlayView::Settings(SettingsTab::Record);
-            }
-            ShadowPlayView::StreamSettings => {
-                self.active_settings_tab = SettingsTab::Livestream;
-                self.current_view = ShadowPlayView::Settings(SettingsTab::Livestream);
-            }
-            ShadowPlayView::GlobalSettings | ShadowPlayView::ScreenshotSettings => {
-                self.active_settings_tab = SettingsTab::General;
-                self.current_view = ShadowPlayView::Settings(SettingsTab::General);
-            }
             ShadowPlayView::Settings(tab) => {
                 self.active_settings_tab = tab;
                 self.current_view = ShadowPlayView::Settings(tab);
@@ -1837,7 +1706,6 @@ impl ScytheOverlayApp {
         self.replay_dropdown_open = false;
         self.record_dropdown_open = false;
         self.stream_dropdown_open = false;
-        self.last_content_h = 520.0;
     }
 
     fn render_top_bar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -1895,11 +1763,6 @@ impl ScytheOverlayApp {
         let title_text = match self.current_view {
             ShadowPlayView::MainHud => "Scythe",
             ShadowPlayView::Settings(_) => "Settings",
-            ShadowPlayView::ReplaySettings => "Instant Replay",
-            ShadowPlayView::RecordSettings => "Record",
-            ShadowPlayView::StreamSettings => "Livestream",
-            ShadowPlayView::GlobalSettings => "Settings",
-            ShadowPlayView::ScreenshotSettings => "Screenshot",
             ShadowPlayView::Gallery => "Clips",
         };
         ui.painter().text(
@@ -2034,7 +1897,7 @@ impl ScytheOverlayApp {
             "Record",
             tex_record,
             |painter, center| {
-                draw_record_icon(painter, center, 24.0, is_recording, self.anim_time);
+                draw_record_icon(painter, center, 24.0, is_recording);
             },
             &rec_status_str,
             is_recording,
@@ -2169,7 +2032,7 @@ impl ScytheOverlayApp {
             let ease = 1.0 - (1.0 - anim_replay).powi(3);
             let drop_y = card0_rect.bottom() + 4.0;
             let frame_rect = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y), Vec2::new(menu_w, item_h * 3.0 * ease));
-            draw_dropdown_frame(ui.painter(), frame_rect, accent);
+            draw_dropdown_frame(ui.painter(), frame_rect);
 
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
                 ui.set_clip_rect(frame_rect);
@@ -2217,7 +2080,7 @@ impl ScytheOverlayApp {
             let ease = 1.0 - (1.0 - anim_record).powi(3);
             let drop_y = card1_rect.bottom() + 4.0;
             let frame_rect = egui::Rect::from_min_size(egui::pos2(card1_rect.left(), drop_y), Vec2::new(menu_w, item_h * 2.0 * ease));
-            draw_dropdown_frame(ui.painter(), frame_rect, accent);
+            draw_dropdown_frame(ui.painter(), frame_rect);
 
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
                 ui.set_clip_rect(frame_rect);
@@ -2255,7 +2118,7 @@ impl ScytheOverlayApp {
             let ease = 1.0 - (1.0 - anim_stream).powi(3);
             let drop_y = card2_rect.bottom() + 4.0;
             let frame_rect = egui::Rect::from_min_size(egui::pos2(card2_rect.left(), drop_y), Vec2::new(menu_w, item_h * 2.0 * ease));
-            draw_dropdown_frame(ui.painter(), frame_rect, accent);
+            draw_dropdown_frame(ui.painter(), frame_rect);
 
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
                 ui.set_clip_rect(frame_rect);
@@ -2485,7 +2348,7 @@ impl ScytheOverlayApp {
     }
 
     fn render_audio_controls(&mut self, ui: &mut egui::Ui, accent: Color32) {
-        render_section_card(ui, "Audio", accent, |ui| {
+        render_section_card(ui, "Audio", |ui| {
             ui.label(egui::RichText::new("Audio capture source mode:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -2550,10 +2413,10 @@ impl ScytheOverlayApp {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("SYS").font(FontId::monospace(10.0)).color(Color32::from_rgb(160, 170, 185)));
-                render_vu_meter(ui, self.sys_vu, (ui.available_width() - 8.0) * 0.45, 10.0, "");
+                render_vu_meter(ui, self.sys_vu, (ui.available_width() - 8.0) * 0.45, 10.0);
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new("MIC").font(FontId::monospace(10.0)).color(Color32::from_rgb(160, 170, 185)));
-                render_vu_meter(ui, self.mic_vu, ui.available_width() - 8.0, 10.0, "");
+                render_vu_meter(ui, self.mic_vu, ui.available_width() - 8.0, 10.0);
             });
 
             ui.add_space(8.0);
@@ -2626,7 +2489,7 @@ impl ScytheOverlayApp {
                             });
                         });
                         ui.add_space(3.0);
-                        render_vu_meter(ui, self.mic_vu, ui.available_width() - 4.0, 12.0, "");
+                        render_vu_meter(ui, self.mic_vu, ui.available_width() - 4.0, 12.0);
                     });
             }
 
@@ -2657,14 +2520,14 @@ impl ScytheOverlayApp {
                             });
                         });
                         ui.add_space(3.0);
-                        render_vu_meter(ui, self.sys_vu, ui.available_width() - 4.0, 12.0, "");
+                        render_vu_meter(ui, self.sys_vu, ui.available_width() - 4.0, 12.0);
                     });
             }
         });
     }
 
     fn render_tab_replay(&mut self, ui: &mut egui::Ui, accent: Color32) {
-        render_section_card(ui, "File info", accent, |ui| {
+        render_section_card(ui, "File info", |ui| {
             ui.label(egui::RichText::new("Directory to save replays:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -2717,7 +2580,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "General", accent, |ui| {
+        render_section_card(ui, "General", |ui| {
             ui.horizontal(|ui| {
                 let mut lp = self.record_low_power;
                 if toggle_switch(ui, &mut lp, accent).changed() {
@@ -2733,7 +2596,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Video parameters", accent, |ui| {
+        render_section_card(ui, "Video parameters", |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Frame rate:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
@@ -2775,7 +2638,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Replay indicator", accent, |ui| {
+        render_section_card(ui, "Replay indicator", |ui| {
             ui.horizontal(|ui| {
                 let mut notif_on = self.show_replay_notifications;
                 if toggle_switch(ui, &mut notif_on, accent).changed() {
@@ -2787,7 +2650,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Autostart", accent, |ui| {
+        render_section_card(ui, "Autostart", |ui| {
             ui.horizontal(|ui| {
                 let mut ar = self.autostart_replay;
                 if toggle_switch(ui, &mut ar, accent).changed() {
@@ -2823,7 +2686,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Video", accent, |ui| {
+        render_section_card(ui, "Video", |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Video quality:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                 if squared_button(ui, "Constant bitrate (Recommended)", self.video_quality_mode == "cbr", accent) {
@@ -2878,7 +2741,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "File info", accent, |ui| {
+        render_section_card(ui, "File info", |ui| {
             ui.label(egui::RichText::new("Directory to save recordings:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -2900,7 +2763,7 @@ impl ScytheOverlayApp {
     }
 
     fn render_tab_livestream(&mut self, ui: &mut egui::Ui, accent: Color32) {
-        render_section_card(ui, "Streaming info", accent, |ui| {
+        render_section_card(ui, "Streaming info", |ui| {
             let services = ["Twitch", "YouTube", "Kick", "Custom RTMP"];
             ui.horizontal(|ui| {
                 for (idx, &srv) in services.iter().enumerate() {
@@ -2929,7 +2792,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Video", accent, |ui| {
+        render_section_card(ui, "Video", |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Video quality:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
                 let _ = squared_button(ui, "Constant bitrate (Recommended)", true, accent);
@@ -2952,7 +2815,7 @@ impl ScytheOverlayApp {
     }
 
     fn render_tab_screenshot(&mut self, ui: &mut egui::Ui, accent: Color32) {
-        render_section_card(ui, "File info", accent, |ui| {
+        render_section_card(ui, "File info", |ui| {
             ui.label(egui::RichText::new("Directory to save screenshots:").size(11.5).color(Color32::from_rgb(180, 185, 190)));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -2998,7 +2861,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Capture settings", accent, |ui| {
+        render_section_card(ui, "Capture settings", |ui| {
             ui.horizontal(|ui| {
                 let mut cur = self.screenshot_cursor;
                 if toggle_switch(ui, &mut cur, accent).changed() {
@@ -3031,7 +2894,7 @@ impl ScytheOverlayApp {
     }
 
     fn render_tab_general(&mut self, ui: &mut egui::Ui, accent: Color32) {
-        render_section_card(ui, "Interface Accent Theme", accent, |ui| {
+        render_section_card(ui, "Interface Accent Theme", |ui| {
             let palettes = ACCENT_PALETTE;
 
             let total_w = ui.available_width();
@@ -3100,7 +2963,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Global Keyboard Shortcuts", accent, |ui| {
+        render_section_card(ui, "Global Keyboard Shortcuts", |ui| {
             let binds = [
                 (KeybindAction::Menu, "Menu Overlay", &self.config.menu_hotkey),
                 (KeybindAction::SaveReplay, "Save Instant Replay", &self.config.save_hotkey),
@@ -3184,7 +3047,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Interface Typography", accent, |ui| {
+        render_section_card(ui, "Interface Typography", |ui| {
             ui.horizontal(|ui| {
                 let mut mono = self.use_monospace_font;
                 if toggle_switch(ui, &mut mono, accent).changed() {
@@ -3199,7 +3062,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Startup Integration", accent, |ui| {
+        render_section_card(ui, "Startup Integration", |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Start replay engine on login").size(12.0).color(Color32::WHITE));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3234,7 +3097,7 @@ impl ScytheOverlayApp {
 
         ui.add_space(10.0);
 
-        render_section_card(ui, "Software Updates", accent, |ui| {
+        render_section_card(ui, "Software Updates", |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Scythe Version:").size(12.0).color(Color32::WHITE));
                 ui.label(egui::RichText::new(format!("v{} (Latest)", self.app_version)).size(12.0).color(readable_accent(accent)).strong());
@@ -3387,7 +3250,7 @@ impl ScytheOverlayApp {
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(detail_rect), |ui| {
             ui.set_width(detail_rect.width());
             let Some(clip) = selected else {
-                render_section_card(ui, "", accent, |ui| {
+                render_section_card(ui, "", |ui| {
                     ui.add_space(28.0);
                     ui.vertical_centered(|ui| {
                         ui.label(egui::RichText::new("Select a clip").size(13.0).strong().color(theme::TEXT_DIM));
@@ -3399,7 +3262,7 @@ impl ScytheOverlayApp {
                 return;
             };
 
-            render_section_card(ui, &clip.filename, accent, |ui| {
+            render_section_card(ui, &clip.filename, |ui| {
                 let mut facts = clip_size_label(clip.size_bytes);
                 if self.clip_duration_sec > 0.0 {
                     facts = format!("{}   {}", clock_label(self.clip_duration_sec), facts);
@@ -3439,7 +3302,7 @@ impl ScytheOverlayApp {
 
             ui.add_space(10.0);
 
-            render_section_card(ui, "Trim", accent, |ui| {
+            render_section_card(ui, "Trim", |ui| {
                 let max_dur = if self.clip_duration_sec > 0.0 { self.clip_duration_sec } else { 300.0 };
                 // Long enough to place a cut within a clip of several minutes.
                 ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(120.0);
@@ -3805,7 +3668,7 @@ fn render_scythe_notification_card(
             draw_replay_icon(painter, icon_center, 12.0, true, icon_tint);
         }
         crate::overlay::ToastIcon::Record => {
-            draw_record_icon(painter, icon_center, 11.5, true, 0.0);
+            draw_record_icon(painter, icon_center, 11.5, true);
         }
         crate::overlay::ToastIcon::Save => {
             painter.add(egui::epaint::PathShape::line(
@@ -3966,7 +3829,6 @@ impl eframe::App for ScytheOverlayApp {
         self.poll_async_events(ctx.input(|i| i.time));
         self.mic_vu = (self.mic_vu * 0.94).max(0.0);
         self.sys_vu = (self.sys_vu * 0.94).max(0.0);
-        self.anim_time += 0.033;
         let meters_tab_open = matches!(self.current_view, ShadowPlayView::Settings(_))
             && matches!(self.active_settings_tab, SettingsTab::Replay | SettingsTab::Record);
         let needs = RepaintNeeds {
@@ -3979,7 +3841,6 @@ impl eframe::App for ScytheOverlayApp {
             ctx.request_repaint_after(wait);
         }
 
-        self.frame_count += 1;
         // Apply transparency smoothly on first frame
         if !self.initial_pos_set {
             #[cfg(target_os = "windows")]
@@ -4142,11 +4003,6 @@ impl eframe::App for ScytheOverlayApp {
                 match self.current_view {
                     ShadowPlayView::MainHud => self.render_main_hud(ctx, ui),
                     ShadowPlayView::Settings(_) => self.render_settings_view(ctx, ui),
-                    ShadowPlayView::ReplaySettings
-                    | ShadowPlayView::RecordSettings
-                    | ShadowPlayView::StreamSettings
-                    | ShadowPlayView::GlobalSettings
-                    | ShadowPlayView::ScreenshotSettings => self.render_settings_view(ctx, ui),
                     ShadowPlayView::Gallery => self.render_gallery_view(ctx, ui),
                 }
                 self.render_slide_notification(ctx, ui);
@@ -4829,7 +4685,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         shoot(&mut harness, &busy, "15-hud-notification", &mut failures);
         harness.state_mut().hud_notification = None;
-        harness.state_mut().in_overlay_toast = None;
 
         *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Available(crate::updater::ReleaseInfo {
             tag_name: "v0.3.0".to_string(),

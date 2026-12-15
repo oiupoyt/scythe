@@ -4,7 +4,6 @@ use serde::Deserialize;
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const FORGEJO_HOST: &str = "https://git.oiupoyt.space";
 pub const REPO_OWNER_NAME: &str = "oiupoyt/scythe";
-pub const GITHUB_REPO: &str = "oiupoyt/scythe";
 
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReleaseAsset {
@@ -503,37 +502,6 @@ pub fn restart_application() {
         let _ = cmd.spawn();
     }
     std::process::exit(0);
-}
-
-pub fn open_browser_url(url: &str) {
-    let u = url.to_string();
-    std::thread::spawn(move || {
-        #[cfg(target_os = "windows")]
-        {
-            use windows::core::HSTRING;
-            use windows::Win32::UI::Shell::ShellExecuteW;
-            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-            unsafe {
-                let _ = ShellExecuteW(
-                    None,
-                    windows::core::w!("open"),
-                    &HSTRING::from(&u),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                );
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open").arg(&u).spawn();
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            let _ = std::process::Command::new("xdg-open").arg(&u).spawn();
-        }
-    });
 }
 
 #[cfg(test)]

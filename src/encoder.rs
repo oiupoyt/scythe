@@ -227,10 +227,6 @@ impl VaapiEncoder {
         Self::new_with_params(width, height, 18_000, 60, "h264")
     }
 
-    pub fn new_with_bitrate(width: u32, height: u32, bitrate_kbps: u32) -> Result<Self, String> {
-        Self::new_with_params(width, height, bitrate_kbps, 60, "h264")
-    }
-
     pub fn new_with_params(width: u32, height: u32, bitrate_kbps: u32, fps: u32, codec_pref: &str) -> Result<Self, String> {
         Self::new_with_options(width, height, bitrate_kbps, fps, codec_pref, "vbr", "limited", false)
     }
@@ -736,8 +732,6 @@ impl Drop for VaapiEncoder {
 #[cfg(target_os = "windows")]
 pub struct WindowsHwEncoder {
     codec_ctx: *mut AVCodecContext,
-    #[allow(dead_code)]
-    encoder_name: String,
     sws_ctx: *mut SwsContext,
     sw_frame: *mut AVFrame,
     pub has_frame: bool,
@@ -955,7 +949,6 @@ impl WindowsHwEncoder {
 
             Ok(Self {
                 codec_ctx,
-                encoder_name: selected_desc,
                 sws_ctx,
                 sw_frame,
                 has_frame: false,
