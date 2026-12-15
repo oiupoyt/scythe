@@ -305,10 +305,22 @@ impl RingGate {
     }
 
     /// Capture resumed; `start_pts` is the first pts the encoder can issue now.
-    fn arm(&mut self, _start_pts: i64) {}
+    fn arm(&mut self, start_pts: i64) {
+        self.waiting = Some(SegmentStartGate::new(start_pts));
+    }
 
-    fn admit(&mut self, _is_video: bool, _is_keyframe: bool, _pts: i64) -> bool {
-        true
+    fn admit(&mut self, is_video: bool, is_keyframe: bool, pts: i64) -> bool {
+        if !is_video {
+            return true;
+        }
+        match &self.waiting {
+            None => true,
+            Some(gate) if gate.accepts(is_keyframe, pts) => {
+                self.waiting = None;
+                true
+            }
+            Some(_) => false,
+        }
     }
 }
 
@@ -1047,6 +1059,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
         let mut audio_pts_clock = AudioPtsClock::new(audio_rate);
         let mut video_pts_clock = VideoPtsClock::new();
         let mut normal_start_gate = SegmentStartGate::new(0);
+        let mut ring_gate = RingGate::new();
         let mut stream_start_gate = SegmentStartGate::new(0);
         let target_frame_duration = std::time::Duration::from_nanos(1_000_000_000 / config.fps.max(1) as u64);
         let mut ticker = crossbeam_channel::tick(target_frame_duration);
@@ -1203,7 +1216,7 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                                 }
                             }
 
-                            if replay_effective {
+                            if replay_effective && ring_gate.admit(true, pkt.is_keyframe(), pkt.pts()) {
                                 ring.push_overwrite(pkt);
                             }
                         }
@@ -1235,6 +1248,10 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                 capture_was_wanted = wanted;
                 if wanted {
                     resumed_at = std::time::Instant::now();
+                    // The encoder still holds frames from before the pause;
+                    // the replay starts on a keyframe from after it.
+                    ring_gate.arm(video_pts_clock.next_floor(resumed_at.duration_since(stream_start), config.fps));
+                    encoder.force_keyframe();
                 } else {
                     // What is queued now is stale by the time capture resumes,
                     // except as the picture of a static screen: the newest
