@@ -28,7 +28,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 # Renders the overlay without a display for the screenshot test.
-egui_kittest = { version = "0.31.1", features = ["wgpu", "eframe"] }
+egui_kittest = { version = "0.31.1", features = ["wgpu", "eframe", "snapshot"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13.13", features = ["screencast"] }

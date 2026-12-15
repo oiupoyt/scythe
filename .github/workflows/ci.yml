@@ -67,7 +67,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: overlay-screenshots
-          path: ui-shots/*.png
+          path: |
+            ui-shots/*.png
+            tests/snapshots/overlay/*.new.png
+            tests/snapshots/overlay/*.diff.png
           if-no-files-found: warn
 
       - name: Clippy
