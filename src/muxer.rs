@@ -75,6 +75,9 @@ pub struct Muxer {
     time_bases: TimeBases,
 }
 
+// The context belongs to this struct alone.
+unsafe impl Send for Muxer {}
+
 impl Muxer {
     /// Opens a file, or connects to an rtmp:// address.
     pub fn new(path: &str, params: &StreamParams) -> Result<Self, String> {

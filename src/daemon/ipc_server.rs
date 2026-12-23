@@ -1,12 +1,12 @@
 //! Answers the command line, the hotkeys and the overlay.
 
 use super::lifecycle::{ShutdownSender, shut_down};
-use super::state::DaemonState;
+use super::state::{DaemonState, Phase, RESTARTING};
 use crate::config::{ConfigPatch, ScytheConfig};
 use crate::ipc::{Command, Reply, read_frame, write_frame};
-use crossbeam_channel::{Sender, bounded};
+use crossbeam_channel::{RecvTimeoutError, Sender, bounded};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 pub(super) type Listener = std::os::unix::net::UnixListener;
@@ -30,8 +30,13 @@ impl From<Command> for Request {
     }
 }
 
-/// How long the recorder has to carry out a command.
-const RECORDER_LIMIT: Duration = Duration::from_secs(28);
+/// How long the recorder has to carry out a command. Finishing a recording
+/// of many gigabytes takes minutes on a slow disk.
+const RECORDER_LIMIT: Duration = Duration::from_secs(300);
+
+/// How long a command waits for a recorder that is starting. It can take as
+/// long as the user looks at the screen share dialog.
+const START_LIMIT: Duration = Duration::from_secs(10);
 
 /// Opens the socket. The instance lock is held by now, so one that exists
 /// was left by a daemon that crashed.
@@ -47,21 +52,30 @@ pub(super) fn listen() -> std::io::Result<Option<Listener>> {
 /// Opens the first free port. None if another daemon is running.
 #[cfg(windows)]
 pub(super) fn listen() -> std::io::Result<Option<Listener>> {
-    for port in [42069, 42070, 42071, 42072] {
-        match Listener::bind(("127.0.0.1", port)) {
-            Ok(listener) => {
-                println!("Daemon listening on TCP IPC: 127.0.0.1:{}", port);
-                let _ = std::fs::write(crate::ipc::get_ipc_port_path(), port.to_string());
-                return Ok(Some(listener));
+    // A daemon being replaced by this one still answers for a moment.
+    for _ in 0..15 {
+        let mut other_daemon = false;
+        for port in [42069, 42070, 42071, 42072] {
+            match Listener::bind(("127.0.0.1", port)) {
+                Ok(listener) => {
+                    println!("Daemon listening on TCP IPC: 127.0.0.1:{}", port);
+                    let _ = std::fs::write(crate::ipc::get_ipc_port_path(), port.to_string());
+                    return Ok(Some(listener));
+                }
+                Err(_) if crate::ipc::query_status_port(port).is_ok() => {
+                    other_daemon = true;
+                    break;
+                }
+                Err(_) => {}
             }
-            Err(_) if crate::ipc::query_status_port(port).is_ok() => {
-                println!("Another instance of scythe-daemon is already running on port {}. Exiting.", port);
-                return Ok(None);
-            }
-            Err(_) => {}
         }
+        if !other_daemon {
+            return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "ports 42069 to 42072 are all in use"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "ports 42069 to 42072 are all in use"))
+    println!("Another instance of scythe-daemon is already running. Exiting.");
+    Ok(None)
 }
 
 #[derive(Clone)]
@@ -133,11 +147,30 @@ impl IpcServer {
     }
 
     fn ask_recorder(&self, command: Command) -> Reply {
+        let deadline = Instant::now() + START_LIMIT;
+        loop {
+            match self.state.phase() {
+                Phase::Ready => break,
+                Phase::Restarting => return Err(RESTARTING.to_string()),
+                // It reads its config when it starts, and once more for this.
+                Phase::Starting if command == Command::ReloadConfig => {
+                    let _ = self.recorder.send(Request::from(command));
+                    return Ok(());
+                }
+                // Left to wait, a recording would start whenever the dialog
+                // is answered.
+                Phase::Starting if Instant::now() >= deadline => return Err("the recorder is still starting".to_string()),
+                Phase::Starting => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        let stopped = || "the recorder has stopped".to_string();
         let (reply, answer) = bounded(1);
-        self.recorder
-            .send(Request { command, reply: Some(reply) })
-            .map_err(|_| "the recorder has stopped".to_string())?;
-        answer.recv_timeout(RECORDER_LIMIT).unwrap_or_else(|_| Err("the recorder did not finish in time".to_string()))
+        self.recorder.send(Request { command, reply: Some(reply) }).map_err(|_| stopped())?;
+        match answer.recv_timeout(RECORDER_LIMIT) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Timeout) => Err("the recorder did not finish in time".to_string()),
+            Err(RecvTimeoutError::Disconnected) => Err(stopped()),
+        }
     }
 }
 
@@ -145,5 +178,42 @@ impl IpcServer {
 fn show_overlay() {
     if crate::pidfile::other_owner(&crate::ipc::get_overlay_pid_path()).is_none() {
         crate::platform::spawn_detached(crate::platform::self_command().arg("--menu"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server() -> (IpcServer, crossbeam_channel::Receiver<Request>) {
+        let (recorder, requests) = bounded(8);
+        let (shutdown, _) = bounded(1);
+        (IpcServer { state: Arc::new(DaemonState::new()), recorder, shutdown }, requests)
+    }
+
+    /// Commands sent while the daemon replaced itself were dropped, and the
+    /// user was told that they had worked.
+    #[test]
+    fn test_a_restarting_daemon_turns_commands_away() {
+        let (server, requests) = server();
+        server.state.set_phase(Phase::Restarting);
+        assert_eq!(server.ask_recorder(Command::StartRecording), Err(RESTARTING.to_string()));
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn test_a_recorder_that_ends_is_not_a_success() {
+        let (server, requests) = server();
+        server.state.set_phase(Phase::Ready);
+        std::thread::spawn(move || drop(requests.recv()));
+        assert!(server.ask_recorder(Command::StartRecording).is_err());
+    }
+
+    /// The overlay saves settings while the share dialog is still open.
+    #[test]
+    fn test_a_reload_does_not_wait_for_the_recorder_to_start() {
+        let (server, requests) = server();
+        assert_eq!(server.ask_recorder(Command::ReloadConfig), Ok(()));
+        assert_eq!(requests.len(), 1, "the change was forgotten");
     }
 }

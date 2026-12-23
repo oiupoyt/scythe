@@ -145,8 +145,7 @@ impl ScytheOverlayApp {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button_sized(ui, "Check for Updates", false, accent, Some(egui::vec2(130.0, 26.0))) {
-                        self.effects.run(Effect::CheckForUpdate);
-                        self.show_hud_notification("UPDATER", "Checking GitHub Releases...", ToastIcon::Info);
+                        self.check_for_updates();
                     }
                 });
             });

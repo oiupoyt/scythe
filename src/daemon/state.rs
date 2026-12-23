@@ -4,7 +4,7 @@ use crate::capture::audio::AudioLevels;
 use crate::config::ScytheConfig;
 use crate::ipc::DaemonStatus;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 /// Something that is off, or on since a point in time.
 #[derive(Default)]
@@ -35,7 +35,22 @@ fn unix_time() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// Whether the recorder takes commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Phase {
+    /// Waiting for the screen share dialog, or opening the encoder.
+    Starting,
+    Ready,
+    /// About to be replaced by a new daemon.
+    Restarting,
+}
+
+/// The answer to commands that come at the wrong moment.
+pub(super) const RESTARTING: &str = "the recorder is restarting, try again in a moment";
+
 pub(super) struct DaemonState {
+    phase: AtomicU8,
     pub(super) recording: Activity,
     pub(super) streaming: Activity,
     pub(super) replay_active: AtomicBool,
@@ -46,11 +61,24 @@ pub(super) struct DaemonState {
 impl DaemonState {
     pub(super) fn new() -> Self {
         Self {
+            phase: AtomicU8::new(Phase::Starting as u8),
             recording: Activity::default(),
             streaming: Activity::default(),
             replay_active: AtomicBool::new(false),
             audio_muted: AtomicBool::new(false),
             audio_levels: Arc::new(AudioLevels::new()),
+        }
+    }
+
+    pub(super) fn set_phase(&self, phase: Phase) {
+        self.phase.store(phase as u8, Ordering::SeqCst);
+    }
+
+    pub(super) fn phase(&self) -> Phase {
+        match self.phase.load(Ordering::SeqCst) {
+            0 => Phase::Starting,
+            1 => Phase::Ready,
+            _ => Phase::Restarting,
         }
     }
 

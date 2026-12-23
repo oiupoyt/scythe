@@ -177,10 +177,11 @@ mod tests {
         }
     }
 
+    /// Without Opus the encoder falls back to AAC, which would hide here.
     #[test]
-    fn test_opus_audio_encoder_initialization() {
-        let enc_res = AudioEncoder::new_with_codec(48000, 2, "opus");
-        assert!(enc_res.is_ok(), "Opus encoder initialization should succeed");
+    fn test_opus_is_opus() {
+        let mut encoder = AudioEncoder::new_with_codec(48000, 2, "opus").unwrap();
+        assert_eq!(encoder.codec.get().codec_id, AVCodecID::AV_CODEC_ID_OPUS);
     }
 
     #[test]

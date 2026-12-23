@@ -40,11 +40,15 @@ impl PipeWireStream {
                 let _ = connected_tx.try_send(Err(e.to_string()));
             }
         });
-        let stream = Self { frames, control, thread: Some(thread) };
+        let mut stream = Self { frames, control, thread: Some(thread) };
         match connected.recv_timeout(CONNECT_LIMIT) {
             Ok(Ok(())) => Ok(stream),
             Ok(Err(e)) => Err(format!("cannot connect to the screencast: {}", e).into()),
-            Err(_) => Err("PipeWire does not answer".into()),
+            Err(_) => {
+                // Not waited for: it may never end.
+                stream.thread = None;
+                Err("PipeWire does not answer".into())
+            }
         }
     }
 
@@ -98,11 +102,15 @@ fn run(
     let ended = mainloop.clone();
     let _listener = stream
         .add_local_listener_with_user_data(VideoInfoRaw::default())
-        .state_changed(move |_, _, _, state| {
-            if let pw::stream::StreamState::Error(e) = state {
-                eprintln!("The screencast failed: {}", e);
-                ended.quit();
+        .state_changed(move |_, _, before, now| {
+            use pw::stream::StreamState::{Error, Unconnected};
+            match now {
+                Error(e) => eprintln!("The screencast failed: {}", e),
+                // PipeWire itself is gone, or the portal ended the stream.
+                Unconnected if !matches!(before, Unconnected) => eprintln!("The screencast was disconnected"),
+                _ => return,
             }
+            ended.quit();
         })
         .param_changed(|_, format, id, param| {
             if id == spa::param::ParamType::Format.as_raw()
@@ -113,6 +121,10 @@ fn run(
         })
         .process(move |stream, format| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            // Copying a frame nobody has room for would be a waste.
+            if frames.is_full() {
+                return;
+            }
             if let Some(data) = buffer.datas_mut().first_mut()
                 && let Some(frame) = to_frame(data, format)
                 && let Err(TrySendError::Disconnected(_)) = frames.try_send(frame)

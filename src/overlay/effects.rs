@@ -51,6 +51,8 @@ pub(crate) enum Event {
     ClipDeleted(Result<String, String>),
     /// None when the dialog was cancelled.
     FolderPicked(FolderTarget, Option<String>),
+    /// The menu key was pressed again, or the session ends.
+    CloseRequested,
 }
 
 pub(crate) trait Effects {
@@ -58,7 +60,9 @@ pub(crate) trait Effects {
 }
 
 /// Runs jobs one after another on its own thread, so a reload command never
-/// overtakes the config write it announces.
+/// overtakes the config write it announces. No job may wait for the recorder
+/// to finish something: the settings behind it would be lost if the overlay
+/// was closed meanwhile.
 struct JobQueue {
     jobs: Option<Sender<Box<dyn FnOnce() + Send>>>,
     worker: JoinHandle<()>,
@@ -84,14 +88,19 @@ impl JobQueue {
     /// Takes no more jobs and waits for the queued ones, up to `limit`.
     fn finish(&mut self, limit: Duration) {
         self.jobs = None;
-        let deadline = Instant::now() + limit;
-        while !self.worker.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(std::slice::from_ref(&self.worker), limit);
     }
 }
 
-/// How long exiting waits for config writes and commands still queued.
+/// Waits until all threads have ended, up to `limit`.
+fn wait_for(threads: &[JoinHandle<()>], limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while !threads.iter().all(JoinHandle::is_finished) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// How long exiting waits for config writes, and then for files.
 const EXIT_WAIT: Duration = Duration::from_secs(3);
 
 /// The real thing. Tests use a recorder instead.
@@ -99,18 +108,26 @@ pub(crate) struct SystemEffects {
     events: Sender<Event>,
     update_status: Arc<std::sync::Mutex<UpdateStatus>>,
     queue: JobQueue,
+    /// Threads writing files.
+    writers: Vec<JoinHandle<()>>,
 }
 
 impl SystemEffects {
     pub(crate) fn new(events: Sender<Event>, update_status: Arc<std::sync::Mutex<UpdateStatus>>) -> Self {
-        Self { events, update_status, queue: JobQueue::new() }
+        Self { events, update_status, queue: JobQueue::new(), writers: Vec::new() }
     }
 
-    fn in_background(&self, work: impl FnOnce() -> Event + Send + 'static) {
+    fn in_background(&self, work: impl FnOnce() -> Event + Send + 'static) -> JoinHandle<()> {
         let events = self.events.clone();
         std::thread::spawn(move || {
             let _ = events.send(work());
-        });
+        })
+    }
+
+    /// Finishes what must not be cut off when the process ends.
+    fn finish(&mut self) {
+        self.queue.finish(EXIT_WAIT);
+        wait_for(&self.writers, EXIT_WAIT);
     }
 }
 
@@ -120,8 +137,11 @@ impl Effects for SystemEffects {
             Effect::Tell { command, title, done, icon } => {
                 let events = self.events.clone();
                 self.queue.push(move || {
-                    let result = ipc::send_command(command).map(|()| done).map_err(|e| e.to_string());
-                    let _ = events.send(Event::Told { title, result, icon });
+                    let sent = ipc::start_command(command);
+                    std::thread::spawn(move || {
+                        let result = sent.and_then(ipc::Pending::wait).map(|()| done).map_err(|e| e.to_string());
+                        let _ = events.send(Event::Told { title, result, icon });
+                    });
                 });
             }
             Effect::StartRecorder => spawn_daemon_process(),
@@ -130,8 +150,8 @@ impl Effects for SystemEffects {
                 self.queue.push(move || {
                     let _ = events.send(match ScytheConfig::update(&patch) {
                         Ok(config) => {
-                            let _ = ipc::send_command(Command::ReloadConfig);
                             apply_autostart(&patch, &config);
+                            let _ = ipc::start_command(Command::ReloadConfig);
                             Event::ConfigRead(Box::new(config))
                         }
                         Err(e) => Event::ConfigNotSaved(e.to_string()),
@@ -145,39 +165,71 @@ impl Effects for SystemEffects {
                 });
             }
             Effect::TakeScreenshot(config) => {
-                self.in_background(move || Event::ScreenshotTaken(crate::screenshot::take(&config).map(|path| file_name(&path))))
+                let writer = self.in_background(move || Event::ScreenshotTaken(crate::screenshot::take(&config).map(|path| file_name(&path))));
+                self.writers.push(writer);
             }
-            Effect::ListClips(folder) => self.in_background(move || Event::ClipsListed(scan_recordings(&folder))),
-            Effect::ProbeClip(path) => self.in_background(move || {
-                let seconds = probe_duration_sec(&path);
-                Event::ClipProbed { path, seconds }
-            }),
+            Effect::ListClips(folder) => {
+                self.in_background(move || Event::ClipsListed(scan_recordings(&folder)));
+            }
+            Effect::ProbeClip(path) => {
+                self.in_background(move || {
+                    let seconds = probe_duration_sec(&path);
+                    Event::ClipProbed { path, seconds }
+                });
+            }
             Effect::TrimClip { path, start, end } => {
-                self.in_background(move || Event::ClipTrimmed(trim_clip(&path, start, end).map(|copy| file_name(&copy))))
+                let writer = self.in_background(move || Event::ClipTrimmed(trim_clip(&path, start, end).map(|copy| file_name(&copy))));
+                self.writers.push(writer);
             }
-            Effect::DeleteClip(path) => self.in_background(move || {
-                let name = file_name(&path);
-                Event::ClipDeleted(std::fs::remove_file(&path).map(|()| name).map_err(|e| e.to_string()))
-            }),
+            Effect::DeleteClip(path) => {
+                self.in_background(move || {
+                    let name = file_name(&path);
+                    Event::ClipDeleted(std::fs::remove_file(&path).map(|()| name).map_err(|e| e.to_string()))
+                });
+            }
             Effect::PlayClip(path) => play_clip(&path),
             Effect::OpenFolder(path) => open_folder(&path),
             Effect::PickFolder { current, target } => {
-                self.in_background(move || Event::FolderPicked(target, pick_folder(&current)))
+                self.in_background(move || Event::FolderPicked(target, pick_folder(&current)));
             }
             Effect::PlayChime => play_chime(),
             Effect::CheckForUpdate => crate::updater::spawn_update_check(self.update_status.clone()),
             Effect::InstallUpdate(release) => crate::updater::spawn_auto_update(*release, self.update_status.clone()),
             Effect::Restart => {
-                self.queue.finish(EXIT_WAIT);
+                self.finish();
                 crate::updater::restart_application();
             }
             Effect::Exit => {
-                self.queue.finish(EXIT_WAIT);
+                self.finish();
                 ipc::clean_overlay_pid();
                 std::process::exit(0);
             }
         }
     }
+}
+
+/// Has the overlay close itself when it is told to, which is how the menu key
+/// closes it. Ending at once would lose what was changed in Settings.
+#[cfg(unix)]
+pub(crate) fn close_on_signal(events: Sender<Event>, ctx: egui::Context) {
+    use tokio::signal::unix::{SignalKind, signal};
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        let told = runtime.block_on(async {
+            match signal(SignalKind::terminate()) {
+                Ok(mut signal) => signal.recv().await.is_some(),
+                Err(_) => false,
+            }
+        });
+        if told {
+            let _ = events.send(Event::CloseRequested);
+            ctx.request_repaint();
+            // A compositor draws no frames for a window nobody sees, and
+            // without frames the overlay cannot react.
+            std::thread::sleep(EXIT_WAIT * 2);
+            std::process::exit(0);
+        }
+    });
 }
 
 /// Brings login autostart in line with the config when a patch changed it.

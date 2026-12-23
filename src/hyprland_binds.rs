@@ -101,13 +101,14 @@ fn set_keyword(keyword: &str, value: &str) {
 /// Whether this Hyprland takes Lua. Older ones only know keywords.
 #[cfg(unix)]
 fn speaks_lua() -> bool {
-    static LUA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LUA.get_or_init(|| {
-        Command::new("hyprctl")
-            .args(["eval", "return 1"])
-            .output()
-            .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"ok"))
-    })
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Only a yes is remembered: a no can be a Hyprland that is not up yet.
+    static LUA: AtomicBool = AtomicBool::new(false);
+    if !LUA.load(Ordering::Relaxed) {
+        let answer = Command::new("hyprctl").args(["eval", "return 1"]).output();
+        LUA.store(answer.is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"ok")), Ordering::Relaxed);
+    }
+    LUA.load(Ordering::Relaxed)
 }
 
 /// A text as a Lua string.
@@ -116,10 +117,15 @@ fn lua_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Held while binds change, so a config reload and a changed hotkey do not
-/// undo each other's half-done work.
+/// The hotkeys this process has bound. Locked while they change, so a config
+/// reload and a changed hotkey do not undo each other's half-done work.
 #[cfg(unix)]
-static BINDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static BOUND: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(unix)]
+fn bound() -> std::sync::MutexGuard<'static, Vec<String>> {
+    BOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Adds the window rules and the hotkeys to the running Hyprland.
 #[cfg(unix)]
@@ -138,12 +144,12 @@ pub fn register_hyprland_binds(config: &ScytheConfig) {
             }
         }
     }
-    let _changing = BINDS.lock();
-    bind_all(config);
+    bind_all(config, &mut bound());
 }
 
 #[cfg(unix)]
-fn bind_all(config: &ScytheConfig) {
+fn bind_all(config: &ScytheConfig, bound: &mut Vec<String>) {
+    *bound = hotkeys_of(config);
     let mut config = config.clone();
     for action in HotkeyAction::ALL {
         let hotkey = action.hotkey(&mut config).clone();
@@ -160,29 +166,25 @@ fn bind_all(config: &ScytheConfig) {
     }
 }
 
-/// Unbinds the hotkeys `new` no longer uses, then binds the ones it does.
-/// The daemon alone does this: with the overlay binding too, a key could
-/// end up unbound, or bound twice.
+/// Unbinds the hotkeys that `config` no longer uses, then binds the ones it
+/// does. The daemon alone does this: with the overlay binding too, a key
+/// could end up unbound, or bound twice.
 #[cfg(unix)]
-pub fn rebind_hyprland(old: &ScytheConfig, new: &ScytheConfig) {
+pub fn rebind_hyprland(config: &ScytheConfig) {
     if !is_hyprland() {
         return;
     }
-    let _changing = BINDS.lock();
-    for hotkey in stale_hotkeys(old, new) {
+    let mut bound = bound();
+    for hotkey in stale_hotkeys(&bound, config) {
         unbind_hotkey(&hotkey);
     }
-    bind_all(new);
+    bind_all(config, &mut bound);
 }
 
-/// Removes every hotkey from the running Hyprland.
+/// Removes every hotkey this process has bound.
 #[cfg(unix)]
-pub fn unregister_hyprland_binds(config: &ScytheConfig) {
-    if !is_hyprland() {
-        return;
-    }
-    let _changing = BINDS.lock();
-    for hotkey in bound_hotkeys(config) {
+pub fn unregister_hyprland_binds() {
+    for hotkey in bound().drain(..) {
         unbind_hotkey(&hotkey);
     }
 }
@@ -199,16 +201,15 @@ fn unbind_hotkey(hotkey: &str) {
     }
 }
 
-/// Hotkeys bound for `old` that `new` no longer uses.
+/// Bound hotkeys that `config` does not use.
 #[cfg(unix)]
-fn stale_hotkeys(old: &ScytheConfig, new: &ScytheConfig) -> Vec<String> {
-    let still_used = bound_hotkeys(new);
-    bound_hotkeys(old).into_iter().filter(|hotkey| !still_used.contains(hotkey)).collect()
+fn stale_hotkeys(bound: &[String], config: &ScytheConfig) -> Vec<String> {
+    let used = hotkeys_of(config);
+    bound.iter().filter(|hotkey| !used.contains(hotkey)).cloned().collect()
 }
 
-/// The hotkeys `bind_all` binds.
 #[cfg(unix)]
-fn bound_hotkeys(config: &ScytheConfig) -> Vec<String> {
+fn hotkeys_of(config: &ScytheConfig) -> Vec<String> {
     let mut config = config.clone();
     HotkeyAction::ALL.iter().map(|action| action.hotkey(&mut config).clone()).collect()
 }
@@ -216,9 +217,9 @@ fn bound_hotkeys(config: &ScytheConfig) -> Vec<String> {
 #[cfg(not(unix))]
 pub fn register_hyprland_binds(_config: &ScytheConfig) {}
 #[cfg(not(unix))]
-pub fn rebind_hyprland(_old: &ScytheConfig, _new: &ScytheConfig) {}
+pub fn rebind_hyprland(_config: &ScytheConfig) {}
 #[cfg(not(unix))]
-pub fn unregister_hyprland_binds(_config: &ScytheConfig) {}
+pub fn unregister_hyprland_binds() {}
 
 #[cfg(unix)]
 /// Find Hyprland socket2 for live event listening
@@ -276,8 +277,8 @@ mod tests {
         let old = ScytheConfig { menu_hotkey: "Alt+Z".into(), save_hotkey: "Alt+S".into(), ..ScytheConfig::default() };
         // The menu moves to the key that saved replays; saving gets a new one.
         let new = ScytheConfig { menu_hotkey: "Alt+S".into(), save_hotkey: "Alt+R".into(), ..old.clone() };
-        assert_eq!(stale_hotkeys(&old, &new), vec!["Alt+Z"]);
-        assert!(stale_hotkeys(&old, &old.clone()).is_empty());
+        assert_eq!(stale_hotkeys(&hotkeys_of(&old), &new), vec!["Alt+Z"]);
+        assert!(stale_hotkeys(&hotkeys_of(&old), &old).is_empty());
     }
 
     /// Hyprland 0.57 refused the rules for the overlay and notifications

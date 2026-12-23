@@ -13,9 +13,9 @@ Section
   ; This launcher is downloaded and run as scythe.exe, the same image name as the
   ; program it unpacks, so it is excluded by PID or it would terminate itself here.
   System::Call 'kernel32::GetCurrentProcessId() i .r0'
-  nsExec::Exec 'taskkill /F /FI "PID ne $0" /IM scythe.exe /T'
-  nsExec::Exec 'taskkill /F /IM scythe-ui.exe /T'
-  nsExec::Exec 'taskkill /F /IM scythe-daemon.exe /T'
+  nsExec::Exec 'taskkill /F /FI "PID ne $0" /IM scythe.exe'
+  nsExec::Exec 'taskkill /F /IM scythe-ui.exe'
+  nsExec::Exec 'taskkill /F /IM scythe-daemon.exe'
   nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon -ErrorAction SilentlyContinue | Where-Object { $$_.Id -ne $0 } | Stop-Process -Force"'
   Sleep 1500
 

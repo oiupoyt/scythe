@@ -18,7 +18,7 @@ use encoders::HardwareEncoders;
 use host::Daemon;
 use ipc_server::IpcServer;
 use recorder::{Inputs, Recorder};
-use state::DaemonState;
+use state::{DaemonState, Phase};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -59,13 +59,7 @@ async fn run() -> Outcome {
     tokio::spawn(lifecycle::shut_down_on_signal(shutdown_tx));
 
     let capture_wanted = Arc::new(AtomicBool::new(true));
-    let mut daemon = Daemon {
-        state: Arc::clone(&state),
-        capture_wanted: Arc::clone(&capture_wanted),
-        saver: replay::spawn_saver(),
-        audio_chunks,
-        audio: None,
-    };
+    let mut daemon = Daemon::new(Arc::clone(&state), Arc::clone(&capture_wanted), audio_chunks);
     let audio_running = daemon.start_audio(&config);
 
     let Some(mut source) = capture::open_source(&config).await else {
@@ -82,12 +76,21 @@ async fn run() -> Outcome {
     let recorder = std::thread::spawn(move || -> Result<(), String> {
         let encoders = HardwareEncoders::open(&config, size)?;
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
-        Recorder::new(config, Box::new(encoders), Box::new(daemon), state, audio_running, Instant::now())?.run(&inputs);
+        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, audio_running, Instant::now())?;
+        state.set_phase(Phase::Ready);
+        recorder.run(&inputs);
         Ok(())
     });
     match recorder.join() {
         Ok(result) => result.map_err(|e| format!("the recorder could not start: {}", e).into()),
         Err(_) => Err("the recorder crashed".into()),
+    }
+}
+
+/// Has a daemon that is running make way for the program now on disk.
+pub fn replace_running() {
+    if !lifecycle::restart_service() {
+        let _ = crate::ipc::send_command(crate::ipc::Command::StopDaemon);
     }
 }
 

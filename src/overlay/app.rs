@@ -61,6 +61,11 @@ pub struct ScytheOverlayApp {
     pub(crate) update_status: Arc<std::sync::Mutex<UpdateStatus>>,
     pub(crate) update_dismissed: bool,
     pub(crate) popup_do_not_ask: bool,
+    /// The user asked for updates, so the answer is shown whatever it is.
+    pub(crate) update_asked: bool,
+    /// The update status reacted to last.
+    pub(crate) update_seen: UpdateStatus,
+    pub(crate) close_requested: bool,
     pub(crate) hud_notification: Option<HudNotification>,
 
     pub(crate) events: Receiver<Event>,
@@ -69,7 +74,7 @@ pub struct ScytheOverlayApp {
 
 impl ScytheOverlayApp {
     /// The overlay as the user runs it, with its background threads.
-    pub fn new() -> Self {
+    pub fn new(ctx: &egui::Context) -> Self {
         let config = ScytheConfig::load();
         let (events_tx, events) = channel();
         let update_status = Arc::new(std::sync::Mutex::new(UpdateStatus::Idle));
@@ -78,6 +83,10 @@ impl ScytheOverlayApp {
         if config.auto_check_updates {
             effects.run(Effect::CheckForUpdate);
         }
+        #[cfg(unix)]
+        close_on_signal(events_tx.clone(), ctx.clone());
+        #[cfg(not(unix))]
+        let _ = ctx;
         spawn_status_poller(events_tx);
         Self::with(config, events, Box::new(effects), update_status)
     }
@@ -120,6 +129,9 @@ impl ScytheOverlayApp {
             update_status,
             update_dismissed: false,
             popup_do_not_ask: false,
+            update_asked: false,
+            update_seen: UpdateStatus::Idle,
+            close_requested: false,
             hud_notification: None,
             events,
             effects,
@@ -222,10 +234,14 @@ impl ScytheOverlayApp {
                     ));
                     self.list_clips();
                 }
+                Event::CloseRequested => self.close_requested = true,
                 Event::FolderPicked(target, picked) => {
                     self.folder_dialog_open = false;
-                    if let Some(folder) = picked {
-                        *target.setting(&mut self.draft) = folder;
+                    match picked {
+                        Some(folder) if self.current_view.is_settings() => *target.setting(&mut self.draft) = folder,
+                        // Settings was left while the dialog was open.
+                        Some(folder) => self.change_config(|config| *target.setting(config) = folder),
+                        None => {}
                     }
                 }
             }
@@ -285,10 +301,39 @@ impl ScytheOverlayApp {
             && self.panel_rect.width() > 10.0
             && ctx
                 .input(|i| i.pointer.interact_pos())
-                .is_some_and(|pos| !self.panel_rect.expand(6.0).contains(pos));
+                // The top bar has buttons of its own.
+                .is_some_and(|pos| pos.y > TOP_BAR_H && !self.panel_rect.expand(6.0).contains(pos));
         if escape || clicked_outside {
             self.go_back(ctx);
         }
+    }
+
+    /// Says how a check for updates or an update went.
+    fn announce_update_news(&mut self) {
+        let status = match self.update_status.lock() {
+            Ok(status) if *status != self.update_seen => status.clone(),
+            _ => return,
+        };
+        let was_updating = matches!(self.update_seen, UpdateStatus::Updating { .. });
+        match &status {
+            UpdateStatus::Failed(why) if was_updating || self.update_asked => {
+                self.show_hud_notification("UPDATER", why, ToastIcon::Error);
+            }
+            UpdateStatus::UpToDate { version } if self.update_asked => {
+                self.show_hud_notification("UPDATER", &format!("v{} is the latest version", version), ToastIcon::Info);
+            }
+            _ => {}
+        }
+        self.update_seen = status;
+    }
+
+    /// Looks for updates because the user wants to know.
+    pub(crate) fn check_for_updates(&mut self) {
+        self.update_asked = true;
+        self.update_dismissed = false;
+        self.update_seen = UpdateStatus::Checking;
+        self.effects.run(Effect::CheckForUpdate);
+        self.show_hud_notification("UPDATER", "Looking for a new version...", ToastIcon::Info);
     }
 
     /// Reads key presses for the hotkey being changed.
@@ -322,6 +367,11 @@ impl ScytheOverlayApp {
     pub(crate) fn frame(&mut self, ctx: &egui::Context) {
         self.ensure_textures(ctx);
         self.handle_events(ctx.input(|i| i.time));
+        self.announce_update_news();
+        // The window can be closed by the compositor as well.
+        if std::mem::take(&mut self.close_requested) || ctx.input(|i| i.viewport().close_requested()) {
+            self.close(ctx);
+        }
         self.mic_vu = (self.mic_vu * 0.94).max(0.0);
         self.sys_vu = (self.sys_vu * 0.94).max(0.0);
         if self.monospace_shown != self.draft.use_monospace_font {
@@ -467,7 +517,7 @@ pub fn run_egui_overlay() {
         Box::new(|cc| {
             let cfg = ScytheConfig::load();
             setup_custom_fonts(&cc.egui_ctx, cfg.use_monospace_font);
-            Ok(Box::new(ScytheOverlayApp::new()))
+            Ok(Box::new(ScytheOverlayApp::new(&cc.egui_ctx)))
         }),
     );
 

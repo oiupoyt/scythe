@@ -73,6 +73,9 @@ pub fn act(action: HotkeyAction) -> Outcome {
     }
 }
 
+/// How long an overlay may take to save its settings before it is ended.
+const OVERLAY_CLOSES_IN: Duration = Duration::from_secs(7);
+
 /// Two triggers for one key press can arrive together. An overlay younger
 /// than this is that same press, not a request to close it.
 const JUST_OPENED: Duration = Duration::from_millis(400);
@@ -84,7 +87,7 @@ fn toggle_overlay() {
         return;
     }
     if let Some(open) = pidfile::other_owner(&path) {
-        pidfile::end(open, Duration::from_millis(150));
+        pidfile::end(open, OVERLAY_CLOSES_IN);
         let _ = std::fs::remove_file(&path);
         return;
     }

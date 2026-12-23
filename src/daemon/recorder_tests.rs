@@ -4,20 +4,20 @@ use super::*;
 use crate::muxer::StreamParams;
 use crate::muxer::testing::{packet, params};
 use crossbeam_channel::{bounded, unbounded};
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 
 /// Everything the recorder did, in order.
 #[derive(Clone, Default)]
-struct Log(Rc<RefCell<Vec<String>>>);
+struct Log(Arc<Mutex<Vec<String>>>);
 
 impl Log {
     fn add(&self, entry: impl Into<String>) {
-        self.0.borrow_mut().push(entry.into());
+        self.0.lock().unwrap().push(entry.into());
     }
 
     fn take(&self) -> Vec<String> {
-        self.0.take()
+        std::mem::take(&mut self.0.lock().unwrap())
     }
 }
 
@@ -93,6 +93,7 @@ struct World {
     open_error: Option<String>,
     write_error: Option<String>,
     encode_error: Option<String>,
+    audio_lost: Arc<AtomicBool>,
 }
 
 impl Host for World {
@@ -101,6 +102,19 @@ impl Host for World {
             Some(e) => Err(e.clone()),
             None => Ok(Box::new(FakeFile { log: self.log.clone(), write_error: self.write_error.clone() })),
         }
+    }
+
+    fn finish_recording(&mut self, mut file: Box<dyn PacketSink>, error: Option<String>, reply: Option<Sender<Reply>>) {
+        let finished = file.finish();
+        answer(reply, error.map_or(finished, Err));
+    }
+
+    fn wait_for_files(&mut self) {
+        self.log.add("wait for files");
+    }
+
+    fn audio_lost(&self) -> bool {
+        self.audio_lost.load(Ordering::SeqCst)
     }
 
     fn save_replay(&mut self, job: SaveJob) {
@@ -123,7 +137,7 @@ impl Host for World {
 
     fn notify(&mut self, _title: &str, _text: &str, _icon: ToastIcon) {}
 
-    fn rebind_hotkeys(&mut self, _old: &ScytheConfig, _new: &ScytheConfig) {
+    fn rebind_hotkeys(&mut self, _config: &ScytheConfig) {
         self.log.add("rebind");
     }
 
@@ -135,10 +149,10 @@ impl Host for World {
 struct Bench {
     recorder: Recorder,
     log: Log,
+    inputs: Inputs,
     audio_tx: Sender<Vec<f32>>,
-    audio: Receiver<Vec<f32>>,
     frames_tx: Sender<Frame>,
-    frames: Receiver<Frame>,
+    requests_tx: Sender<Request>,
     start: Instant,
 }
 
@@ -154,13 +168,17 @@ impl Bench {
             Box::new(encoders),
             Box::new(world),
             Arc::new(DaemonState::new()),
+            (1, 1),
             true,
             start,
         )
         .unwrap();
         let (audio_tx, audio) = unbounded();
         let (frames_tx, frames) = unbounded();
-        Self { recorder, log, audio_tx, audio, frames_tx, frames, start }
+        let (requests_tx, requests) = unbounded();
+        let (_, shutdown) = bounded(1);
+        let inputs = Inputs { shutdown, requests, audio, frames };
+        Self { recorder, log, inputs, audio_tx, frames_tx, requests_tx, start }
     }
 
     fn at(&self, ms: u64) -> Instant {
@@ -170,20 +188,20 @@ impl Bench {
     /// One pass of the loop, with the ticker as what woke it.
     fn tick(&mut self, ms: u64) {
         let now = self.at(ms);
-        self.recorder.take_audio(&self.audio, now);
-        self.recorder.update_capture(&self.frames, now);
+        self.recorder.begin_pass(&self.inputs, now);
         self.recorder.tick(now);
     }
 
     fn frame(&mut self, value: u8, ms: u64) {
         let now = self.at(ms);
-        self.recorder.frame_arrived(raw(value), now);
+        assert!(matches!(self.recorder.frame_arrived(raw(value), now), After::GoOn));
     }
 
     fn ask(&mut self, command: Command, ms: u64) -> Receiver<Reply> {
         let (reply, answer) = bounded(1);
         let now = self.at(ms);
-        assert!(self.recorder.handle(Request { command, reply: Some(reply) }, &self.audio, now));
+        let after = self.recorder.handle(Request { command, reply: Some(reply) }, &self.inputs.audio, now);
+        assert!(matches!(after, After::GoOn));
         answer
     }
 
@@ -238,7 +256,7 @@ fn test_every_pass_takes_all_queued_sound() {
         bench.chunk();
     }
     bench.tick(1200);
-    assert!(bench.audio.is_empty());
+    assert!(bench.inputs.audio.is_empty());
 }
 
 /// "Recording started" and "Recording saved" were shown whatever happened.
@@ -369,10 +387,16 @@ fn test_frames_keep_the_configured_rate_and_are_all_new() {
     assert!((45..=52).contains(&repeats), "{} repeats in 1 s at 50 fps", repeats);
 }
 
+/// Applies a config. Returns whether the daemon goes on.
 fn reload(bench: &mut Bench, config: ScytheConfig) -> bool {
-    let now = bench.at(3000);
-    let audio = bench.audio.clone();
-    bench.recorder.apply_config(config, None, &audio, now)
+    match bench.recorder.apply_config(config, None) {
+        After::GoOn => true,
+        After::Replace(new) => {
+            let now = bench.at(3000);
+            bench.recorder.replace_daemon(&new, &bench.inputs, now);
+            false
+        }
+    }
 }
 
 /// Every reload restarted audio capture, which left a gap in a running
@@ -401,7 +425,7 @@ fn test_a_change_the_encoder_cannot_follow_restarts_the_daemon() {
     let (mut bench, _) = recording(World::default());
     bench.log.take();
     assert!(!reload(&mut bench, ScytheConfig { fps: 30, ..no_replay() }));
-    assert_eq!(bench.log.take(), ["finish", "restart daemon"]);
+    assert_eq!(bench.log.take(), ["finish", "wait for files", "restart daemon"]);
 }
 
 /// Sound carries on at the time it was captured after capture restarted.
@@ -415,4 +439,41 @@ fn test_sound_keeps_its_place_after_a_reload() {
     bench.recorder.audio_arrived(vec![0.0; CHUNK * 2], now);
     let last = bench.recorder.replay.content().pop().unwrap();
     assert_eq!(last.pts(), 21 * 48_000 - CHUNK as i64);
+}
+
+/// Requests still queued went down with the old daemon, and the client was
+/// told that they had worked.
+#[test]
+fn test_requests_queued_behind_a_restart_are_turned_away() {
+    let mut bench = Bench::new(no_replay(), World::default());
+    let (reply, answer) = bounded(1);
+    bench.requests_tx.send(Request { command: Command::StartRecording, reply: Some(reply) }).unwrap();
+    assert!(!reload(&mut bench, ScytheConfig { fps: 30, ..no_replay() }));
+    assert_eq!(answer.try_recv(), Ok(Err(RESTARTING.to_string())));
+    assert_eq!(bench.recorder.state.phase(), Phase::Restarting);
+}
+
+/// After a change of resolution every frame was refused, for good.
+#[test]
+fn test_another_screen_size_takes_a_new_daemon() {
+    let mut bench = Bench::new(no_replay(), World::default());
+    let now = bench.at(1000);
+    let wider = Frame::Raw { data: Arc::new(vec![0; 8]), width: 2, height: 1, stride: 8 };
+    assert!(matches!(bench.recorder.frame_arrived(wider, now), After::Replace(_)));
+}
+
+/// When the sound server restarted, everything recorded later was silent.
+#[test]
+fn test_lost_sound_is_started_again_less_and_less_often() {
+    let world = World::default();
+    let lost = world.audio_lost.clone();
+    let mut bench = Bench::new(no_replay(), world);
+    bench.tick(2500);
+    bench.log.take();
+    lost.store(true, Ordering::SeqCst);
+    for second in 3..60 {
+        bench.tick(second * 1000);
+    }
+    let tries = bench.log.take().iter().filter(|entry| *entry == "restart audio").count();
+    assert!((3..=6).contains(&tries), "{} tries in a minute", tries);
 }

@@ -396,7 +396,7 @@ fn update_from_tarball(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) ->
 
     // Replace the file the running program resolves to: scythe-ui and
     // scythe-daemon are links to it and follow.
-    let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| format!("Cannot find the running program: {}", e))?;
+    let exe = std::fs::canonicalize(crate::platform::program()).map_err(|e| format!("Cannot find the running program: {}", e))?;
     say(status, info, &format!("Installing to {}...", exe.display()));
     let staged = exe.with_extension("new");
     std::fs::copy(&new, &staged).map_err(|e| format!("Cannot write {}: {}", staged.display(), e))?;
@@ -454,7 +454,19 @@ fn program_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
             }
         }
     }
+    found.sort();
     found
+}
+
+/// A name to move an old file to. The last update's old files may still be
+/// running, and Windows does not let go of those.
+#[cfg(any(target_os = "windows", test))]
+fn name_for_old(target: &std::path::Path) -> std::path::PathBuf {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    (0..)
+        .map(|n| target.with_file_name(if n == 0 { format!("{}.old", name) } else { format!("{}.old{}", name, n) }))
+        .find(|old| std::fs::remove_file(old).is_ok() || !old.exists())
+        .unwrap_or_default()
 }
 
 /// Replaces the program files in `install_dir` with the ones below `new`.
@@ -472,13 +484,8 @@ fn replace_program_files(new: &std::path::Path, install_dir: &std::path::Path) -
     // (installed file, its old version if there was one)
     let mut done: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> = Vec::new();
     for file in &files {
-        let name = file.file_name().unwrap_or_default();
-        let target = install_dir.join(name);
-        let mut old_name = name.to_os_string();
-        old_name.push(".old");
-        let old = install_dir.join(old_name);
-
-        let _ = std::fs::remove_file(&old);
+        let target = install_dir.join(file.file_name().unwrap_or_default());
+        let old = name_for_old(&target);
         let moved = if target.exists() { std::fs::rename(&target, &old).map(|()| Some(old)) } else { Ok(None) };
         let result = moved.and_then(|old| {
             done.push((target.clone(), old));
@@ -497,8 +504,18 @@ fn replace_program_files(new: &std::path::Path, install_dir: &std::path::Path) -
     Ok(files.len())
 }
 
-pub fn restart_application() {
-    let _ = crate::platform::self_command().spawn();
+/// Starts the new version after an update and ends this process.
+pub fn restart_application() -> ! {
+    crate::daemon::replace_running();
+    // This process still counts as the open overlay, which the new one
+    // would close.
+    crate::ipc::clean_overlay_pid();
+    // The path of the running program is inside the old image.
+    let mut cmd = match std::env::var_os("APPIMAGE") {
+        Some(image) => std::process::Command::new(image),
+        None => crate::platform::self_command(),
+    };
+    crate::platform::spawn_detached(&mut cmd);
     std::process::exit(0);
 }
 
@@ -601,12 +618,13 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  scythe-x86_64.
 
     /// A file that could not be replaced was skipped and the update called
     /// done, which left a mix of two versions.
+    #[cfg(unix)]
     #[test]
     fn test_a_failed_update_puts_the_old_version_back() {
-        let new = folder("new-bad", &[("a.exe", "2"), ("b.dll", "2")]);
+        let new = folder("new-bad", &[("a.exe", "2")]);
+        // The second file cannot be read.
+        std::os::unix::fs::symlink("nowhere", new.join("b.dll")).unwrap();
         let installed = folder("installed-bad", &[("a.exe", "1"), ("b.dll", "1")]);
-        // One old copy cannot be moved aside: its name is taken by a folder.
-        std::fs::create_dir_all(installed.join("b.dll.old").join("in the way")).unwrap();
         let result = replace_program_files(&new, &installed);
         let read = |name: &str| std::fs::read_to_string(installed.join(name)).unwrap_or_default();
         let after = [read("a.exe"), read("b.dll")];
@@ -614,6 +632,18 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  scythe-x86_64.
         std::fs::remove_dir_all(&installed).unwrap();
         assert!(result.is_err(), "a failed update was reported as done");
         assert_eq!(after, ["1", "1"], "two versions are mixed");
+    }
+
+    #[test]
+    fn test_old_files_still_in_use_do_not_stop_the_next_update() {
+        let new = folder("new-again", &[("a.exe", "2")]);
+        // Stands for a file that cannot be deleted.
+        let installed = folder("installed-again", &[("a.exe", "1"), ("a.exe.old/in use", "0")]);
+        let result = replace_program_files(&new, &installed);
+        let after = std::fs::read_to_string(installed.join("a.exe")).unwrap_or_default();
+        std::fs::remove_dir_all(&new).unwrap();
+        std::fs::remove_dir_all(&installed).unwrap();
+        assert_eq!((result, after.as_str()), (Ok(1), "2"));
     }
 
     #[cfg(unix)]

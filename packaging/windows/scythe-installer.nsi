@@ -28,10 +28,11 @@ RequestExecutionLevel user
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Scythe" SecMain
-  ; Terminate any running instances so locked executables and DLLs can be updated cleanly
-  nsExec::Exec 'taskkill /F /IM scythe.exe /T'
-  nsExec::Exec 'taskkill /F /IM scythe-ui.exe /T'
-  nsExec::Exec 'taskkill /F /IM scythe-daemon.exe /T'
+  ; Terminate any running instances so locked executables and DLLs can be updated cleanly.
+  ; Not with /T, which also ends what they started: an update starts this installer.
+  nsExec::Exec 'taskkill /F /IM scythe.exe'
+  nsExec::Exec 'taskkill /F /IM scythe-ui.exe'
+  nsExec::Exec 'taskkill /F /IM scythe-daemon.exe'
   nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon -ErrorAction SilentlyContinue | Stop-Process -Force"'
   Sleep 1500
 
@@ -51,12 +52,16 @@ Section "Scythe" SecMain
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\scythe" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\scythe" "DisplayIcon" "$INSTDIR\scythe.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\scythe" "Publisher" "oiupoyt"
+
+  ; An update from inside Scythe runs silently; bring Scythe back afterwards.
+  IfSilent 0 +2
+    Exec '"$INSTDIR\scythe.exe" --menu'
 SectionEnd
 
 Section "Uninstall"
-  nsExec::Exec 'taskkill /F /IM scythe.exe /T'
-  nsExec::Exec 'taskkill /F /IM scythe-ui.exe /T'
-  nsExec::Exec 'taskkill /F /IM scythe-daemon.exe /T'
+  nsExec::Exec 'taskkill /F /IM scythe.exe'
+  nsExec::Exec 'taskkill /F /IM scythe-ui.exe'
+  nsExec::Exec 'taskkill /F /IM scythe-daemon.exe'
   nsExec::Exec 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name scythe, scythe-ui, scythe-daemon -ErrorAction SilentlyContinue | Stop-Process -Force"'
   Sleep 1500
 

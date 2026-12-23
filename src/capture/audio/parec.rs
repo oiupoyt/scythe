@@ -7,6 +7,8 @@ use crossbeam_channel::Sender;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// What the system plays.
 pub(super) const SYSTEM: &str = "@DEFAULT_MONITOR@";
@@ -17,21 +19,43 @@ const PAIR: usize = 8;
 
 /// Whether parec is installed and has a sound server to talk to.
 pub(super) fn works() -> bool {
-    let runs = |program: &str, argument: &str| {
-        let mut cmd = Command::new(program);
-        cmd.arg(argument).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        cmd.status().is_ok_and(|status| status.success())
-    };
     runs("parec", "--version") && runs("pactl", "info")
 }
 
+/// Runs a program and returns whether it succeeded. The recorder waits for
+/// this, so one that hangs is ended.
+fn runs(program: &str, argument: &str) -> bool {
+    let started = Command::new(program).arg(argument).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = started else { return false };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return status.success();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
 /// A running parec. It ends when this is dropped.
-pub(super) struct Recording(Child);
+pub(super) struct Recording {
+    process: Child,
+    ended: Arc<AtomicBool>,
+}
+
+impl Recording {
+    /// Whether parec has ended by itself, as it does with the sound server.
+    pub(super) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+}
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }
 
@@ -44,7 +68,8 @@ pub(super) fn start(device: &str, source: Source, gain: f32, levels: Arc<AudioLe
         .spawn()?;
     let stdout = child.stdout.take();
     // From here on it is ended if anything goes wrong.
-    let recording = Recording(child);
+    let ended = Arc::new(AtomicBool::new(false));
+    let recording = Recording { process: child, ended: ended.clone() };
     let mut stdout = stdout.ok_or("parec has no output")?;
     std::thread::spawn(move || {
         let mut pending = Vec::with_capacity(8192);
@@ -57,9 +82,10 @@ pub(super) fn start(device: &str, source: Source, gain: f32, levels: Arc<AudioLe
             }
             levels.update(source, &samples);
             if out.send(samples).is_err() {
-                return;
+                break;
             }
         }
+        ended.store(true, Ordering::Relaxed);
     });
     Ok(recording)
 }

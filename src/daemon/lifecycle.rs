@@ -24,7 +24,7 @@ fn wait_for_shutdown_ack(ack: &Receiver<()>, limit: Duration) -> bool {
 /// Used by StopDaemon, SIGINT and SIGTERM.
 pub(super) fn shut_down(recorder: &ShutdownSender, reason: &str) -> ! {
     println!("{}: finalizing recordings before exit...", reason);
-    crate::hyprland_binds::unregister_hyprland_binds(&ScytheConfig::load());
+    crate::hyprland_binds::unregister_hyprland_binds();
     let (ack_tx, ack_rx) = bounded(1);
     if recorder.send(ack_tx).is_err() || !wait_for_shutdown_ack(&ack_rx, SHUTDOWN_FINALIZE_LIMIT) {
         eprintln!("Recorder did not confirm finalize within {:?}; exiting anyway.", SHUTDOWN_FINALIZE_LIMIT);
@@ -87,9 +87,9 @@ pub(super) fn restart() -> ! {
     std::process::exit(0);
 }
 
-/// Has systemd do it, if this daemon is its service.
+/// Has systemd restart the daemon, if it runs as a service.
 #[cfg(unix)]
-fn restart_service() -> bool {
+pub(super) fn restart_service() -> bool {
     let systemctl = |args: &[&str]| {
         let mut cmd = std::process::Command::new("systemctl");
         cmd.arg("--user").args(args);
@@ -104,7 +104,7 @@ fn restart_service() -> bool {
 }
 
 #[cfg(not(unix))]
-fn restart_service() -> bool {
+pub(super) fn restart_service() -> bool {
     false
 }
 

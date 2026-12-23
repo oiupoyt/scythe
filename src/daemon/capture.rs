@@ -93,11 +93,20 @@ fn worth_retrying(error: &str) -> bool {
 /// The first frame, which decides the size to encode at. Black 1080p if none
 /// comes.
 pub(super) fn first_frame(source: &mut dyn FrameSource) -> Frame {
-    source.next_frame_timeout(FIRST_FRAME_WAIT).unwrap_or_else(|_| {
-        let (width, height) = (1920u32, 1080u32);
-        let pixels = [0, 0, 0, 255].repeat((width * height) as usize);
-        Frame::Raw { data: Arc::new(pixels), width, height, stride: width * 4 }
-    })
+    let deadline = std::time::Instant::now() + FIRST_FRAME_WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if let Ok(frame) = source.next_frame_timeout(left) {
+            return frame;
+        }
+        // A screencast that had to be opened again says so before the limit.
+        if left.is_zero() {
+            break;
+        }
+    }
+    let (width, height) = (1920u32, 1080u32);
+    let pixels = [0, 0, 0, 255].repeat((width * height) as usize);
+    Frame::Raw { data: Arc::new(pixels), width, height, stride: width * 4 }
 }
 
 pub(super) fn frame_size(frame: &Frame) -> (u32, u32) {

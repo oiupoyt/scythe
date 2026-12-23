@@ -113,7 +113,6 @@ Packets are framed with a 4-byte little-endian length prefix followed by JSON-se
   - `SaveReplay`: Drains the circular buffer and muxes an MP4 replay.
   - `StartRecording` / `StopRecording` / `ToggleRecording`: Controls manual recording.
   - `StartStreaming` / `StopStreaming` / `ToggleStreaming`: Controls RTMP broadcasting.
-  - `ToggleAudio`: Toggles microphone/system audio mute state.
   - `CycleAudioMode`: Cycles through System -> Mic -> Both -> Muted.
   - `ToggleCursor`: Inverts cursor visibility state and triggers capture synchronization.
   - `ShowOverlay`: Opens the HUD overlay via the daemon if it is not already running (`scythe --show-overlay`). Distinct from `--menu`, which toggles an already-open overlay closed.

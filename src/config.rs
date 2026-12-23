@@ -308,13 +308,27 @@ impl ScytheConfig {
         default_cfg
     }
 
+    /// Reads the config file. Unlike `load`, this says so when there is a
+    /// mistake in it, instead of going on with the defaults.
+    pub fn read() -> Result<Self, String> {
+        Self::read_file(&Self::config_path())
+    }
+
+    fn read_file(path: &std::path::Path) -> Result<Self, String> {
+        match Self::read_primary(path) {
+            Some(config) => Ok(config),
+            None if path.exists() => Err(format!("{} has an error in it. Fix or delete it first.", path.display())),
+            None => Ok(Self::default()),
+        }
+    }
+
     /// Reads and parses the primary config file, if it exists and is valid.
     fn read_primary(path: &std::path::Path) -> Option<Self> {
         let content = fs::read_to_string(path).ok()?;
         let mut cfg = serde_json::from_str::<Self>(&content).ok()?;
-        if cfg.autostart && !cfg.autostart_replay {
-            cfg.autostart_replay = true;
-        }
+        // The old name of autostart_replay. Left on, it would undo turning
+        // autostart_replay off.
+        cfg.autostart_replay |= std::mem::take(&mut cfg.autostart);
         cfg.fps = cfg.fps.clamp(MIN_FPS, MAX_FPS);
         Some(cfg)
     }
@@ -336,13 +350,7 @@ impl ScytheConfig {
     }
 
     fn update_file(path: &std::path::Path, patch: &ConfigPatch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let current = match Self::read_primary(path) {
-            Some(config) => config,
-            None if path.exists() => {
-                return Err(format!("{} has an error in it. Fix or delete it first.", path.display()).into());
-            }
-            None => Self::default(),
-        };
+        let current = Self::read_file(path)?;
         let config = patch.apply_to(&current);
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;

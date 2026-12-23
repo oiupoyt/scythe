@@ -18,6 +18,13 @@
 - Notifications in their own window were cut off at the right and bottom.
 - The menu key could close another program that had been given the process id of an overlay that had crashed.
 - A config file with a mistake in it is no longer written over.
+- Clicking Back in the overlay went back and closed it at the same time.
+- Pressing the menu key while Settings is open keeps your changes.
+- Recording keeps working after the screen resolution changes.
+- Sound comes back by itself after the sound server restarts.
+- A replay that is still being written is finished before Scythe restarts or quits.
+- "Restart Now" after an update really starts the new version, and a failed update says why.
+- On Windows, the installer no longer ends itself during an update from inside Scythe.
 - "Saved" and "Recording started" are only said once they are true. If saving fails, the notification says why.
 - Changing a setting that has nothing to do with sound no longer leaves a gap in a running recording.
 - Stopping a livestream and starting another one right away could end the new one.

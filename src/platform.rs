@@ -15,13 +15,23 @@ pub fn no_window(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// A command that runs this same executable. Falls back to `scythe` on
-/// PATH when the running executable cannot be found.
+/// Where the running program is on disk.
+pub fn program() -> std::path::PathBuf {
+    let Ok(program) = std::env::current_exe() else { return "scythe".into() };
+    replaced_by(&program).unwrap_or(program)
+}
+
+/// Linux names a program whose file was replaced, as an update does,
+/// "/path/scythe (deleted)". The new file is at the old path.
+fn replaced_by(program: &std::path::Path) -> Option<std::path::PathBuf> {
+    let path = program.to_str()?.strip_suffix(" (deleted)")?;
+    (!program.exists()).then(|| path.into())
+}
+
+/// A command that runs this same program. Falls back to `scythe` on PATH
+/// when it cannot be found.
 pub fn self_command() -> Command {
-    let mut cmd = match std::env::current_exe() {
-        Ok(exe) => Command::new(exe),
-        Err(_) => Command::new("scythe"),
-    };
+    let mut cmd = Command::new(program());
     no_window(&mut cmd);
     cmd
 }
@@ -66,6 +76,15 @@ mod tests {
         let exe = std::env::current_exe().expect("current_exe");
         assert_eq!(cmd.get_program(), exe.as_os_str());
         assert_eq!(cmd.get_args().count(), 0, "self_command adds arguments of its own");
+    }
+
+    /// After an update nothing could be started any more: no overlay, no
+    /// notification, and no new daemon after a change of frame rate.
+    #[test]
+    fn test_a_replaced_program_is_found_at_its_old_path() {
+        let updated = std::path::Path::new("/nowhere/bin/scythe (deleted)");
+        assert_eq!(replaced_by(updated), Some("/nowhere/bin/scythe".into()));
+        assert_eq!(replaced_by(std::path::Path::new("/nowhere/bin/scythe")), None);
     }
 
     #[test]

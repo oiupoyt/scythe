@@ -5,7 +5,7 @@ use crate::config::ScytheConfig;
 use crate::ipc::Reply;
 use crate::muxer::{Muxer, StreamParams, TimeBases, micros};
 use crate::ring::Packet;
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_channel::Sender;
 use ringbuf::HeapRb;
 use ringbuf::traits::{Consumer, Observer, RingBuffer};
 
@@ -156,34 +156,28 @@ pub(super) struct SaveJob {
     pub(super) reply: Option<Sender<Reply>>,
 }
 
-/// Starts the thread that writes replays, so encoding goes on meanwhile.
-pub(super) fn spawn_saver() -> Sender<SaveJob> {
-    let (jobs, queue): (_, Receiver<SaveJob>) = bounded(4);
-    std::thread::spawn(move || {
-        for job in queue {
-            let result = save(&job);
-            match &result {
-                Ok(path) => println!("Replay saved to {}", path),
-                Err(e) => eprintln!("Replay not saved: {}", e),
-            }
-            if let Some(reply) = &job.reply {
-                let _ = reply.send(result.map(|_| ()));
-            }
-            drop(job);
-            super::trim_memory();
+impl SaveJob {
+    /// Writes the file and answers.
+    pub(super) fn run(self) {
+        let result = self.write();
+        match &result {
+            Ok(path) => println!("Replay saved to {}", path),
+            Err(e) => eprintln!("Replay not saved: {}", e),
         }
-    });
-    jobs
-}
+        if let Some(reply) = &self.reply {
+            let _ = reply.send(result.map(|_| ()));
+        }
+    }
 
-fn save(job: &SaveJob) -> Result<String, String> {
-    let packets = cut(&job.packets, job.params.time_bases()).ok_or("nothing has been captured yet")?;
-    let path = job.config.resolve_save_path(&ScytheConfig::format_video_filename("Replay", "mp4"));
-    let mut file = Muxer::new(&path, &job.params)?;
-    let written = packets.iter().try_for_each(|packet| file.write_packet(packet));
-    // Finished either way: what was written up to an error can be played.
-    let finished = file.finalize();
-    written.and(finished).map(|()| path)
+    fn write(&self) -> Result<String, String> {
+        let packets = cut(&self.packets, self.params.time_bases()).ok_or("nothing has been captured yet")?;
+        let path = self.config.resolve_save_path(&ScytheConfig::format_video_filename("Replay", "mp4"));
+        let mut file = Muxer::new(&path, &self.params)?;
+        let written = packets.iter().try_for_each(|packet| file.write_packet(packet));
+        // Finished either way: what was written up to an error can be played.
+        let finished = file.finalize();
+        written.and(finished).map(|()| path)
+    }
 }
 
 #[cfg(test)]

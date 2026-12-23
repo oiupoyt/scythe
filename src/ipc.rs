@@ -35,7 +35,6 @@ pub enum Command {
     StartStreaming,
     StopStreaming,
     ToggleStreaming,
-    ToggleAudio,
     CycleAudioMode,
     ToggleCursor,
     ReloadConfig,
@@ -130,8 +129,8 @@ type Connection = std::net::TcpStream;
 
 type IpcResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// How long a command may take. Saving a long replay takes seconds.
-const COMMAND_LIMIT: Duration = Duration::from_secs(30);
+/// How long a command may take. The daemon gives up first.
+const COMMAND_LIMIT: Duration = Duration::from_secs(310);
 const STATUS_LIMIT: Duration = Duration::from_millis(600);
 /// A daemon that is being replaced is away for a moment.
 const ATTEMPTS: u32 = 3;
@@ -163,8 +162,15 @@ fn send(connection: &mut Connection, command: &Command, answer_limit: Duration) 
     write_frame(connection, &serde_json::to_vec(command)?)
 }
 
-/// Has the daemon carry out a command and waits until it has.
-pub fn send_command(command: Command) -> IpcResult<()> {
+/// A command the daemon has been given.
+pub struct Pending {
+    connection: Connection,
+    /// The daemon ends without an answer, as asked.
+    stops_daemon: bool,
+}
+
+/// Gives the daemon a command, without waiting until it is carried out.
+pub fn start_command(command: Command) -> IpcResult<Pending> {
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(RETRY_AFTER);
@@ -172,21 +178,38 @@ pub fn send_command(command: Command) -> IpcResult<()> {
         if let Ok(mut connection) = connect()
             && send(&mut connection, &command, COMMAND_LIMIT).is_ok()
         {
-            return read_reply(&mut connection).map_err(Into::into);
+            return Ok(Pending { connection, stops_daemon: command == Command::StopDaemon });
         }
     }
     Err("the recorder is not running".into())
 }
 
-/// The answer to a command. A daemon from before there were answers, or one
-/// that is stopping, just closes the connection; the command was taken.
-fn read_reply(connection: &mut impl std::io::Read) -> Reply {
-    match read_frame(connection) {
-        Ok(answer) => serde_json::from_slice(&answer).unwrap_or(Ok(())),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-            Err("the recorder did not answer in time".to_string())
+impl Pending {
+    /// Waits until the command has been carried out.
+    pub fn wait(mut self) -> IpcResult<()> {
+        match read_reply(&mut self.connection) {
+            Some(reply) => reply.map_err(Into::into),
+            None if self.stops_daemon => Ok(()),
+            // Daemons from before there were answers just close the
+            // connection. One that is gone did not do what it was asked.
+            None => query_status().map(|_| ()).map_err(|_| "the recorder has stopped".into()),
         }
-        Err(_) => Ok(()),
+    }
+}
+
+/// Has the daemon carry out a command and waits until it has.
+pub fn send_command(command: Command) -> IpcResult<()> {
+    start_command(command)?.wait()
+}
+
+/// The answer to a command. None if the connection was closed without one.
+fn read_reply(connection: &mut impl std::io::Read) -> Option<Reply> {
+    match read_frame(connection) {
+        Ok(answer) => Some(serde_json::from_slice(&answer).unwrap_or(Ok(()))),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+            Some(Err("the recorder did not answer in time".to_string()))
+        }
+        Err(_) => None,
     }
 }
 
@@ -354,7 +377,7 @@ mod tests {
         assert_eq!(runtime_dir_from(None, 1000), std::path::PathBuf::from("/run/user/1000"));
     }
 
-    fn reply_to(wire: &[u8]) -> Reply {
+    fn reply_to(wire: &[u8]) -> Option<Reply> {
         read_reply(&mut std::io::Cursor::new(wire.to_vec()))
     }
 
@@ -363,15 +386,14 @@ mod tests {
         let mut wire = Vec::new();
         let sent: Reply = Err("the disk is full".into());
         write_frame(&mut wire, &serde_json::to_vec(&sent).unwrap()).unwrap();
-        assert_eq!(reply_to(&wire), sent);
+        assert_eq!(reply_to(&wire), Some(sent));
     }
 
-    /// During an update a new command line can talk to an old daemon, which
-    /// closes the connection without an answer.
     #[test]
-    fn test_a_daemon_that_does_not_answer_took_the_command() {
-        assert_eq!(reply_to(b""), Ok(()));
+    fn test_a_closed_connection_is_not_an_answer() {
+        assert_eq!(reply_to(b""), None);
     }
+
 
     /// An empty XDG_RUNTIME_DIR used to give /scythe.sock, which fails to
     /// bind. Joining onto an empty path gives a path relative to the working

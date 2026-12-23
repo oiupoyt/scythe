@@ -16,6 +16,10 @@ pub fn run() -> client::Outcome {
         None => return Ok(()),
     };
 
+    if crate::hyprland_binds::is_hyprland() {
+        println!("On Hyprland the recorder binds the hotkeys; there is nothing to do here.");
+        return Ok(());
+    }
     let mut config = ScytheConfig::load();
     announce_session(&config);
     let manager = match GlobalHotKeyManager::new() {
@@ -58,10 +62,7 @@ pub fn run() -> client::Outcome {
 
 fn announce_session(config: &ScytheConfig) {
     let wayland = std::env::var("XDG_SESSION_TYPE").is_ok_and(|session| session.eq_ignore_ascii_case("wayland"));
-    if crate::hyprland_binds::is_hyprland() {
-        crate::hyprland_binds::register_hyprland_binds(config);
-        crate::hyprland_binds::spawn_hyprland_reload_watcher();
-    } else if wayland {
+    if wayland {
         println!("This compositor may not allow global hotkeys. Bind `scythe --menu` and `scythe --save` in its settings.");
     }
     println!("Listening for global hotkeys (overlay: {}, replay: {}, record: {})", config.menu_hotkey, config.save_hotkey, config.record_hotkey);
@@ -72,10 +73,6 @@ fn announce_session(config: &ScytheConfig) {
 fn register(manager: &GlobalHotKeyManager, config: &mut ScytheConfig) -> Vec<(HotKey, HotkeyAction)> {
     let mut registered = Vec::new();
     for action in HotkeyAction::ALL {
-        // Hyprland has this one bound already.
-        if action == HotkeyAction::Menu && crate::hyprland_binds::is_hyprland() {
-            continue;
-        }
         let combo = action.hotkey(config).clone();
         if combo.trim().is_empty() {
             continue;

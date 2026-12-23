@@ -572,15 +572,15 @@ fn test_the_recorder_can_be_started_from_the_hud() {
 /// edited fields while the panel kept showing them.
 #[test]
 fn test_every_way_out_of_settings_applies_the_edits() {
-    for exit in ["Done", "Back", "Close Scythe", "Escape"] {
-        let (mut harness, _events, effects) = overlay(ScytheConfig::default(), RECORD);
+    for exit in ["Done", "Back", "Close Scythe", "Escape", "the menu key"] {
+        let (mut harness, events, effects) = overlay(ScytheConfig::default(), RECORD);
         harness.state_mut().draft = edited_config();
-        if exit == "Escape" {
-            harness.press_key(egui::Key::Escape);
-            harness.run_steps(3);
-        } else {
-            press(&mut harness, exit);
+        match exit {
+            "Escape" => harness.press_key(egui::Key::Escape),
+            "the menu key" => events.send(Event::CloseRequested).unwrap(),
+            button => harness.get_by_role_and_label(Role::Button, button).click(),
         }
+        harness.run_steps(3);
         let effects = effects.take();
         let saved = written(&effects).unwrap_or_else(|| panic!("{} dropped the edits: {:?}", exit, effects));
         assert_eq!((saved.fps, saved.mic_volume, saved.stream_key.as_str()), (30, 0.35, "secret"), "by {}", exit);
@@ -856,4 +856,33 @@ fn test_update_window_shows_when_it_should() {
 fn test_replay_size_estimate() {
     assert!((replay_size_mb(60, 20) - 146.484).abs() < 0.01);
     assert!((replay_size_mb(300, 50) - 1831.054).abs() < 0.01);
+}
+
+/// A failed update closed its window and said nothing.
+#[test]
+fn test_a_failed_update_says_why() {
+    let (mut harness, _events, _effects) = overlay(ScytheConfig::default(), ShadowPlayView::MainHud);
+    let set = |harness: &OverlayHarness, status| *harness.state().update_status.lock().unwrap() = status;
+    // A check nobody asked for fails quietly.
+    set(&harness, UpdateStatus::Failed("no network".into()));
+    harness.run_steps(1);
+    assert!(harness.state().hud_notification.is_none());
+    set(&harness, UpdateStatus::Updating { version: "9".into(), progress: String::new() });
+    harness.run_steps(1);
+    set(&harness, UpdateStatus::Failed("the checksum is wrong".into()));
+    harness.run_steps(1);
+    assert_eq!(harness.state().hud_notification.as_ref().unwrap().subtitle, "the checksum is wrong");
+}
+
+#[test]
+fn test_asking_for_updates_always_gets_an_answer() {
+    let config = ScytheConfig { do_not_ask_updates: true, ..ScytheConfig::default() };
+    let (mut harness, _events, _effects) = overlay(config, GENERAL);
+    press(&mut harness, "Check for Updates");
+    *harness.state().update_status.lock().unwrap() = UpdateStatus::UpToDate { version: "1.2.3".into() };
+    harness.run_steps(1);
+    assert_eq!(harness.state().hud_notification.as_ref().unwrap().subtitle, "v1.2.3 is the latest version");
+    *harness.state().update_status.lock().unwrap() = UpdateStatus::Available(ReleaseInfo::default());
+    harness.run_steps(1);
+    assert!(harness.state().update_popup().is_some(), "asked for an update and was not told about it");
 }

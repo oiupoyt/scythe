@@ -57,13 +57,23 @@ impl AudioOptions {
 /// One source being recorded. Ends when dropped.
 enum Recording {
     #[cfg(unix)]
-    Parec { _process: parec::Recording },
-    Device { _stream: cpal::Stream },
+    Parec(parec::Recording),
+    Device(devices::Recording),
+}
+
+impl Recording {
+    fn has_ended(&self) -> bool {
+        match self {
+            #[cfg(unix)]
+            Self::Parec(recording) => recording.has_ended(),
+            Self::Device(recording) => recording.has_ended(),
+        }
+    }
 }
 
 /// Sound being recorded. Ends when dropped.
 pub struct AudioCapture {
-    _recordings: Vec<Recording>,
+    recordings: Vec<Recording>,
 }
 
 impl AudioCapture {
@@ -88,7 +98,12 @@ impl AudioCapture {
             if options.system { format!("{:.0}%", options.system_volume * 100.0) } else { "off".into() },
             if options.microphone { format!("{:.0}%", options.microphone_volume * 100.0) } else { "off".into() },
         );
-        Ok(Self { _recordings: recordings })
+        Ok(Self { recordings })
+    }
+
+    /// Whether a source ended by itself, and no more sound comes from it.
+    pub fn has_ended(&self) -> bool {
+        self.recordings.iter().any(Recording::has_ended)
     }
 }
 
@@ -109,7 +124,7 @@ fn start_parec(source: Source, options: &AudioOptions, levels: Arc<AudioLevels>,
         Source::System => (parec::SYSTEM, options.system_volume),
         Source::Microphone => (options.microphone_name.as_deref().unwrap_or(parec::DEFAULT_MICROPHONE), options.microphone_volume),
     };
-    Ok(Recording::Parec { _process: parec::start(device, source, gain, levels, out)? })
+    Ok(Recording::Parec(parec::start(device, source, gain, levels, out)?))
 }
 
 fn start_device(source: Source, options: &AudioOptions, levels: Arc<AudioLevels>, out: Sender<Vec<f32>>) -> Result<Recording, Error> {
@@ -118,7 +133,7 @@ fn start_device(source: Source, options: &AudioOptions, levels: Arc<AudioLevels>
         Source::Microphone => (devices::microphone(options.microphone_name.as_deref())?, options.microphone_volume),
     };
     println!("Recording from {}", devices::name(&device));
-    Ok(Recording::Device { _stream: devices::start(&device, source, gain, levels, out)? })
+    Ok(Recording::Device(devices::start(&device, source, gain, levels, out)?))
 }
 
 #[cfg(test)]

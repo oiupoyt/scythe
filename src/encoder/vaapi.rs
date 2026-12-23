@@ -13,6 +13,10 @@ use std::ptr;
 /// Set to any value to convert colour on the CPU with swscale, as before.
 const CPU_CONVERSION_ENV: &str = "SCYTHE_CPU_CONVERSION";
 
+/// Memory layouts of screen buffers that the CPU can read: rows one after the
+/// other, or not said.
+const READABLE_LAYOUTS: [u64; 2] = [0, 0x00ff_ffff_ffff_ffff];
+
 /// Conversions on the GPU that may fail in a row before it is given up. One
 /// alone can be a moment without a free surface.
 const MAX_GPU_FAILURES: u32 = 30;
@@ -29,8 +33,8 @@ pub struct VaapiEncoder {
     /// The surface encoded last. An unchanged screen sends it again without
     /// another upload.
     last: Option<AvFrame>,
-    /// Whether the driver may take screen buffers directly.
-    takes_dmabufs: bool,
+    /// Screen buffers in a row that the driver did not take directly.
+    refused_dmabufs: u32,
     mappings: Mappings,
     force_keyframe: bool,
     options: VideoOptions,
@@ -90,7 +94,7 @@ impl VaapiEncoder {
             cpu: None,
             uploads,
             last: None,
-            takes_dmabufs: true,
+            refused_dmabufs: 0,
             mappings: Mappings::default(),
             force_keyframe: false,
             options: options.clone(),
@@ -159,16 +163,24 @@ impl VaapiEncoder {
         };
         layout.check(self.options.width, self.options.height)?;
 
-        if self.takes_dmabufs
+        if self.refused_dmabufs < MAX_GPU_FAILURES
             && let Some(gpu) = &mut self.gpu
         {
             match gpu.convert_dmabuf(buffer) {
-                Ok(surface) => return Ok(surface),
+                Ok(surface) => {
+                    self.refused_dmabufs = 0;
+                    return Ok(surface);
+                }
                 Err(e) => {
-                    println!("Screen buffers are copied through memory, because {}", e);
-                    self.takes_dmabufs = false;
+                    if self.refused_dmabufs == 0 {
+                        println!("Screen buffers are copied through memory, because {}", e);
+                    }
+                    self.refused_dmabufs += 1;
                 }
             }
+        }
+        if !READABLE_LAYOUTS.contains(&buffer.modifier) {
+            return Err("the GPU driver cannot read the compositor's screen buffers".into());
         }
         let (start, _) = self.mappings.map(buffer.fd.as_fd(), buffer.len())?;
         unsafe { self.convert(start.add(buffer.offset as usize), buffer.stride as i32) }

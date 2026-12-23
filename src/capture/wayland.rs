@@ -8,7 +8,8 @@ use crossbeam_channel::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 /// How long to wait before a lost screencast is opened again. Doubles with
-/// every attempt that fails: each one can put a dialog in front of the user.
+/// every attempt until a frame arrives: each one can put a dialog in front of
+/// the user.
 const FIRST_RETRY: Duration = Duration::from_millis(1500);
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
@@ -93,19 +94,27 @@ impl WaylandCapture {
         .join();
         match opened {
             Ok(Ok(capture)) => {
-                eprintln!("The screencast is back.");
-                *self = capture;
+                eprintln!("The screencast is open again.");
+                self._proxy = capture._proxy;
+                self._session = capture._session;
+                self.stream = capture.stream;
+                // It may end at once again.
+                self.wait_longer();
                 true
             }
             failed => {
                 if let Ok(Err(e)) = failed {
                     eprintln!("Could not open the screencast: {}", e);
                 }
-                self.retry_at = Instant::now() + self.retry_after;
-                self.retry_after = (self.retry_after * 2).min(LONGEST_RETRY);
+                self.wait_longer();
                 false
             }
         }
+    }
+
+    fn wait_longer(&mut self) {
+        self.retry_at = Instant::now() + self.retry_after;
+        self.retry_after = (self.retry_after * 2).min(LONGEST_RETRY);
     }
 }
 
@@ -133,6 +142,9 @@ impl FrameSource for WaylandCapture {
 
     fn next_frame_timeout(&mut self, limit: Duration) -> Result<Frame, Error> {
         let received = self.stream.receive(limit);
+        if received.is_ok() {
+            self.retry_after = FIRST_RETRY;
+        }
         outcome(received, || self.reconnect())
     }
 }

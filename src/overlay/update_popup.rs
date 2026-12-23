@@ -18,7 +18,7 @@ impl ScytheOverlayApp {
     /// The update status, when its window is showing.
     pub(crate) fn update_popup(&self) -> Option<UpdateStatus> {
         let status = self.update_status.lock().ok()?.clone();
-        update_needs_popup(&status, self.update_dismissed, self.config.do_not_ask_updates).then_some(status)
+        update_needs_popup(&status, self.update_dismissed, self.config.do_not_ask_updates && !self.update_asked).then_some(status)
     }
 
     pub(crate) fn render_update_popup(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {

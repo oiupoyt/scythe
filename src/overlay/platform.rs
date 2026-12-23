@@ -69,15 +69,11 @@ pub(crate) fn pick_folder(current: &str) -> Option<String> {
     if let Ok(dialog) = unsafe { CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) } {
         unsafe {
             let _ = dialog.SetTitle(&windows::core::HSTRING::from(PICKER_TITLE));
-            if dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).is_ok()
-                && dialog.Show(None).is_ok()
-                && let Ok(item) = dialog.GetResult()
-                && let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH)
-            {
-                let folder = name.to_string().unwrap_or_default();
-                if !folder.is_empty() {
-                    return Some(folder);
-                }
+            if dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).is_ok() {
+                // Fails when it is cancelled.
+                dialog.Show(None).ok()?;
+                let name = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                return name.to_string().ok().filter(|folder| !folder.is_empty());
             }
         }
     }

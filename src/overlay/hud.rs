@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The bar along the top edge.
+pub(crate) const TOP_BAR_H: f32 = 48.0;
+
 /// The three cards of the first screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudCard {
@@ -240,7 +243,7 @@ impl ScytheOverlayApp {
     pub(crate) fn render_top_bar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let top_left = egui::pos2(0.0, 0.0);
         let screen_w = ctx.screen_rect().width().max(ui.available_width());
-        let bar_h = 48.0_f32;
+        let bar_h = TOP_BAR_H;
         let bar_rect = egui::Rect::from_min_size(top_left, Vec2::new(screen_w, bar_h));
         let accent = self.accent_color();
 
