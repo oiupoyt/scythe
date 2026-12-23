@@ -270,15 +270,20 @@ pub fn unregister_hyprland_binds(config: &ScytheConfig) {
         return;
     }
 
-    for hotkey in unregister_targets(config) {
+    for hotkey in bound_hotkeys(config) {
         unbind_hotkey(hotkey);
     }
 }
 
-/// Hotkeys the daemon removes from the compositor when it stops.
+/// Hotkeys bound for `old` that `new` no longer uses.
 #[cfg(unix)]
-fn unregister_targets(config: &ScytheConfig) -> Vec<&String> {
-    // The same eight hotkeys register_hyprland_binds binds.
+fn stale_hotkeys<'a>(_old: &'a ScytheConfig, _new: &ScytheConfig) -> Vec<&'a String> {
+    Vec::new()
+}
+
+/// The hotkeys register_hyprland_binds binds.
+#[cfg(unix)]
+fn bound_hotkeys(config: &ScytheConfig) -> Vec<&String> {
     vec![
         &config.menu_hotkey,
         &config.save_hotkey,
@@ -348,10 +353,21 @@ mod tests {
     /// shutdown. Pause, screenshot, mute-mic and mute-sys were left bound,
     /// so after `scythe --quit` pressing the pause key respawned the daemon
     /// and started a recording.
+    /// The daemon bound the new keys and left the old ones, so both opened
+    /// the overlay until the overlay's own unbinding won the race.
+    #[test]
+    fn test_a_changed_hotkey_is_unbound_and_a_reused_one_is_not() {
+        let old = ScytheConfig { menu_hotkey: "Alt+Z".into(), save_hotkey: "Alt+S".into(), ..ScytheConfig::default() };
+        // The menu moves to the key that saved replays; saving gets a new one.
+        let new = ScytheConfig { menu_hotkey: "Alt+S".into(), save_hotkey: "Alt+R".into(), ..old.clone() };
+        assert_eq!(stale_hotkeys(&old, &new), vec!["Alt+Z"]);
+        assert!(stale_hotkeys(&old, &old.clone()).is_empty());
+    }
+
     #[test]
     fn test_shutdown_unbinds_every_registered_hotkey() {
         let cfg = ScytheConfig::default();
-        let targets: Vec<&str> = unregister_targets(&cfg).into_iter().map(String::as_str).collect();
+        let targets: Vec<&str> = bound_hotkeys(&cfg).into_iter().map(String::as_str).collect();
         for registered in [
             &cfg.menu_hotkey, &cfg.save_hotkey, &cfg.record_hotkey, &cfg.pause_hotkey,
             &cfg.cursor_hotkey, &cfg.screenshot_hotkey, &cfg.mute_mic_hotkey, &cfg.mute_sys_hotkey,

@@ -190,6 +190,33 @@ impl Default for ScytheConfig {
     }
 }
 
+/// The settings that differ between two configs.
+///
+/// The overlay, the CLI and the daemon all write the config file. Writing a
+/// whole config back undoes whatever another of them saved since it was
+/// read, so changes are written as a patch on top of the current file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConfigPatch(serde_json::Map<String, serde_json::Value>);
+
+impl ConfigPatch {
+    pub fn between(_old: &ScytheConfig, _new: &ScytheConfig) -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether the patch changes this setting, named as in the config file.
+    pub fn changes(&self, setting: &str) -> bool {
+        self.0.contains_key(setting)
+    }
+
+    pub fn apply_to(&self, config: &ScytheConfig) -> ScytheConfig {
+        config.clone()
+    }
+}
+
 impl ScytheConfig {
     pub fn default_output_directory() -> String {
         if let Some(video) = dirs::video_dir() {
@@ -289,6 +316,17 @@ impl ScytheConfig {
         self.sync_autostart();
 
         Ok(())
+    }
+
+    /// Applies a patch to the config file and returns the result.
+    pub fn update(patch: &ConfigPatch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::update_file(&Self::config_path(), patch)
+    }
+
+    fn update_file(path: &std::path::Path, patch: &ConfigPatch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let config = patch.apply_to(&Self::read_primary(path).unwrap_or_default());
+        write_config_file(path, &serde_json::to_string_pretty(&config)?)?;
+        Ok(config)
     }
 
     pub fn sync_autostart(&self) {
@@ -618,6 +656,44 @@ mod tests {
             assert_eq!(cfg.fps, expected, "fps {} in the file loaded as {}", asked, cfg.fps);
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The overlay kept the config it had read at start and wrote all of it
+    /// back, undoing a cursor or audio toggle made by hotkey meanwhile.
+    #[test]
+    fn test_a_patch_keeps_what_someone_else_saved() {
+        let read = ScytheConfig { show_cursor: true, fps: 60, ..ScytheConfig::default() };
+        let edited = ScytheConfig { fps: 120, mic_volume: 0.35, ..read.clone() };
+        let patch = ConfigPatch::between(&read, &edited);
+        // The daemon saved a cursor toggle while the overlay was open.
+        let on_disk = ScytheConfig { show_cursor: false, ..read.clone() };
+        let result = patch.apply_to(&on_disk);
+        assert_eq!((result.fps, result.mic_volume), (120, 0.35), "the edits were lost");
+        assert!(!result.show_cursor, "the cursor toggle was undone");
+        assert!(patch.changes("fps") && !patch.changes("show_cursor"));
+    }
+
+    #[test]
+    fn test_equal_configs_need_no_patch() {
+        let config = ScytheConfig { mic_volume: 0.6, ..ScytheConfig::default() };
+        assert!(ConfigPatch::between(&config, &config.clone()).is_empty());
+    }
+
+    /// A config with a typo in it must survive: the stream key, folders and
+    /// hotkeys in it are not recoverable once defaults are written over it.
+    #[test]
+    fn test_update_refuses_to_write_over_a_file_it_cannot_read() {
+        let dir = std::env::temp_dir().join(format!("scythe-update-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let broken = "{ \"fps\": 60, \"stream_key\": \"secret\",, }";
+        fs::write(&path, broken).unwrap();
+        let patch = ConfigPatch::between(&ScytheConfig::default(), &ScytheConfig { fps: 30, ..ScytheConfig::default() });
+        let result = ScytheConfig::update_file(&path, &patch);
+        let left = fs::read_to_string(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err(), "a broken config was accepted");
+        assert_eq!(left, broken, "the broken config was overwritten");
     }
 
     #[test]

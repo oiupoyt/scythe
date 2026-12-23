@@ -12,3 +12,4 @@ pub mod hyprland_binds;
 pub mod updater;
 pub mod daemon;
 pub mod platform;
+pub mod screenshot;
