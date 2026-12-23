@@ -18,6 +18,9 @@
 - Notifications in their own window were cut off at the right and bottom.
 - The menu key could close another program that had been given the process id of an overlay that had crashed.
 - A config file with a mistake in it is no longer written over.
+- "Saved" and "Recording started" are only said once they are true. If saving fails, the notification says why.
+- Changing a setting that has nothing to do with sound no longer leaves a gap in a running recording.
+- Stopping a livestream and starting another one right away could end the new one.
 - A Windows update that fails halfway puts the old version back. Updates on Linux are unpacked where other users cannot reach them.
 
 ### Removed

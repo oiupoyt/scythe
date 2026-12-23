@@ -164,6 +164,10 @@ if [ -e "$SOCK" ]; then fail "socket left behind after exit"; else pass "socket 
 NOW_SUM=$( [ -f "$REAL_CFG" ] && sha256sum "$REAL_CFG" | cut -d' ' -f1 || echo none )
 if [ "$NOW_SUM" = "$REAL_CFG_SUM" ]; then pass "real config untouched"; else fail "the real config changed during the test"; fi
 
+# With every core busy, parec falls behind and recordings lose sound at the
+# end on any build.
+LOAD=$(cut -d. -f1 /proc/loadavg)
+[ "$LOAD" -lt "$(nproc)" ] || echo "NOTE  the machine is busy (load $LOAD on $(nproc) threads): length and sync checks may fail"
 [ "$AUDIO" = 1 ] || echo "NOTE  no sound server reachable: audio checks skipped"
 if [ "$FAILS" -eq 0 ]; then echo "ALL PASSED"; exit 0; fi
 echo "$FAILS FAILED"; echo "--- daemon log ---"; cat "$T/daemon.log"
