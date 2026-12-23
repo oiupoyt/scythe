@@ -580,6 +580,23 @@ mod tests {
         assert_eq!(left, broken, "the broken config was overwritten");
     }
 
+    /// Configs from old versions have both keys set. The old one switched
+    /// login start back on every time the file was read.
+    #[test]
+    fn test_login_start_from_an_old_config_can_be_turned_off() {
+        let dir = std::env::temp_dir().join(format!("scythe-autostart-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, r#"{ "autostart": true, "autostart_replay": true }"#).unwrap();
+        let before = ScytheConfig::read_primary(&path).unwrap();
+        let off = ScytheConfig { autostart_replay: false, ..before.clone() };
+        ScytheConfig::update_file(&path, &ConfigPatch::between(&before, &off)).unwrap();
+        let after = ScytheConfig::read_primary(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(before.autostart_replay);
+        assert!(!after.autostart_replay, "login start is on again");
+    }
+
     #[test]
     fn test_config_defaults_and_json() {
         let cfg = ScytheConfig::default();

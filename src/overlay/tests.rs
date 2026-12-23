@@ -588,6 +588,48 @@ fn test_every_way_out_of_settings_applies_the_edits() {
     }
 }
 
+/// Clicks where a widget is, with the mouse. `click` on a node goes past the
+/// mouse, so it cannot show what else reacts to the click.
+fn mouse_click(harness: &mut OverlayHarness, label: &str) {
+    let bounds = harness.get_by_role_and_label(Role::Button, label).raw_bounds().expect("bounds");
+    let pos = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for event in [egui::Event::PointerMoved(pos), button(true), button(false), egui::Event::PointerGone] {
+        harness.input_mut().events.push(event);
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+}
+
+/// The top bar is outside the window, so a click on Back also counted as a
+/// click beside it: the view changed first, and what was then under the
+/// mouse got the click. Back closed the overlay.
+#[test]
+fn test_top_bar_buttons_do_what_they_say_with_the_mouse() {
+    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), RECORD);
+    mouse_click(&mut harness, "Back");
+    assert_eq!(harness.state().current_view, ShadowPlayView::MainHud);
+    assert!(!effects.take().iter().any(|e| matches!(e, Effect::Exit)), "Back closed the overlay");
+
+    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), RECORD);
+    mouse_click(&mut harness, "Close Scythe");
+    assert!(effects.take().iter().any(|e| matches!(e, Effect::Exit)), "the close button did not close");
+}
+
+/// Browse, Done, and then the choice in the dialog: it was thrown away.
+#[test]
+fn test_a_folder_picked_after_leaving_settings_counts() {
+    let (mut harness, events, effects) = overlay(ScytheConfig::default(), ShadowPlayView::MainHud);
+    events.send(Event::FolderPicked(FolderTarget::Recording, Some("/new".into()))).unwrap();
+    harness.run_steps(1);
+    assert_eq!(written(&effects.take()).expect("nothing was saved").output_directory, "/new");
+}
+
 /// A frame rate or codec change restarts the recorder, so looking through
 /// Settings must not write anything.
 #[test]

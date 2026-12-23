@@ -26,10 +26,14 @@ struct FakeEncoders {
     log: Log,
     held: Option<Packet>,
     keyframe: bool,
+    error: Option<String>,
 }
 
 impl FakeEncoders {
     fn push(&mut self, pts: i64) -> Result<Vec<Packet>, String> {
+        if let Some(e) = &self.error {
+            return Err(e.clone());
+        }
         let key = std::mem::take(&mut self.keyframe);
         Ok(self.held.replace(packet(0, pts, key)).into_iter().collect())
     }
@@ -88,6 +92,7 @@ struct World {
     log: Log,
     open_error: Option<String>,
     write_error: Option<String>,
+    encode_error: Option<String>,
 }
 
 impl Host for World {
@@ -143,7 +148,7 @@ impl Bench {
     fn new(config: ScytheConfig, world: World) -> Self {
         let start = Instant::now();
         let log = world.log.clone();
-        let encoders = FakeEncoders { log: log.clone(), held: None, keyframe: false };
+        let encoders = FakeEncoders { log: log.clone(), held: None, keyframe: false, error: world.encode_error.clone() };
         let recorder = Recorder::new(
             config,
             Box::new(encoders),
@@ -257,6 +262,22 @@ fn test_a_recording_that_cannot_be_written_is_reported() {
     assert!(bench.log.take().contains(&"finish".to_string()), "what was written is lost");
 }
 
+/// Nobody was told, and the recorder went on saying that it records.
+#[test]
+fn test_a_recording_that_cannot_be_encoded_is_reported() {
+    let world = World { encode_error: Some("no such surface".into()), ..World::default() };
+    let (bench, started) = recording(world);
+    assert_eq!(started.try_recv(), Ok(Err("no such surface".into())));
+    assert_eq!(bench.recorder.state.recording.seconds(), None);
+}
+
+/// "Saved to Videos" was shown for it.
+#[test]
+fn test_stopping_when_nothing_is_recorded_is_an_error() {
+    let mut bench = Bench::new(no_replay(), World::default());
+    assert!(bench.ask(Command::StopRecording, 1000).try_recv().unwrap().is_err());
+}
+
 /// The start is only confirmed once the file is open.
 #[test]
 fn test_start_is_confirmed_with_the_first_keyframe() {
@@ -326,18 +347,23 @@ fn test_a_replay_holds_nothing_from_before_a_pause() {
 
 /// Capture faster than the frame rate is thinned out, and a pause in the
 /// frames is filled with repeats.
+///
+/// Whether a picture had been encoded was told by its address. Once freed,
+/// the address goes to the next picture but one, so a 120 Hz screen recorded
+/// at 60 fps showed the same picture for as long as it ran.
 #[test]
-fn test_frames_keep_the_configured_rate() {
+fn test_frames_keep_the_configured_rate_and_are_all_new() {
     let mut bench = Bench::new(ScytheConfig { fps: 50, ..with_replay() }, World::default());
-    // 200 frames a second for one second.
+    // 100 frames a second for two seconds.
     for i in 0..200u64 {
-        bench.frame((i % 250) as u8, i * 5);
+        bench.frame(i as u8, i * 10);
     }
-    let pictures = bench.log.take().len();
-    assert!((49..=52).contains(&pictures), "{} frames encoded in 1 s at 50 fps", pictures);
+    let log = bench.log.take();
+    let pictures = log.iter().filter(|entry| entry.starts_with("picture")).count();
+    assert!((98..=102).contains(&pictures), "{} new pictures in 2 s at 50 fps, {} encoded", pictures, log.len());
     // Then nothing new for a second.
     for i in 1..=100 {
-        bench.tick(995 + i * 10);
+        bench.tick(1990 + i * 10);
     }
     let repeats = bench.log.take().iter().filter(|entry| *entry == "repeat").count();
     assert!((45..=52).contains(&repeats), "{} repeats in 1 s at 50 fps", repeats);
