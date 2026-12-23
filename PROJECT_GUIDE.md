@@ -107,6 +107,11 @@ The protocol is implemented in [`src/ipc.rs`](file:///home/oiupoyt/my%20stuff%20
 - **Linux**: Unix Domain Socket at `$XDG_RUNTIME_DIR/scythe.sock`.
 - **Windows**: Local TCP socket on `127.0.0.1` binding to candidate ports `42069`–`42072` and persisting the active port in `%TEMP%\scythe-ipc.port`.
 
+### Replies:
+- Every command is answered with `Ok` or the reason it failed (`Reply`), once it has been carried out: a start when the file is open, a stop or save when the file is finished. `GetStatus` is answered with `DaemonStatus`.
+- Old daemons close the connection without an answer. The client then asks for the status: a daemon that is still there took the command.
+- A daemon that is restarting turns commands away. One that is still starting makes them wait for up to 10 s.
+
 ### Message Payload:
 Packets are framed with a 4-byte little-endian length prefix followed by JSON-serialized structs:
 - **Command (`Command`)**:
@@ -141,34 +146,19 @@ Capture sources implement the [`FrameSource`](file:///home/oiupoyt/my%20stuff%20
 ### Frame Representation:
 ```rust
 pub enum Frame {
-    Raw {
-        width: u32,
-        height: u32,
-        stride: u32,
-        data: Arc<Vec<u8>>,
-    },
-    DmaBuf {
-        fd: std::os::fd::RawFd,
-        width: u32,
-        height: u32,
-        stride: u32,
-        format: u32,
-        modifier: u64,
-        offset: u32,
-    },
-    D3D11Texture {
-        handle: usize,
-        width: u32,
-        height: u32,
-    },
+    /// A buffer on the GPU, from PipeWire (Linux only).
+    DmaBuf(DmaBuf),
+    /// Pixels in memory.
+    Raw { width: u32, height: u32, stride: u32, data: Arc<Vec<u8>> },
 }
 ```
+Pixels are BGRA. `DmaBuf` owns a duplicate of PipeWire's file descriptor, so the buffer cannot disappear before it is encoded.
 
 ### Platform Implementations:
 1. **Wayland ([`src/capture/wayland.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/wayland.rs) & [`src/capture/wayland_stream.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/wayland_stream.rs))**:
    - Uses `xdg-desktop-portal` and PipeWire screencast stream.
-   - Negotiates DMA-BUF memory buffers (`SPA_DATA_DmaBuf`) for zero-copy GPU video encoding.
-   - Falls back to shared memory buffers (`SPA_DATA_MemPtr`) when DMA-BUF is unavailable.
+   - Takes shared memory or DMA-BUF, whichever the portal sends. Hyprland's portal sends shared memory, because no modifiers are asked for.
+   - Opens the screencast again when it ends, waiting longer after every try until a frame arrives.
 2. **X11 ([`src/capture/x11.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/x11.rs))**:
    - Uses MIT-SHM (`xcb::shm`) for direct shared-memory frame transfer from the X server.
 3. **Windows ([`src/capture/windows.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/windows.rs))**:
@@ -184,13 +174,12 @@ pub enum Frame {
 
 ## 5. Video Encoding Pipeline
 
-The video encoder module is located in [`src/encoder.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/encoder.rs).
+The encoders are in [`src/encoder/`](src/encoder/): `vaapi.rs` and `windows.rs` for video, `audio.rs`, `gpu.rs` (colour conversion with `scale_vaapi`), `dmabuf.rs` (reading GPU buffers through the CPU) and `ffi.rs` (FFmpeg objects that free themselves).
 
 ### Linux Encoder (`VaapiEncoder`):
-- Uses FFmpeg libavcodec with VA-API hardware acceleration (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`).
-- Direct DRM DMA-BUF Import: Zero-copy surface creation via `vaCreateSurfacesFromProperties` for Intel and AMD GPUs.
-- Color Standards: ITU-R BT.709 color primaries (`AVCOL_PRI_BT709`), transfer characteristics (`AVCOL_TRC_BT709`), and MPEG limited range (`AVCOL_RANGE_MPEG`).
-- SIMD Color Space Conversion: When software fallback is required, `sws_scale` operates with `SWS_FAST_BILINEAR` and explicit ITU-709 coefficient mapping.
+- FFmpeg with VA-API: `h264_vaapi`, `hevc_vaapi`, `av1_vaapi`. HEVC and AV1 fall back to H.264 on a GPU without them.
+- Colour conversion runs on the GPU, or with swscale where the driver cannot. `SCYTHE_CPU_CONVERSION=1` forces swscale.
+- BT.709 with the range set in Settings.
 
 ### Windows Encoder (`WindowsHwEncoder`):
 - Hardware Probing Priority:
@@ -205,7 +194,7 @@ The video encoder module is located in [`src/encoder.rs`](file:///home/oiupoyt/m
 
 ## 6. Audio Subsystem
 
-Audio capture and conversion is implemented in [`src/capture/audio.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/audio.rs) and [`src/encoder.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/encoder.rs).
+Capture is in [`src/capture/audio/`](src/capture/audio/): `parec.rs`, `devices.rs` (cpal), `mixer.rs`, `convert.rs` and `levels.rs`. Encoding is in [`src/encoder/audio.rs`](src/encoder/audio.rs).
 
 ### Pipeline:
 1. **Capture**:
@@ -240,6 +229,11 @@ Implemented in [`src/ring.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/sc
   - When the circular buffer reaches maximum capacity, packets are dropped starting from the oldest non-keyframe sequence up to the next IDR keyframe boundary.
 - Drain Operation: When `Command::SaveReplay` is received, the buffer packets are cloned into an asynchronous channel without blocking the capture and encoding threads.
 
+### The daemon's parts (`src/daemon/`):
+- `recorder.rs`: the loop that takes frames, sound and commands. It reaches the outside only through the `Encoders` and `Host` traits, so `recorder_tests.rs` runs it with neither GPU nor files.
+- `segment.rs`: where a recording or livestream starts. `replay.rs`: the buffer and cutting a replay out of it. `livestream.rs`: the RTMP thread. `clock.rs`: timestamps.
+- `host.rs`: files, audio capture and restarts. `ipc_server.rs`, `capture.rs`, `lifecycle.rs`, `state.rs`.
+
 ### AC Power Management:
 - **Connectivity Detection**: `ScytheConfig::is_ac_power_connected()` inspects `/sys/class/power_supply/*/online` on Linux and calls `GetSystemPowerStatus` on Windows.
 - **Poller Thread**: A dedicated 1-second background thread continuously monitors AC power changes.
@@ -259,7 +253,7 @@ Implemented in [`src/muxer.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/s
 - Rebases PTS and DTS timestamps to zero for both video and audio streams at file initialization.
 - Automatic Collision Handling: Formats filenames as `Replay-HH-MM-SS_DD-MM-YYYY.mp4` or `Recording-HH-MM-SS_DD-MM-YYYY.mp4` and resolves conflicts via incremental suffixes (`_1`, `_2`).
 
-### RTMP Livestreaming (`spawn_stream_worker`):
+### RTMP Livestreaming (`src/daemon/livestream.rs`):
 - Connects to RTMP endpoints (Twitch, YouTube, Kick, Custom RTMP).
 - Encapsulates video and audio NAL units into FLV/RTMP transport on a dedicated worker thread with non-blocking channel dispatch.
 
@@ -290,7 +284,7 @@ Implemented in [`src/overlay/`](src/overlay/).
   - Rebuilt from scratch replicating the 1:1 visual architecture of `gpu-screen-recorder-ui` (`gsr-notify`).
   - Borderless, shadowless pitch-black (`#000000`) background card with zero rounding (`border-radius: 0`).
   - 4px vertical accent bar on left edge, left icon matching notification type, bold text label, and smooth 0.15s cubic ease-out sliding animation with automatic fade out.
-  - Hyprland window rules configured with `no_border = true` and `border_size = 0` to eliminate compositor-drawn borders.
+  - Hyprland window rules configured with `border_size = 0` and `no_shadow = true` to eliminate compositor-drawn borders.
 
 ---
 
@@ -371,7 +365,7 @@ Implemented in [`src/updater.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects
 # Type check all targets
 cargo check --all-targets
 
-# Run the complete unit test suite (101 tests)
+# Run the unit tests
 cargo test
 
 # Strict clippy lint verification

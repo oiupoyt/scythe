@@ -459,7 +459,7 @@ Open, found by this test (most severe first):
 - [x] **A replaced screencast kept running**: a reconnect swapped in a new stream and left the old PipeWire loop running for the life of the daemon. Dropping a stream now stops its loop.
 - [ ] **The daemon idles at about 2% CPU** on a static screen, on this build and the previous one alike, so it is not the screencast. Likely candidates: the 60 Hz ticker and audio, which keeps being captured and encoded while nothing uses it.
 - [ ] **parec keeps running while idle**: audio capture is left on because the overlay's level meters read it.
-- [ ] **Scythe's Hyprland window rule is half rejected on 0.57**: `hyprctl eval hl.window_rule(...)` reports `unknown field 'border'` and `'shadow'`. Float, pin, position and size still apply.
+- [x] **Scythe's Hyprland window rule was half rejected on 0.57**: it used the unknown fields `border` and `shadow`. Fixed in phase 3 (section 4l).
 - [ ] **The reworked overlay has not been seen on a real screen**: a live run opened it (mapped in 270 ms, 0.7% CPU idle, 107 MB) but the session was locked, so only the lock screen was visible and no input was sent.
 
 ---
@@ -474,8 +474,22 @@ Plan: `docs/superpowers/plans/2026-12-15-refactor-phase-0-1.md`, from the design
 - [x] **No `vrec` names**: removed from the code, packages, installers and scripts, with a CI check. Release note in `packaging/release-notes/unreleased.md`.
 - [x] **Dead code**: unused overlay fields, helpers, textures and five settings views that were never shown; unused encoder, audio and packet methods.
 - [x] **Shared helpers**: `platform::self_command()` and `platform::no_window()` replace five ways of starting Scythe and fifteen copies of `CREATE_NO_WINDOW`; `ipc::write_frame()` and `ipc::runtime_dir()` replace five length-prefix writers and the copies of the runtime-directory fallback.
-- [ ] **`hyprland_binds.rs` keeps its own runtime-directory fallback** (`/run/user/1000`, wrong for other users). Left for the Hyprland work in phase 3.
+- [x] **`hyprland_binds.rs` kept its own runtime-directory fallback** (`/run/user/1000`, wrong for other users). Gone since phase 3.
 - [ ] **This machine shows random segfaults in unrelated programs** (Python, cargo, the Claude CLI, a scythe test daemon in the dynamic loader) across five boots since 2026-12-13, at addresses with one high bit set. Most likely unstable memory; a memtest is worth running. Local test results were repeated before being trusted.
+
+## 4l. Refactor Phases 2 to 5 (2026-12-23)
+
+Two reviews by fresh readers followed the last phase; what they found is fixed and listed here too.
+
+- [x] **Overlay**: `overlay_egui.rs` is the module `src/overlay/`. Drawing does no I/O; everything outside goes through `Effects`. Settings are one draft, applied on leaving.
+- [x] **Command line and desktop**: one table each for commands and hotkeys, clients out of `main.rs`. Fixed: reused pids, window rules Hyprland refused, updates that stopped halfway, autostart edits that removed other lines.
+- [x] **Daemon**: the 1250-line function is `src/daemon/`, driven by a fake encoder in tests. Commands are answered.
+- [x] **Encoders and capture**: FFmpeg objects free themselves and every call is checked. No test reads source text any more.
+- [x] **A screen faster than the recording froze the picture** (review): a frame was taken for the last one encoded if it had the same address, which freed memory gets again. New on Wayland in phase 5, older on X11 and Windows. A test with 100 frames a second at 50 fps shows it.
+- [x] **Back closed the whole overlay when clicked with the mouse** (review, older).
+- [x] **Settings were lost** on closing with the menu key, and when a slow command was running (review).
+- [ ] **81 colour literals are still outside `src/overlay/theme.rs`**. Left for the redesign, which replaces them.
+- [ ] **Windows is only compiled in CI, never run.** The in-app update needs a try on a real machine: the installer used to end itself through `taskkill /T`.
 
 ## 5. Verification Commands
 
@@ -485,7 +499,7 @@ Run these commands before any commit or release to verify project health:
 # Type check all platform targets
 cargo check --all-targets
 
-# Run the complete unit test suite (101 tests)
+# Run the unit tests
 cargo test
 
 # Strict zero-warning clippy verification
