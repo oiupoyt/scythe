@@ -54,6 +54,8 @@ impl FolderTarget {
     }
 }
 
+/// Hyprland has a window rule for this title, or it would tile the dialog
+/// behind the overlay.
 const PICKER_TITLE: &str = "Select a folder for Scythe";
 
 /// Shows the system's folder dialog and waits for it. None if it was
@@ -100,12 +102,6 @@ pub(crate) fn pick_folder(current: &str) -> Option<String> {
 /// cancelled.
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn pick_folder(current: &str) -> Option<String> {
-    // Hyprland would tile the dialog behind the overlay.
-    for window in [format!("title = \"{}\"", PICKER_TITLE), "class = \"org.kde.kdialog\"".into(), "class = \"kdialog\"".into()] {
-        let rule = format!("hl.window_rule({{ match = {{ {} }}, float = true, pin = true, stay_focused = true, center = true }})", window);
-        let _ = std::process::Command::new("hyprctl").args(["eval", &rule]).output();
-    }
-
     let mut kdialog = std::process::Command::new("kdialog");
     kdialog.args(["--title", PICKER_TITLE, "--getexistingdirectory", current]);
     let mut zenity = std::process::Command::new("zenity");
@@ -157,14 +153,7 @@ pub(crate) fn play_chime() {
 
 /// Starts the recorder. A second one exits by itself.
 pub(crate) fn spawn_daemon_process() {
-    let mut cmd = crate::platform::self_command();
-    cmd.arg("daemon");
-
-    let _ = cmd
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    crate::platform::spawn_detached(crate::platform::self_command().arg("daemon"));
 }
 
 #[cfg(target_os = "windows")]

@@ -179,8 +179,7 @@ fn apply_autostart(patch: &ConfigPatch, config: &ScytheConfig) {
     if !(patch.changes("autostart_replay") || patch.changes("autostart_overlay")) {
         return;
     }
-    config.sync_autostart();
-    ScytheConfig::apply_autostart_system(config.autostart_replay, config.autostart_overlay);
+    crate::autostart::apply(config.autostart_replay, config.autostart_overlay);
     if patch.changes("autostart_replay") && config.autostart_replay {
         spawn_daemon_process();
     }

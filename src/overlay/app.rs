@@ -43,7 +43,7 @@ pub struct ScytheOverlayApp {
     pub(crate) sys_vu: f32,
     pub(crate) mic_test_active: bool,
     pub(crate) sys_test_active: bool,
-    pub(crate) listening_keybind: Option<KeybindAction>,
+    pub(crate) listening_keybind: Option<HotkeyAction>,
     pub(crate) folder_dialog_open: bool,
 
     pub(crate) clips: Vec<VideoClipInfo>,
@@ -288,7 +288,7 @@ impl ScytheOverlayApp {
     }
 
     /// Reads key presses for the hotkey being changed.
-    fn capture_hotkey(&mut self, ctx: &egui::Context, action: KeybindAction) {
+    fn capture_hotkey(&mut self, ctx: &egui::Context, action: HotkeyAction) {
         let pressed: Vec<KeybindCapture> = ctx.input(|i| {
             i.events
                 .iter()

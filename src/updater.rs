@@ -277,208 +277,226 @@ pub fn spawn_auto_update(info: ReleaseInfo, status: Arc<Mutex<UpdateStatus>>) {
     });
 }
 
+/// Downloads and installs an update. Returns what to tell the user.
+#[cfg(target_os = "linux")]
 fn run_auto_update(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) -> Result<String, String> {
-    let set_progress = |msg: &str| {
-        if let Ok(mut lock) = status.lock() {
-            *lock = UpdateStatus::Updating {
-                version: info.version.clone(),
-                progress: msg.to_string(),
-            };
-        }
-    };
+    if let Some(appimage) = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).filter(|path| path.exists()) {
+        return update_appimage(info, status, &appimage);
+    }
+    update_from_tarball(info, status)
+}
 
-    #[cfg(target_os = "linux")]
-    {
-        // 1. Check if running from AppImage
-        if let Ok(appimage_path) = std::env::var("APPIMAGE") {
-            let appimage_file = std::path::PathBuf::from(&appimage_path);
-            if appimage_file.exists() {
-                set_progress("Locating AppImage package...");
-                let asset = info
-                    .assets
-                    .iter()
-                    .find(|a| a.name.ends_with(".AppImage"))
-                    .ok_or_else(|| "Could not find AppImage in release assets".to_string())?;
+/// Downloads and installs an update. Returns what to tell the user.
+#[cfg(target_os = "windows")]
+fn run_auto_update(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) -> Result<String, String> {
+    if let Some(installer) = find_asset(info, "scythe-setup.exe") {
+        let path = std::env::temp_dir().join(format!("scythe-setup-v{}.exe", info.version));
+        say(status, info, "Downloading the installer...");
+        download_verified(info, installer, &path)?;
+        say(status, info, "Starting the installer...");
+        let mut cmd = std::process::Command::new(&path);
+        crate::platform::no_window(cmd.arg("/S")).spawn().map_err(|e| format!("Could not start the installer: {}", e))?;
+        return Ok(format!("The installer for v{} is running.", info.version));
+    }
+    update_from_zip(info, status)
+}
 
-                set_progress(&format!("Downloading AppImage ({})...", asset.name));
-                let temp_download = appimage_file.with_extension("download");
-                download_verified(info, asset, &temp_download)?;
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn run_auto_update(_info: &ReleaseInfo, _status: &Arc<Mutex<UpdateStatus>>) -> Result<String, String> {
+    Err("Updating from inside Scythe is not supported on this system".to_string())
+}
 
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&temp_download, std::fs::Permissions::from_mode(0o755));
-                }
+fn say(status: &Arc<Mutex<UpdateStatus>>, info: &ReleaseInfo, progress: &str) {
+    if let Ok(mut lock) = status.lock() {
+        *lock = UpdateStatus::Updating { version: info.version.clone(), progress: progress.to_string() };
+    }
+}
 
-                set_progress("Applying update...");
-                std::fs::rename(&temp_download, &appimage_file)
-                    .map_err(|e| format!("Failed to replace AppImage: {}", e))?;
+fn find_asset<'a>(info: &'a ReleaseInfo, name: &str) -> Option<&'a ReleaseAsset> {
+    info.assets.iter().find(|asset| asset.name == name)
+}
 
-                return Ok(format!("Updated AppImage to v{}", info.version));
-            }
-        }
+/// A folder only this user can read or write, removed when dropped.
+///
+/// The update is checked, unpacked and then copied over the program. In a
+/// shared folder with a name that can be guessed, another user could swap
+/// the file between the check and the copy.
+struct PrivateDir(std::path::PathBuf);
 
-        // 2. Standard binary update (.tar.gz containing scythe-ui, scythe-daemon)
-        set_progress("Locating Linux package...");
-        let asset = info
-            .assets
-            .iter()
-            .find(|a| a.name == "scythe-linux-x86_64.tar.gz")
-            .or_else(|| info.assets.iter().find(|a| a.name.contains("linux") && a.name.ends_with(".tar.gz")))
-            .ok_or_else(|| "Could not find scythe-linux-x86_64.tar.gz in release assets".to_string())?;
+impl PrivateDir {
+    fn new() -> Result<Self, String> {
+        let base = dirs::cache_dir().ok_or("There is no cache folder to download the update to")?.join("scythe");
+        std::fs::create_dir_all(&base).map_err(|e| format!("Cannot create {}: {}", base.display(), e))?;
+        Self::create(base.join(format!("update-{}", std::process::id())))
+    }
 
-        let temp_dir = std::env::temp_dir().join(format!("scythe_update_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
-        let archive_path = temp_dir.join("scythe-linux-x86_64.tar.gz");
-
-        set_progress(&format!("Downloading {}...", asset.name));
-        download_verified(info, asset, &archive_path)?;
-
-        set_progress("Extracting binaries...");
-        let extract_status = std::process::Command::new("tar")
-            .args(["-xzf", archive_path.to_str().unwrap(), "-C", temp_dir.to_str().unwrap()])
-            .output()
-            .map_err(|e| format!("Failed to run tar: {}", e))?;
-
-        if !extract_status.status.success() {
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err(format!("tar extraction failed: {}", String::from_utf8_lossy(&extract_status.stderr)));
-        }
-
-        let extracted_dir = temp_dir.join("scythe-linux-x86_64");
-        if !extracted_dir.exists() {
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err("Extracted directory not found".to_string());
-        }
-
-        // Resolve current executable's directory
-        let current_exe = std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {}", e))?;
-        let canonical_exe = std::fs::canonicalize(&current_exe).unwrap_or_else(|_| current_exe.clone());
-        let exe_dir = canonical_exe.parent().ok_or_else(|| "Invalid executable path".to_string())?;
-
-        set_progress(&format!("Installing binaries into {}...", exe_dir.display()));
-
-        // The tarball's scythe-ui and scythe-daemon are symlinks to the one
-        // real binary. Replace the file the running executable resolves to,
-        // so every name pointing at it picks up the new version.
-        let src = extracted_dir.join(TARBALL_BINARY);
-        if !src.is_file() {
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err(format!("{} not found in the release archive", TARBALL_BINARY));
-        }
-        let dest = canonical_exe.clone();
-        let dest_new = dest.with_extension("new");
-        std::fs::copy(&src, &dest_new)
-            .map_err(|e| format!("Failed to write {}: {}. Check write permissions in {}", dest_new.display(), e, exe_dir.display()))?;
+    /// Makes the folder. One that exists already is not used: someone else
+    /// may own it.
+    fn create(path: std::path::PathBuf) -> Result<Self, String> {
+        let _ = std::fs::remove_dir_all(&path);
+        #[allow(unused_mut)]
+        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dest_new, std::fs::Permissions::from_mode(0o755));
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o777);
         }
-        std::fs::rename(&dest_new, &dest)
-            .map_err(|e| format!("Failed to atomically replace {}: {}", dest.display(), e))?;
+        builder.create(&path).map_err(|e| format!("Cannot create {}: {}", path.display(), e))?;
+        Ok(Self(path))
+    }
+}
 
-        // Maintain aliases in ~/.local/bin if installed there
-        if exe_dir.ends_with(".local/bin") {
-            let link_path = exe_dir.join("scythe");
-            if !link_path.exists() {
-                #[cfg(unix)]
-                let _ = std::os::unix::fs::symlink(exe_dir.join("scythe-ui"), &link_path);
-            }
-        }
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        Ok(format!("Installed v{} to {}", info.version, exe_dir.display()))
+#[cfg(target_os = "linux")]
+fn make_executable(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("Cannot make {} executable: {}", path.display(), e))
+}
+
+#[cfg(target_os = "linux")]
+fn update_appimage(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>, appimage: &std::path::Path) -> Result<String, String> {
+    let asset = info.assets.iter().find(|a| a.name.ends_with(".AppImage")).ok_or("This release has no AppImage")?;
+    say(status, info, &format!("Downloading {}...", asset.name));
+    let download = appimage.with_extension("download");
+    download_verified(info, asset, &download)?;
+    make_executable(&download)?;
+    say(status, info, "Applying the update...");
+    std::fs::rename(&download, appimage).map_err(|e| format!("Cannot replace the AppImage: {}", e))?;
+    Ok(format!("Updated the AppImage to v{}", info.version))
+}
+
+#[cfg(target_os = "linux")]
+fn update_from_tarball(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) -> Result<String, String> {
+    let asset = find_asset(info, "scythe-linux-x86_64.tar.gz").ok_or("This release has no scythe-linux-x86_64.tar.gz")?;
+    let dir = PrivateDir::new()?;
+    let archive = dir.0.join("scythe.tar.gz");
+    say(status, info, &format!("Downloading {}...", asset.name));
+    download_verified(info, asset, &archive)?;
+
+    say(status, info, "Unpacking...");
+    let unpacked = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&dir.0)
+        .output()
+        .map_err(|e| format!("Cannot run tar: {}", e))?;
+    if !unpacked.status.success() {
+        return Err(format!("Cannot unpack the update: {}", String::from_utf8_lossy(&unpacked.stderr).trim()));
+    }
+    let new = dir.0.join("scythe-linux-x86_64").join(TARBALL_BINARY);
+    if !new.is_file() {
+        return Err(format!("There is no {} in the release archive", TARBALL_BINARY));
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        // 1. Check for official NSIS installer (scythe-setup.exe)
-        if let Some(asset) = info.assets.iter().find(|a| a.name == "scythe-setup.exe") {
-            let temp_dir = std::env::temp_dir();
-            let installer_path = temp_dir.join(format!("scythe-setup-v{}.exe", info.version));
+    // Replace the file the running program resolves to: scythe-ui and
+    // scythe-daemon are links to it and follow.
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| format!("Cannot find the running program: {}", e))?;
+    say(status, info, &format!("Installing to {}...", exe.display()));
+    let staged = exe.with_extension("new");
+    std::fs::copy(&new, &staged).map_err(|e| format!("Cannot write {}: {}", staged.display(), e))?;
+    make_executable(&staged)?;
+    std::fs::rename(&staged, &exe).map_err(|e| format!("Cannot replace {}: {}", exe.display(), e))?;
 
-            set_progress(&format!("Downloading Windows installer ({})...", asset.name));
-            download_verified(info, asset, &installer_path)?;
-
-            set_progress("Launching installer...");
-            let mut cmd = std::process::Command::new(&installer_path);
-            cmd.arg("/S");
-            crate::platform::no_window(&mut cmd);
-            let _ = cmd.spawn().map_err(|e| format!("Failed to launch installer: {}", e))?;
-
-            return Ok(format!("Update installer launched for v{}.", info.version));
+    // Installs from before v0.2.21 may lack the plain name.
+    if let Some(bin) = exe.parent().filter(|dir| dir.ends_with(".local/bin")) {
+        let link = bin.join("scythe");
+        if !link.exists() {
+            let _ = std::os::unix::fs::symlink(bin.join("scythe-ui"), link);
         }
+    }
+    Ok(format!("Installed v{} to {}", info.version, exe.display()))
+}
 
-        // 2. Portable zip update
-        if let Some(asset) = info.assets.iter().find(|a| a.name == "scythe-windows-x86_64.zip") {
-            let temp_dir = std::env::temp_dir().join(format!("scythe_update_{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let zip_path = temp_dir.join("scythe-windows-x86_64.zip");
+#[cfg(target_os = "windows")]
+fn update_from_zip(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) -> Result<String, String> {
+    let asset = find_asset(info, "scythe-windows-x86_64.zip").ok_or("This release has no package for Windows")?;
+    let dir = PrivateDir::new()?;
+    let archive = dir.0.join("scythe.zip");
+    say(status, info, &format!("Downloading {}...", asset.name));
+    download_verified(info, asset, &archive)?;
 
-            set_progress(&format!("Downloading {}...", asset.name));
-            download_verified(info, asset, &zip_path)?;
+    say(status, info, "Unpacking...");
+    let unpacked = dir.0.join("unpacked");
+    std::fs::create_dir(&unpacked).map_err(|e| format!("Cannot create {}: {}", unpacked.display(), e))?;
+    // Part of Windows since 10; it reads zip files too.
+    let mut tar = std::process::Command::new("tar.exe");
+    tar.arg("-xf").arg(&archive).arg("-C").arg(&unpacked);
+    let output = crate::platform::no_window(&mut tar).output().map_err(|e| format!("Cannot run tar: {}", e))?;
+    if !output.status.success() {
+        return Err(format!("Cannot unpack the update: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
 
-            set_progress("Extracting archive...");
-            let tar_out = std::process::Command::new("tar.exe")
-                .args(["-xf", zip_path.to_str().unwrap(), "-C", temp_dir.to_str().unwrap()])
-                .output();
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot find the running program: {}", e))?;
+    let install_dir = exe.parent().ok_or("Cannot find the folder Scythe is in")?;
+    say(status, info, "Replacing the program files...");
+    let count = replace_program_files(&unpacked, install_dir)?;
+    Ok(format!("Updated {} files to v{} in {}", count, info.version, install_dir.display()))
+}
 
-            let extracted_ok = tar_out.map(|o| o.status.success()).unwrap_or(false);
-            if !extracted_ok {
-                let ps_script = format!(
-                    "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-                    zip_path.display(),
-                    temp_dir.display()
-                );
-                let _ = std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", &ps_script])
-                    .output()
-                    .map_err(|e| format!("Extraction failed: {}", e))?;
+/// Every .exe and .dll below `dir`.
+#[cfg(any(target_os = "windows", test))]
+fn program_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if extension == "exe" || extension == "dll" {
+                found.push(path);
             }
+        }
+    }
+    found
+}
 
-            let current_exe = std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {}", e))?;
-            let exe_dir = current_exe.parent().ok_or_else(|| "Invalid executable path".to_string())?;
+/// Replaces the program files in `install_dir` with the ones below `new`.
+///
+/// Windows does not let a running program be overwritten but lets it be
+/// renamed, so each old file is moved aside first. If any file cannot be
+/// replaced, every one already done is put back: half an update does not
+/// start.
+#[cfg(any(target_os = "windows", test))]
+fn replace_program_files(new: &std::path::Path, install_dir: &std::path::Path) -> Result<usize, String> {
+    let files = program_files(new);
+    if files.is_empty() {
+        return Err("The update has no program files in it".to_string());
+    }
+    // (installed file, its old version if there was one)
+    let mut done: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> = Vec::new();
+    for file in &files {
+        let name = file.file_name().unwrap_or_default();
+        let target = install_dir.join(name);
+        let mut old_name = name.to_os_string();
+        old_name.push(".old");
+        let old = install_dir.join(old_name);
 
-            set_progress("Replacing binaries and libraries...");
-            let mut files_to_update = Vec::new();
-            let mut search_dirs = vec![temp_dir.clone()];
-            while let Some(dir) = search_dirs.pop() {
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            search_dirs.push(path);
-                        } else if path.is_file() {
-                            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            let lower = name.to_lowercase();
-                            if lower.ends_with(".exe") || lower.ends_with(".dll") {
-                                files_to_update.push((path, name));
-                            }
-                        }
-                    }
+        let _ = std::fs::remove_file(&old);
+        let moved = if target.exists() { std::fs::rename(&target, &old).map(|()| Some(old)) } else { Ok(None) };
+        let result = moved.and_then(|old| {
+            done.push((target.clone(), old));
+            std::fs::copy(file, &target)
+        });
+        if let Err(e) = result
+            && files.is_empty()
+        {
+            for (target, old) in done.into_iter().rev() {
+                let _ = std::fs::remove_file(&target);
+                if let Some(old) = old {
+                    let _ = std::fs::rename(old, target);
                 }
             }
-
-            for (src, name) in files_to_update {
-                let dest = exe_dir.join(&name);
-                let dest_old = exe_dir.join(format!("{}.old", name));
-                let _ = std::fs::remove_file(&dest_old);
-                let _ = std::fs::rename(&dest, &dest_old);
-                let _ = std::fs::copy(&src, &dest);
-            }
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return Ok(format!("Updated binaries to v{} in {}", info.version, exe_dir.display()));
+            return Err(format!("Cannot replace {}: {}. The old version is still installed.", target.display(), e));
         }
-
-        Err("No compatible Windows package found in release assets".to_string())
     }
-
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        Err("Automatic update is not supported on this operating system".to_string())
-    }
+    Ok(files.len())
 }
 
 pub fn restart_application() {
@@ -558,12 +576,58 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  scythe-x86_64.
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The release tarball holds the real binary as `scythe`; scythe-ui and
-    /// scythe-daemon are symlinks to it. Installing the symlinks copied the
-    /// old binary onto itself, so auto-update never updated anything.
+    fn folder(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("scythe-upd-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
     #[test]
-    fn test_tarball_install_copies_the_real_binary() {
-        assert_eq!(TARBALL_BINARY, "scythe");
+    fn test_an_update_replaces_programs_and_libraries_only() {
+        let new = folder("new", &[("scythe/scythe.exe", "2"), ("scythe/lib/av.dll", "2"), ("scythe/README.txt", "2")]);
+        let installed = folder("installed", &[("scythe.exe", "1"), ("README.txt", "1")]);
+        let result = replace_program_files(&new, &installed);
+        let read = |name: &str| std::fs::read_to_string(installed.join(name)).unwrap_or_default();
+        let after = [read("scythe.exe"), read("av.dll"), read("README.txt"), read("scythe.exe.old")];
+        std::fs::remove_dir_all(&new).unwrap();
+        std::fs::remove_dir_all(&installed).unwrap();
+        assert_eq!(result, Ok(2));
+        assert_eq!(after, ["2", "2", "1", "1"]);
+    }
+
+    /// A file that could not be replaced was skipped and the update called
+    /// done, which left a mix of two versions.
+    #[test]
+    fn test_a_failed_update_puts_the_old_version_back() {
+        let new = folder("new-bad", &[("a.exe", "2"), ("b.dll", "2")]);
+        let installed = folder("installed-bad", &[("a.exe", "1"), ("b.dll", "1")]);
+        // One old copy cannot be moved aside: its name is taken by a folder.
+        std::fs::create_dir_all(installed.join("b.dll.old").join("in the way")).unwrap();
+        let result = replace_program_files(&new, &installed);
+        let read = |name: &str| std::fs::read_to_string(installed.join(name)).unwrap_or_default();
+        let after = [read("a.exe"), read("b.dll")];
+        std::fs::remove_dir_all(&new).unwrap();
+        std::fs::remove_dir_all(&installed).unwrap();
+        assert!(result.is_err(), "a failed update was reported as done");
+        assert_eq!(after, ["1", "1"], "two versions are mixed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_the_update_folder_is_private_and_goes_away() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("scythe-upd-private-{}", std::process::id()));
+        let dir = PrivateDir::create(path.clone()).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        drop(dir);
+        assert_eq!(mode, 0o700, "other users can reach the update");
+        assert!(!path.exists(), "the download was left behind");
     }
 
     #[test]

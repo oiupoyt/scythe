@@ -1,4 +1,83 @@
+//! The global hotkeys: what they do, and how they are written.
+
+use crate::config::ScytheConfig;
 use global_hotkey::hotkey::{HotKey, Modifiers, Code};
+
+/// What a global hotkey can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyAction {
+    Menu,
+    SaveReplay,
+    ToggleRecord,
+    PauseRecord,
+    Screenshot,
+    ToggleCursor,
+    MuteMic,
+    MuteSystem,
+}
+
+impl HotkeyAction {
+    /// Every action, in the order Settings lists them.
+    pub const ALL: [Self; 8] = [
+        Self::Menu,
+        Self::SaveReplay,
+        Self::ToggleRecord,
+        Self::PauseRecord,
+        Self::Screenshot,
+        Self::ToggleCursor,
+        Self::MuteMic,
+        Self::MuteSystem,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Menu => "Menu Overlay",
+            Self::SaveReplay => "Save Instant Replay",
+            Self::ToggleRecord => "Start / Stop Record",
+            Self::PauseRecord => "Start / Stop Record (second key)",
+            Self::Screenshot => "Take Screenshot",
+            Self::ToggleCursor => "Toggle Mouse Cursor",
+            Self::MuteMic => "Mute / Unmute Microphone",
+            Self::MuteSystem => "Mute / Unmute System Audio",
+        }
+    }
+
+    /// The `scythe` argument that does this.
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Menu => "--menu",
+            Self::SaveReplay => "--save",
+            Self::ToggleRecord => "--record",
+            Self::PauseRecord => "--pause",
+            Self::Screenshot => "--screenshot",
+            Self::ToggleCursor => "--cursor",
+            Self::MuteMic => "--mute-mic",
+            Self::MuteSystem => "--mute-sys",
+        }
+    }
+
+    /// The setting that holds this action's hotkey.
+    pub fn hotkey(self, config: &mut ScytheConfig) -> &mut String {
+        match self {
+            Self::Menu => &mut config.menu_hotkey,
+            Self::SaveReplay => &mut config.save_hotkey,
+            Self::ToggleRecord => &mut config.record_hotkey,
+            Self::PauseRecord => &mut config.pause_hotkey,
+            Self::Screenshot => &mut config.screenshot_hotkey,
+            Self::ToggleCursor => &mut config.cursor_hotkey,
+            Self::MuteMic => &mut config.mute_mic_hotkey,
+            Self::MuteSystem => &mut config.mute_sys_hotkey,
+        }
+    }
+}
+
+/// Puts every hotkey back to its default.
+pub fn reset_hotkeys(config: &mut ScytheConfig) {
+    let mut defaults = ScytheConfig::default();
+    for action in HotkeyAction::ALL {
+        *action.hotkey(config) = std::mem::take(action.hotkey(&mut defaults));
+    }
+}
 
 pub fn parse_hotkey(s: &str) -> Option<HotKey> {
     let mut mods = Modifiers::empty();
@@ -97,20 +176,11 @@ mod tests {
     }
 
     #[test]
-    fn test_all_eight_default_scythe_hotkeys() {
-        let defaults = [
-            ("Alt+Z", "menu"),
-            ("Ctrl+Shift+R", "save_replay"),
-            ("Ctrl+Shift+F9", "record_toggle"),
-            ("Ctrl+Shift+F8", "pause_record"),
-            ("Ctrl+Shift+S", "screenshot"),
-            ("Ctrl+Shift+F10", "toggle_cursor"),
-            ("Ctrl+Shift+M", "mute_mic"),
-            ("Ctrl+Shift+N", "mute_sys"),
-        ];
-        for (hk_str, label) in defaults {
-            assert!(parse_hotkey(hk_str).is_some(), "Hotkey '{}' for '{}' must parse successfully", hk_str, label);
+    fn test_every_default_hotkey_can_be_registered() {
+        let mut defaults = ScytheConfig::default();
+        for action in HotkeyAction::ALL {
+            let combo = action.hotkey(&mut defaults).clone();
+            assert!(parse_hotkey(&combo).is_some(), "{} for {} cannot be read", combo, action.label());
         }
     }
 }
-

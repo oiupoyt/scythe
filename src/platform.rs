@@ -1,6 +1,6 @@
 //! Process helpers shared by the CLI, the daemon, the overlay and the updater.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[cfg(target_os = "windows")]
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -24,6 +24,15 @@ pub fn self_command() -> Command {
     };
     no_window(&mut cmd);
     cmd
+}
+
+/// Starts a program without its output, and without leaving a zombie behind
+/// in a process that keeps running.
+pub fn spawn_detached(cmd: &mut Command) {
+    let child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Ok(mut child) = child {
+        std::thread::spawn(move || child.wait());
+    }
 }
 
 /// Points WAYLAND_DISPLAY at a running compositor when the process was

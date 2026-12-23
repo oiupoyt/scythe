@@ -275,7 +275,7 @@ fn render_overlay_views_to_png() {
         shoot(&mut harness, &busy, name, &mut failures);
     }
 
-    harness.state_mut().listening_keybind = Some(KeybindAction::SaveReplay);
+    harness.state_mut().listening_keybind = Some(HotkeyAction::SaveReplay);
     shoot(&mut harness, &busy, "11-settings-general-capturing-hotkey", &mut failures);
     harness.state_mut().listening_keybind = None;
 
@@ -598,7 +598,7 @@ fn test_leaving_settings_unchanged_writes_nothing() {
 fn test_changing_tab_keeps_edits_and_stops_hotkey_capture() {
     let (mut harness, _events, effects) = overlay(ScytheConfig::default(), GENERAL);
     harness.state_mut().draft = edited_config();
-    harness.state_mut().listening_keybind = Some(KeybindAction::SaveReplay);
+    harness.state_mut().listening_keybind = Some(HotkeyAction::SaveReplay);
     press(&mut harness, "Livestream");
     assert_eq!(harness.state().current_view, LIVESTREAM);
     assert_eq!(harness.state().listening_keybind, None);
@@ -642,7 +642,7 @@ fn test_a_config_read_late_keeps_the_edits() {
 #[test]
 fn test_a_captured_hotkey_goes_to_the_config_and_nowhere_else() {
     let (mut harness, _events, effects) = overlay(ScytheConfig::default(), GENERAL);
-    harness.state_mut().listening_keybind = Some(KeybindAction::ToggleCursor);
+    harness.state_mut().listening_keybind = Some(HotkeyAction::ToggleCursor);
     harness.press_key_modifiers(egui::Modifiers::ALT, egui::Key::K);
     harness.run_steps(2);
     assert_eq!(harness.state().draft.cursor_hotkey, "Alt+K");
@@ -654,10 +654,10 @@ fn test_a_captured_hotkey_goes_to_the_config_and_nowhere_else() {
 #[test]
 fn test_every_action_has_its_own_hotkey_setting() {
     let mut config = ScytheConfig::default();
-    for (i, action) in KeybindAction::ALL.into_iter().enumerate() {
+    for (i, action) in HotkeyAction::ALL.into_iter().enumerate() {
         *action.hotkey(&mut config) = format!("Alt+F{}", i + 1);
     }
-    for (i, action) in KeybindAction::ALL.into_iter().enumerate() {
+    for (i, action) in HotkeyAction::ALL.into_iter().enumerate() {
         assert_eq!(*action.hotkey(&mut config), format!("Alt+F{}", i + 1), "{} shares its setting", action.label());
     }
     reset_hotkeys(&mut config);

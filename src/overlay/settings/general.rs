@@ -73,7 +73,7 @@ impl ScytheOverlayApp {
         ui.add_space(10.0);
 
         render_section_card(ui, "Global Keyboard Shortcuts", |ui| {
-            for action in KeybindAction::ALL {
+            for action in HotkeyAction::ALL {
                 let is_listening = self.listening_keybind == Some(action);
                 ui.horizontal(|ui| {
                     ui.label(

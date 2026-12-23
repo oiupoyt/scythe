@@ -139,30 +139,30 @@ impl Default for ScytheConfig {
         Self {
             accent_color: default_accent_color(),
             replay_enabled: true,
-            replay_duration_sec: 60,
-            replay_bitrate_kbps: 18000,
+            replay_duration_sec: default_replay_duration(),
+            replay_bitrate_kbps: default_replay_bitrate(),
             
-            record_bitrate_kbps: 20000,
-            fps: 60,
-            video_codec: "h264".to_string(),
+            record_bitrate_kbps: default_record_bitrate(),
+            fps: default_fps(),
+            video_codec: default_video_codec(),
             output_directory: Self::default_output_directory(),
             show_cursor: true,
-            audio_device: "default".to_string(),
-            audio_mode: "system".to_string(),
+            audio_device: default_audio_device(),
+            audio_mode: default_audio_mode(),
             mic_volume: default_mic_volume(),
             system_volume: default_system_volume(),
             
             autostart: false,
             autostart_replay: false,
             autostart_overlay: false,
-            save_hotkey: "Ctrl+Shift+R".to_string(),
-            menu_hotkey: "Alt+Z".to_string(),
-            record_hotkey: "Ctrl+Shift+F9".to_string(),
-            cursor_hotkey: "Ctrl+Shift+F10".to_string(),
+            save_hotkey: default_save_hotkey(),
+            menu_hotkey: default_menu_hotkey(),
+            record_hotkey: default_record_hotkey(),
+            cursor_hotkey: default_cursor_hotkey(),
             auto_check_updates: true,
             do_not_ask_updates: false,
-            stream_service: "twitch".to_string(),
-            stream_url: "rtmp://live.twitch.tv/app/".to_string(),
+            stream_service: default_stream_service(),
+            stream_url: default_stream_url(),
             stream_key: String::new(),
 
             screenshot_hotkey: default_screenshot_hotkey(),
@@ -327,8 +327,6 @@ impl ScytheConfig {
         let json = serde_json::to_string_pretty(self)?;
         write_config_file(&path, &json)?;
 
-        self.sync_autostart();
-
         Ok(())
     }
 
@@ -353,146 +351,7 @@ impl ScytheConfig {
         Ok(config)
     }
 
-    pub fn sync_autostart(&self) {
-        #[cfg(unix)]
-        {
-            let home = match std::env::var("HOME") {
-                Ok(h) => PathBuf::from(h),
-                Err(_) => return,
-            };
-
-            let autostart_dir = home.join(".config").join("autostart");
-            let _ = fs::create_dir_all(&autostart_dir);
-
-            // 1. Replay daemon autostart entry
-            let daemon_desktop = autostart_dir.join("scythe-daemon.desktop");
-            if self.autostart_replay {
-                let content = "[Desktop Entry]\n\
-Type=Application\n\
-Name=Scythe Replay Engine\n\
-Comment=Scythe Background Screen Recorder & Instant Replay Daemon\n\
-Icon=scythe\n\
-Exec=scythe daemon\n\
-Terminal=false\n\
-Hidden=false\n\
-X-GNOME-Autostart-enabled=true\n";
-                let _ = fs::write(&daemon_desktop, content);
-            } else {
-                let _ = fs::remove_file(&daemon_desktop);
-            }
-
-            // 2. Overlay autostart entry
-            let overlay_desktop = autostart_dir.join("scythe-overlay.desktop");
-            if self.autostart_overlay {
-                let content = "[Desktop Entry]\n\
-Type=Application\n\
-Name=Scythe Overlay\n\
-Comment=Scythe Screen Recorder HUD Overlay\n\
-Icon=scythe\n\
-Exec=scythe --menu\n\
-Terminal=false\n\
-Hidden=false\n\
-X-GNOME-Autostart-enabled=true\n";
-                let _ = fs::write(&overlay_desktop, content);
-            } else {
-                let _ = fs::remove_file(&overlay_desktop);
-            }
-
-            // 3. Hyprland execs.lua integration if present
-            let hypr_execs_lua = home.join(".config").join("hypr").join("hyprland").join("execs.lua");
-            if hypr_execs_lua.exists()
-                && let Ok(mut text) = fs::read_to_string(&hypr_execs_lua) {
-                    let mut modified = false;
-
-                    let daemon_cmd_pattern = "scythe daemon";
-                    let daemon_cmd_line = "    hl.exec_cmd(\"scythe daemon\")\n";
-                    if self.autostart_replay {
-                        if !text.contains(daemon_cmd_pattern)
-                            && let Some(pos) = text.rfind("end)") {
-                                text.insert_str(pos, daemon_cmd_line);
-                                modified = true;
-                            }
-                    } else if text.contains(daemon_cmd_pattern) {
-                        text = text.lines()
-                            .filter(|l| !l.contains(daemon_cmd_pattern))
-                            .collect::<Vec<_>>()
-                            .join("\n") + "\n";
-                        modified = true;
-                    }
-
-                    let overlay_cmd_pattern = "scythe --menu";
-                    let overlay_cmd_line = "    hl.exec_cmd(\"scythe --menu\")\n";
-                    if self.autostart_overlay {
-                        if !text.contains(overlay_cmd_pattern)
-                            && let Some(pos) = text.rfind("end)") {
-                                text.insert_str(pos, overlay_cmd_line);
-                                modified = true;
-                            }
-                    } else if text.contains(overlay_cmd_pattern) {
-                        text = text.lines()
-                            .filter(|l| !l.contains(overlay_cmd_pattern))
-                            .collect::<Vec<_>>()
-                            .join("\n") + "\n";
-                        modified = true;
-                    }
-
-                    if modified {
-                        let _ = fs::write(&hypr_execs_lua, text);
-                    }
-                }
-        }
-    }
-
-    /// Enable or disable session autostart for the daemon and the overlay.
-    ///
-    /// Linux only: systemd user units and XDG autostart entries. Windows has no
-    /// equivalent implementation yet, so the call is a no-op there.
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    pub fn apply_autostart_system(enable_replay: bool, enable_overlay: bool) {
-        #[cfg(target_os = "linux")]
-        {
-            // 1. systemd user service enable / disable
-            if enable_replay {
-                let _ = std::process::Command::new("systemctl")
-                    .args(["--user", "enable", "scythe-daemon.service"])
-                    .status();
-            } else {
-                let _ = std::process::Command::new("systemctl")
-                    .args(["--user", "disable", "scythe-daemon.service"])
-                    .status();
-            }
-
-            // 2. Standard XDG autostart desktop entry for session login
-            if let Some(config_dir) = dirs::config_dir() {
-                let autostart_dir = config_dir.join("autostart");
-                let _ = std::fs::create_dir_all(&autostart_dir);
-                let daemon_desktop = autostart_dir.join("scythe-daemon.desktop");
-                let overlay_desktop = autostart_dir.join("scythe-overlay.desktop");
-
-                if enable_replay {
-                    let content = "[Desktop Entry]\nType=Application\nName=Scythe Replay Daemon\nExec=scythe daemon\nTerminal=false\nCategories=AudioVideo;Recorder;\nX-GNOME-Autostart-enabled=true\n";
-                    let _ = std::fs::write(&daemon_desktop, content);
-                } else {
-                    let _ = std::fs::remove_file(&daemon_desktop);
-                }
-
-                if enable_overlay {
-                    let content = "[Desktop Entry]\nType=Application\nName=Scythe Overlay\nExec=scythe --menu\nTerminal=false\nCategories=AudioVideo;Recorder;\nX-GNOME-Autostart-enabled=true\n";
-                    let _ = std::fs::write(&overlay_desktop, content);
-                } else {
-                    let _ = std::fs::remove_file(&overlay_desktop);
-                }
-            }
-        }
-    }
-
-    pub fn notify_daemon_reload() {
-        std::thread::spawn(|| {
-            let _ = crate::ipc::send_command(crate::ipc::Command::ReloadConfig);
-        });
-    }
-
-    /// Formats video filenames with informative local timestamps, e.g. "Replay-18-30-00_05-09-2026.mp4"
+    /// Whether the machine runs on mains power. True where it cannot be told.
     pub fn is_ac_power_connected() -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -548,6 +407,7 @@ X-GNOME-Autostart-enabled=true\n";
         true
     }
 
+    /// A name with the local time in it, e.g. "Replay-18-30-00_05-09-2026.mp4".
     pub fn format_video_filename(prefix: &str, ext: &str) -> String {
         unsafe {
             let t = libc::time(std::ptr::null_mut());

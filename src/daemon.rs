@@ -12,56 +12,11 @@ use std::env;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-/// Returns true when the overlay process recorded in the pid file is still alive.
-fn overlay_alive() -> bool {
-    let pid_path = crate::ipc::get_overlay_pid_path();
-    let Ok(content) = std::fs::read_to_string(&pid_path) else {
-        return false;
-    };
-    let Ok(pid) = content.trim().parse::<i32>() else {
-        return false;
-    };
-    if pid <= 0 {
-        return false;
-    }
-
-    #[cfg(unix)]
-    {
-        unsafe { libc::kill(pid, 0) == 0 }
-    }
-    #[cfg(windows)]
-    {
-        use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-        use windows::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) else {
-                return false;
-            };
-            let mut code = 0u32;
-            let alive = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
-            let _ = CloseHandle(handle);
-            alive
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        false
-    }
-}
-
 /// Opens the HUD overlay without toggling an already-visible one closed.
 fn spawn_overlay_once() {
-    if overlay_alive() {
-        return;
+    if crate::pidfile::other_owner(&crate::ipc::get_overlay_pid_path()).is_none() {
+        crate::platform::spawn_detached(crate::platform::self_command().arg("--menu"));
     }
-    let mut cmd = crate::platform::self_command();
-    cmd.arg("--menu")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let _ = cmd.spawn();
 }
 
 /// Assigns presentation timestamps, in frame units, to encoded video frames.

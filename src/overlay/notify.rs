@@ -241,13 +241,8 @@ pub fn show_shadowplay_toast(title: &str, subtitle: &str, icon: ToastIcon) {
             if let Some(ic) = icon_arg {
                 cmd.args(["--icon", ic]);
             }
-            cmd.stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-
-            if cmd.spawn().is_ok() {
-                return;
-            }
+            crate::platform::spawn_detached(&mut cmd);
+            return;
         }
     }
 
@@ -261,12 +256,7 @@ pub fn show_shadowplay_toast(title: &str, subtitle: &str, icon: ToastIcon) {
         ToastIcon::Info => "info",
     };
     let toast_argv = ["--toast", title, subtitle, icon_str];
-    let _ = crate::platform::self_command()
-        .args(toast_argv)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    crate::platform::spawn_detached(crate::platform::self_command().args(toast_argv));
 }
 
 /// The size of a notification in its own window. The window was made this
@@ -355,47 +345,10 @@ pub fn run_egui_toast(title: &str, subtitle: &str, icon: ToastIcon) {
     let accent = resolve_accent_color(&cfg.accent_color);
 
     let toast_pid_path = crate::ipc::get_toast_pid_path();
-    if let Ok(prev_pid_str) = std::fs::read_to_string(&toast_pid_path)
-        && let Ok(prev_pid) = prev_pid_str.trim().parse::<u32>()
-        && prev_pid != std::process::id() as u32 {
-            #[cfg(target_os = "windows")]
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
-                };
-                use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-                use windows::Win32::System::Threading::{
-                    OpenProcess, TerminateProcess, PROCESS_TERMINATE, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-                };
-
-                unsafe extern "system" fn close_toast(hwnd: HWND, lparam: LPARAM) -> BOOL {
-                    unsafe {
-                        let target = lparam.0 as u32;
-                        let mut pid = 0u32;
-                        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                        if pid == target {
-                            let _ = PostMessageW(hwnd, WM_CLOSE, None, None);
-                        }
-                        BOOL(1)
-                    }
-                }
-
-                let _ = EnumWindows(Some(close_toast), LPARAM(prev_pid as isize));
-                if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, prev_pid) {
-                    let _ = WaitForSingleObject(h, 100);
-                    let _ = TerminateProcess(h, 0);
-                    let _ = windows::Win32::Foundation::CloseHandle(h);
-                }
-            }
-            #[cfg(not(target_os = "windows"))]
-            unsafe {
-                let _ = libc::kill(prev_pid as i32, libc::SIGTERM);
-                std::thread::sleep(Duration::from_millis(50));
-                let _ = libc::kill(prev_pid as i32, libc::SIGKILL);
-            }
-        }
-    let _ = std::fs::create_dir_all(toast_pid_path.parent().unwrap_or(std::path::Path::new(".")));
-    let _ = std::fs::write(&toast_pid_path, std::process::id().to_string());
+    if let Some(previous) = crate::pidfile::other_owner(&toast_pid_path) {
+        crate::pidfile::end(previous, Duration::from_millis(50));
+    }
+    crate::pidfile::claim(&toast_pid_path);
 
     let (mon_x, mon_y, screen_w, _) = query_focused_monitor_rect();
     let position = [(mon_x + screen_w - TOAST_SIZE.x).max(0.0), mon_y + 16.0];

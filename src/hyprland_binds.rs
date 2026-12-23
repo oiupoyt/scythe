@@ -1,5 +1,8 @@
-#[cfg(unix)]
-use std::process::Command;
+//! Hotkeys and window rules on Hyprland, added to the running compositor
+//! without touching its config file.
+
+use crate::config::ScytheConfig;
+use crate::hotkey::HotkeyAction;
 #[cfg(unix)]
 use std::env;
 #[cfg(unix)]
@@ -8,7 +11,9 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 #[cfg(unix)]
 use std::path::PathBuf;
-use crate::config::ScytheConfig;
+#[cfg(unix)]
+use std::process::Command;
+
 pub fn is_hyprland() -> bool {
     #[cfg(unix)]
     {
@@ -23,188 +28,134 @@ pub fn is_hyprland() -> bool {
     }
 }
 
-/// Convert standard hotkey format (e.g. "Ctrl+Shift+R") to Hyprland bind format ("CONTROL_SHIFT, R")
+/// The modifiers, in Hyprland's names, and the key of a hotkey such as
+/// "Ctrl+Shift+R".
+fn split_hotkey(hotkey: &str) -> Option<(Vec<&'static str>, &str)> {
+    let mut parts: Vec<&str> = hotkey.split('+').map(str::trim).collect();
+    let key = parts.pop().filter(|key| !key.is_empty())?;
+    let modifiers = parts
+        .into_iter()
+        .filter_map(|part| match part.to_lowercase().as_str() {
+            "ctrl" | "control" => Some("CONTROL"),
+            "shift" => Some("SHIFT"),
+            "alt" => Some("ALT"),
+            "super" | "win" | "windows" | "meta" | "cmd" => Some("SUPER"),
+            _ => None,
+        })
+        .collect();
+    Some((modifiers, key))
+}
+
+/// "Ctrl+Shift+R" as ("CONTROL_SHIFT", "R"), for `hyprctl keyword bind`.
 pub fn hotkey_to_hyprland(hotkey: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = hotkey.split('+').map(|s| s.trim()).collect();
-    if parts.is_empty() {
-        return None;
-    }
-
-    let mut mods = Vec::new();
-    let mut key = "";
-
-    for (i, &part) in parts.iter().enumerate() {
-        if i == parts.len() - 1 {
-            key = part;
-        } else {
-            let m = match part.to_lowercase().as_str() {
-                "ctrl" | "control" => "CONTROL",
-                "shift" => "SHIFT",
-                "alt" => "ALT",
-                "super" | "win" | "meta" => "SUPER",
-                _ => continue,
-            };
-            mods.push(m);
-        }
-    }
-
-    if key.is_empty() {
-        return None;
-    }
-
-    let mod_str = if mods.is_empty() {
-        "".to_string()
-    } else {
-        mods.join("_")
-    };
-
-    Some((mod_str, key.to_string()))
+    split_hotkey(hotkey).map(|(modifiers, key)| (modifiers.join("_"), key.to_string()))
 }
 
+/// "Ctrl+Shift+R" as "CONTROL + SHIFT + R", for Hyprland's Lua API.
 pub fn hotkey_to_hyprland_lua(hotkey: &str) -> Option<String> {
-    let parts: Vec<&str> = hotkey.split('+').map(|s| s.trim()).collect();
-    if parts.is_empty() {
-        return None;
-    }
+    split_hotkey(hotkey).map(|(mut parts, key)| {
+        parts.push(key);
+        parts.join(" + ")
+    })
+}
 
-    let mut mods = Vec::new();
-    let mut key = "";
+/// Window rules for Hyprland 0.55 and later, as arguments to
+/// `hl.window_rule`. Hyprland refuses a whole rule for one field it does not
+/// know, and then none of it applies.
+#[cfg(unix)]
+const LUA_RULES: [&str; 5] = [
+    r#"match = { class = "^(scythe-overlay)$" }, float = true, pin = true, move = {"0", "0"}, size = {"100%", "100%"}, no_anim = true, border = false, shadow = false, rounding = 0"#,
+    r#"match = { class = "^(scythe-toast)$" }, float = true, pin = true, move = {"(monitor_w-380)", "16"}, no_anim = true, border = false, shadow = false, rounding = 0"#,
+    r#"match = { title = "^(Select a folder for Scythe)$" }, float = true, pin = true, stay_focused = true, center = true"#,
+    r#"match = { class = "^(kdialog)$" }, float = true, pin = true, stay_focused = true, center = true"#,
+    r#"match = { class = "^(org.kde.kdialog)$" }, float = true, pin = true, stay_focused = true, center = true"#,
+];
 
-    for (i, &part) in parts.iter().enumerate() {
-        if i == parts.len() - 1 {
-            key = part;
-        } else {
-            let m = match part.to_lowercase().as_str() {
-                "ctrl" | "control" => "CONTROL",
-                "shift" => "SHIFT",
-                "alt" => "ALT",
-                "super" | "win" | "meta" => "SUPER",
-                _ => continue,
-            };
-            mods.push(m);
-        }
-    }
+/// The same rules for older versions: what they apply to, and the rules.
+#[cfg(unix)]
+const LEGACY_RULES: [(&str, &[&str]); 5] = [
+    ("class:^(scythe-overlay)$", &["float", "pin", "move 0 0", "size 100% 100%", "noborder", "noshadow", "rounding 0", "stayfocused"]),
+    ("class:^(scythe-toast)$", &["float", "pin", "move 100%-w 16", "noborder"]),
+    ("title:^(Select a folder for Scythe)$", &["float", "pin", "stayfocused", "center"]),
+    ("class:^(kdialog)$", &["float", "pin", "stayfocused", "center"]),
+    ("class:^(org.kde.kdialog)$", &["float", "pin", "stayfocused", "center"]),
+];
 
-    if key.is_empty() {
-        return None;
+/// Runs a line of Lua in Hyprland. Says so when Hyprland refuses it.
+#[cfg(unix)]
+fn run_lua(script: &str) -> bool {
+    let Ok(out) = Command::new("hyprctl").args(["eval", script]).output() else { return false };
+    let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let accepted = out.status.success() && answer.starts_with("ok");
+    if !accepted {
+        eprintln!("Hyprland refused `{}`: {}", script, answer);
     }
-
-    if mods.is_empty() {
-        Some(key.to_string())
-    } else {
-        Some(format!("{} + {}", mods.join(" + "), key))
-    }
+    accepted
 }
 
 #[cfg(unix)]
-static RULES_INITIALIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn set_keyword(keyword: &str, value: &str) {
+    let _ = Command::new("hyprctl").args(["keyword", keyword, value]).output();
+}
 
+/// Whether this Hyprland takes Lua. Older ones only know keywords.
 #[cfg(unix)]
-/// Dynamically inject binds and window rules into running Hyprland without touching hyprland.conf
+fn speaks_lua() -> bool {
+    static LUA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LUA.get_or_init(|| {
+        Command::new("hyprctl")
+            .args(["eval", "return 1"])
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"ok"))
+    })
+}
+
+/// A text as a Lua string.
+#[cfg(unix)]
+fn lua_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Held while binds change, so a config reload and a changed hotkey do not
+/// undo each other's half-done work.
+#[cfg(unix)]
+static BINDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Adds the window rules and the hotkeys to the running Hyprland.
+#[cfg(unix)]
 pub fn register_hyprland_binds(config: &ScytheConfig) {
     if !is_hyprland() {
         return;
     }
-
-    if !RULES_INITIALIZED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        // Register modern Hyprland (0.55+) layer rules for genuine frosted glass blur & floating window rules
-        let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.layer_rule({ match = { namespace = "scythe-overlay" }, blur = true, ignore_alpha = 0.1 })"#])
-            .output();
-        let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.layer_rule({ match = { namespace = "scythe-notification" }, blur = true, ignore_alpha = 0.1 })"#])
-            .output();
-        let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.window_rule({ match = { class = "^(scythe-overlay)$" }, float = true, pin = true, move = {"0", "0"}, size = {"100%", "100%"}, no_anim = true, border = false, shadow = false, rounding = 0 })"#])
-            .output();
-        let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.window_rule({ match = { class = "^(scythe-toast)$" }, float = true, pin = true, move = {"(monitor_w-340)", "16"}, no_anim = true, border = false, shadow = false, rounding = 0 })"#])
-            .output();
-        let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.window_rule({ match = { title = "Select a folder for Scythe" }, float = true, pin = true, stay_focused = true, center = true })"#])
-            .output();
-        let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.window_rule({ match = { class = "kdialog" }, float = true, pin = true, stay_focused = true, center = true })"#])
-            .output();
-        let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.window_rule({ match = { class = "org.kde.kdialog" }, float = true, pin = true, stay_focused = true, center = true })"#])
-            .output();
-
-    // Also register legacy window rules for backward compatibility with older Hyprland versions
-    let legacy_rules = [
-        "float, class:^(scythe-overlay)$",
-        "move 0 0, class:^(scythe-overlay)$",
-        "size 100% 100%, class:^(scythe-overlay)$",
-        "pin, class:^(scythe-overlay)$",
-        "noborder, class:^(scythe-overlay)$",
-        "noshadow, class:^(scythe-overlay)$",
-        "rounding 0, class:^(scythe-overlay)$",
-        "stayfocused, class:^(scythe-overlay)$",
-        "float, title:^(Select a folder for Scythe)$",
-        "pin, title:^(Select a folder for Scythe)$",
-        "stayfocused, title:^(Select a folder for Scythe)$",
-        "center, title:^(Select a folder for Scythe)$",
-        "float, class:^(kdialog)$",
-        "pin, class:^(kdialog)$",
-        "stayfocused, class:^(kdialog)$",
-        "center, class:^(kdialog)$",
-        "float, class:^(org.kde.kdialog)$",
-        "pin, class:^(org.kde.kdialog)$",
-        "stayfocused, class:^(org.kde.kdialog)$",
-        "center, class:^(org.kde.kdialog)$",
-        "float, class:^(scythe-hud)$",
-        "move 0 0, class:^(scythe-hud)$",
-        "size 100% 100%, class:^(scythe-hud)$",
-        "pin, class:^(scythe-hud)$",
-        "float, class:^(scythe-toast)$",
-        "pin, class:^(scythe-toast)$",
-        "noborder, class:^(scythe-toast)$",
-        "move 100%-w 16, class:^(scythe-toast)$",
-    ];
-        for rule in legacy_rules {
-            let _ = Command::new("hyprctl")
-                .args(["keyword", "windowrulev2", rule])
-                .output();
+    if speaks_lua() {
+        for rule in LUA_RULES {
+            run_lua(&format!("hl.window_rule({{ {} }})", rule));
+        }
+    } else {
+        for (window, rules) in LEGACY_RULES {
+            for rule in rules {
+                set_keyword("windowrulev2", &format!("{}, {}", rule, window));
+            }
         }
     }
+    let _changing = BINDS.lock();
+    bind_all(config);
+}
 
-    let binds = [
-        (&config.menu_hotkey, "scythe-ui --menu"),
-        (&config.save_hotkey, "scythe-ui --save"),
-        (&config.record_hotkey, "scythe-ui --record"),
-        (&config.pause_hotkey, "scythe-ui --pause"),
-        (&config.cursor_hotkey, "scythe-ui --cursor"),
-        (&config.screenshot_hotkey, "scythe-ui --screenshot"),
-        (&config.mute_mic_hotkey, "scythe-ui --mute-mic"),
-        (&config.mute_sys_hotkey, "scythe-ui --mute-sys"),
-    ];
-
-    for (hotkey, cmd) in binds {
-        unbind_hotkey(hotkey);
-
-        // Try modern Hyprland Lua eval first
-        if let Some(lua_combo) = hotkey_to_hyprland_lua(hotkey) {
-            let lua_script = format!(r#"hl.bind("{}", hl.dsp.exec_cmd("{}"))"#, lua_combo, cmd);
-            if let Ok(out) = Command::new("hyprctl").args(["eval", &lua_script]).output()
-                && out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ok") {
-                    println!("Hyprland dynamic bind active (Lua): {}", lua_combo);
-                    continue;
+#[cfg(unix)]
+fn bind_all(config: &ScytheConfig) {
+    let mut config = config.clone();
+    for action in HotkeyAction::ALL {
+        let hotkey = action.hotkey(&mut config).clone();
+        let command = format!("scythe-ui {}", action.command());
+        // A key bound twice would run its command twice.
+        unbind_hotkey(&hotkey);
+        if speaks_lua() {
+            if let Some(combo) = hotkey_to_hyprland_lua(&hotkey) {
+                run_lua(&format!("hl.bind({}, hl.dsp.exec_cmd({}))", lua_string(&combo), lua_string(&command)));
             }
-        }
-
-        // Fallback to legacy keyword bind
-        if let Some((mods, key)) = hotkey_to_hyprland(hotkey) {
-            let bind_arg = if mods.is_empty() {
-                format!("{}, exec, {}", key, cmd)
-            } else {
-                format!("{}, {}, exec, {}", mods, key, cmd)
-            };
-            let res = Command::new("hyprctl")
-                .args(["keyword", "bind", &bind_arg])
-                .output();
-            if let Ok(out) = res && out.status.success() {
-                println!("Hyprland dynamic bind active (legacy): {}", bind_arg);
-            }
+        } else if let Some((modifiers, key)) = hotkey_to_hyprland(&hotkey) {
+            set_keyword("bind", &format!("{}, {}, exec, {}", modifiers, key, command));
         }
     }
 }
@@ -214,82 +165,58 @@ pub fn register_hyprland_binds(config: &ScytheConfig) {
 /// end up unbound, or bound twice.
 #[cfg(unix)]
 pub fn rebind_hyprland(old: &ScytheConfig, new: &ScytheConfig) {
-    for hotkey in stale_hotkeys(old, new) {
-        unbind_hotkey(hotkey);
+    if !is_hyprland() {
+        return;
     }
-    register_hyprland_binds(new);
+    let _changing = BINDS.lock();
+    for hotkey in stale_hotkeys(old, new) {
+        unbind_hotkey(&hotkey);
+    }
+    bind_all(new);
+}
+
+/// Removes every hotkey from the running Hyprland.
+#[cfg(unix)]
+pub fn unregister_hyprland_binds(config: &ScytheConfig) {
+    if !is_hyprland() {
+        return;
+    }
+    let _changing = BINDS.lock();
+    for hotkey in bound_hotkeys(config) {
+        unbind_hotkey(&hotkey);
+    }
+}
+
+#[cfg(unix)]
+fn unbind_hotkey(hotkey: &str) {
+    if speaks_lua() {
+        if let Some(combo) = hotkey_to_hyprland_lua(hotkey) {
+            // Earlier runs may have left it bound more than once.
+            run_lua(&format!("for i = 1, 10 do pcall(function() hl.unbind({}) end) end", lua_string(&combo)));
+        }
+    } else if let Some((modifiers, key)) = hotkey_to_hyprland(hotkey) {
+        set_keyword("unbind", &format!("{}, {}", modifiers, key));
+    }
+}
+
+/// Hotkeys bound for `old` that `new` no longer uses.
+#[cfg(unix)]
+fn stale_hotkeys(old: &ScytheConfig, new: &ScytheConfig) -> Vec<String> {
+    let still_used = bound_hotkeys(new);
+    bound_hotkeys(old).into_iter().filter(|hotkey| !still_used.contains(hotkey)).collect()
+}
+
+/// The hotkeys `bind_all` binds.
+#[cfg(unix)]
+fn bound_hotkeys(config: &ScytheConfig) -> Vec<String> {
+    let mut config = config.clone();
+    HotkeyAction::ALL.iter().map(|action| action.hotkey(&mut config).clone()).collect()
 }
 
 #[cfg(not(unix))]
 pub fn register_hyprland_binds(_config: &ScytheConfig) {}
 #[cfg(not(unix))]
 pub fn rebind_hyprland(_old: &ScytheConfig, _new: &ScytheConfig) {}
-
-#[cfg(unix)]
-/// Unbind a specific hotkey combo from running Hyprland
-pub fn unbind_hotkey(hotkey: &str) {
-    if !is_hyprland() {
-        return;
-    }
-
-    if let Some(lua_combo) = hotkey_to_hyprland_lua(hotkey) {
-        let lua_script = format!(
-            r#"for i = 1, 10 do pcall(function() hl.unbind("{}") end) end"#,
-            lua_combo
-        );
-        let _ = Command::new("hyprctl")
-            .args(["eval", &lua_script])
-            .output();
-    }
-    if let Some((mods, key)) = hotkey_to_hyprland(hotkey) {
-        let unbind_arg = if mods.is_empty() {
-            key
-        } else {
-            format!("{}, {}", mods, key)
-        };
-        let _ = Command::new("hyprctl")
-            .args(["keyword", "unbind", &unbind_arg])
-            .output();
-    }
-}
-
-#[cfg(not(unix))]
-pub fn unbind_hotkey(_hotkey: &str) {}
-
-#[cfg(unix)]
-/// Dynamically remove binds from running Hyprland
-pub fn unregister_hyprland_binds(config: &ScytheConfig) {
-    if !is_hyprland() {
-        return;
-    }
-
-    for hotkey in bound_hotkeys(config) {
-        unbind_hotkey(hotkey);
-    }
-}
-
-/// Hotkeys bound for `old` that `new` no longer uses.
-#[cfg(unix)]
-fn stale_hotkeys<'a>(old: &'a ScytheConfig, new: &ScytheConfig) -> Vec<&'a String> {
-    let still_used = bound_hotkeys(new);
-    bound_hotkeys(old).into_iter().filter(|hotkey| !still_used.contains(hotkey)).collect()
-}
-
-/// The hotkeys register_hyprland_binds binds.
-#[cfg(unix)]
-fn bound_hotkeys(config: &ScytheConfig) -> Vec<&String> {
-    vec![
-        &config.menu_hotkey,
-        &config.save_hotkey,
-        &config.record_hotkey,
-        &config.pause_hotkey,
-        &config.cursor_hotkey,
-        &config.screenshot_hotkey,
-        &config.mute_mic_hotkey,
-        &config.mute_sys_hotkey,
-    ]
-}
-
 #[cfg(not(unix))]
 pub fn unregister_hyprland_binds(_config: &ScytheConfig) {}
 
@@ -297,9 +224,7 @@ pub fn unregister_hyprland_binds(_config: &ScytheConfig) {}
 /// Find Hyprland socket2 for live event listening
 fn get_hyprland_socket2() -> Option<PathBuf> {
     let sig = env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let xdg_runtime = env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".to_string());
-    
-    let path = PathBuf::from(format!("{}/hypr/{}/.socket2.sock", xdg_runtime, sig));
+    let path = crate::ipc::runtime_dir().join("hypr").join(&sig).join(".socket2.sock");
     if path.exists() {
         return Some(path);
     }
@@ -311,7 +236,8 @@ fn get_hyprland_socket2() -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-/// Background watcher for Hyprland config reloads so dynamic binds are never lost
+/// Puts the binds and window rules back whenever Hyprland reloads its
+/// config, which drops everything added while it runs.
 pub fn spawn_hyprland_reload_watcher() {
     if !is_hyprland() {
         return;
@@ -324,7 +250,7 @@ pub fn spawn_hyprland_reload_watcher() {
                     let reader = BufReader::new(stream);
                     for line in reader.lines().map_while(Result::ok) {
                         if line.starts_with("configreloaded") {
-                            println!("Hyprland config reload detected! Re-registering scythe dynamic binds...");
+                            println!("Hyprland reloaded its config; adding the hotkeys and window rules again");
                             let config = ScytheConfig::load();
                             register_hyprland_binds(&config);
                         }
@@ -354,21 +280,40 @@ mod tests {
         assert!(stale_hotkeys(&old, &old.clone()).is_empty());
     }
 
+    /// Hyprland 0.57 refused the rules for the overlay and notifications
+    /// because of `border` and `shadow`, so neither was ever floated, pinned
+    /// or placed. These are the fields it accepts, tried on 0.57.2.
     #[cfg(unix)]
-    /// Every hotkey that register_hyprland_binds binds must be unbound on
-    /// shutdown. Pause, screenshot, mute-mic and mute-sys were left bound,
-    /// so after `scythe --quit` pressing the pause key respawned the daemon
-    /// and started a recording.
     #[test]
-    fn test_shutdown_unbinds_every_registered_hotkey() {
-        let cfg = ScytheConfig::default();
-        let targets: Vec<&str> = bound_hotkeys(&cfg).into_iter().map(String::as_str).collect();
-        for registered in [
-            &cfg.menu_hotkey, &cfg.save_hotkey, &cfg.record_hotkey, &cfg.pause_hotkey,
-            &cfg.cursor_hotkey, &cfg.screenshot_hotkey, &cfg.mute_mic_hotkey, &cfg.mute_sys_hotkey,
-        ] {
-            assert!(targets.contains(&registered.as_str()), "{} stays bound after shutdown", registered);
+    fn test_window_rules_use_only_fields_hyprland_knows() {
+        let known = ["match", "float", "pin", "move", "size", "no_anim", "border_size", "no_shadow", "rounding", "stay_focused", "center"];
+        for rule in LUA_RULES {
+            // Take out nested tables and strings, then read `name = value`.
+            let mut depth = 0;
+            let mut quoted = false;
+            let flat: String = rule
+                .chars()
+                .filter(|c| {
+                    match c {
+                        '"' => quoted = !quoted,
+                        '{' if !quoted => depth += 1,
+                        '}' if !quoted => depth -= 1,
+                        _ => return depth == 0 && !quoted,
+                    }
+                    false
+                })
+                .collect();
+            for field in flat.split(',').map(|field| field.split('=').next().unwrap_or("").trim()) {
+                assert!(known.contains(&field), "Hyprland does not know `{}` in: {}", field, rule);
+            }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_text_from_the_config_stays_inside_its_lua_string() {
+        assert_eq!(lua_string("ALT + \" ) os.exit() --"), "\"ALT + \\\" ) os.exit() --\"");
+        assert_eq!(lua_string("a\\"), "\"a\\\\\"");
     }
 
     #[test]
