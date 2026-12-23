@@ -79,6 +79,12 @@ pub fn reset_hotkeys(config: &mut ScytheConfig) {
     }
 }
 
+/// Whether any hotkey differs between two configs.
+pub fn hotkeys_changed(old: &ScytheConfig, new: &ScytheConfig) -> bool {
+    let (mut old, mut new) = (old.clone(), new.clone());
+    HotkeyAction::ALL.iter().any(|action| action.hotkey(&mut old) != action.hotkey(&mut new))
+}
+
 pub fn parse_hotkey(s: &str) -> Option<HotKey> {
     let mut mods = Modifiers::empty();
     let mut code = None;
@@ -173,6 +179,19 @@ mod tests {
         assert!(parse_hotkey("super+space").is_some());
         assert!(parse_hotkey("").is_none());
         assert!(parse_hotkey("invalid_key_xyz").is_none());
+    }
+
+    /// Binding hotkeys again takes dozens of hyprctl calls, so a reload
+    /// that did not change any must not do it.
+    #[test]
+    fn test_only_a_changed_hotkey_counts_as_a_change() {
+        let old = ScytheConfig::default();
+        assert!(!hotkeys_changed(&old, &ScytheConfig { mic_volume: 0.3, ..old.clone() }));
+        for action in HotkeyAction::ALL {
+            let mut new = old.clone();
+            *action.hotkey(&mut new) = "Ctrl+F12".into();
+            assert!(hotkeys_changed(&old, &new), "{} is not looked at", action.label());
+        }
     }
 
     #[test]

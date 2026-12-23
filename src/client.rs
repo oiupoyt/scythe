@@ -5,7 +5,7 @@ use crate::cli::{self, Request};
 use crate::config::{ConfigPatch, ScytheConfig};
 use crate::hotkey::HotkeyAction;
 use crate::ipc::{Command, query_status, send_command};
-use crate::overlay::{ToastIcon, show_shadowplay_toast};
+use crate::overlay::{ToastIcon, folder_label, show_shadowplay_toast};
 use crate::pidfile;
 use std::time::Duration;
 
@@ -33,7 +33,7 @@ pub fn run(request: Request) -> Outcome {
         Request::Act(action) => act(action),
         Request::ToggleStreaming => toggle_streaming(),
         Request::StartRecording => tell(Command::StartRecording, "RECORDING", "Recording started", ToastIcon::Record),
-        Request::StopRecording => tell(Command::StopRecording, "RECORDING", "Recording saved", ToastIcon::Save),
+        Request::StopRecording => tell(Command::StopRecording, "RECORDING", &saved_to(), ToastIcon::Save),
         Request::Reload => {
             start_daemon(true);
             send_command(Command::ReloadConfig)
@@ -125,42 +125,37 @@ fn start_hotkey_loop() {
     }
 }
 
-/// Sends a command and says `done` if the recorder took it.
+/// Has the recorder do something and says `done`, or why it did not work.
 fn tell(command: Command, title: &str, done: &str, icon: ToastIcon) -> Outcome {
     start_daemon(true);
-    let sent = send_command(command);
-    match &sent {
+    let result = send_command(command);
+    match &result {
         Ok(()) => show_shadowplay_toast(title, done, icon),
-        Err(_) => show_shadowplay_toast("SCYTHE", "The recorder does not answer", ToastIcon::Error),
+        Err(e) => show_shadowplay_toast(title, &format!("Failed: {}", e), ToastIcon::Error),
     }
-    sent
+    result
+}
+
+/// "Saved to Videos", with the folder recordings really go to.
+fn saved_to() -> String {
+    format!("Saved to {}", folder_label(&ScytheConfig::load().output_directory))
 }
 
 fn save_replay() -> Outcome {
-    start_daemon(true);
-    if query_status().is_ok_and(|status| !status.is_replay_active) {
-        show_shadowplay_toast("INSTANT REPLAY", "Replay is turned off", ToastIcon::Error);
-        return Ok(());
-    }
-    tell(Command::SaveReplay, "INSTANT REPLAY", "Saved to Videos", ToastIcon::Replay)
+    tell(Command::SaveReplay, "INSTANT REPLAY", &saved_to(), ToastIcon::Replay)
 }
 
 fn toggle_recording() -> Outcome {
     start_daemon(true);
-    let (done, icon) = if query_status().is_ok_and(|status| status.is_recording) {
-        ("Recording saved", ToastIcon::Save)
+    if query_status().is_ok_and(|status| status.is_recording) {
+        tell(Command::StopRecording, "RECORDING", &saved_to(), ToastIcon::Save)
     } else {
-        ("Recording started", ToastIcon::Record)
-    };
-    tell(Command::ToggleRecording, "RECORDING", done, icon)
+        tell(Command::StartRecording, "RECORDING", "Recording started", ToastIcon::Record)
+    }
 }
 
 fn toggle_streaming() -> Outcome {
     start_daemon(true);
-    if ScytheConfig::load().stream_key.trim().is_empty() {
-        show_shadowplay_toast("LIVESTREAM", "Add a stream key in Settings first", ToastIcon::Error);
-        return Ok(());
-    }
     let (done, icon) = if query_status().is_ok_and(|status| status.is_streaming) {
         ("Stream stopped", ToastIcon::Info)
     } else {

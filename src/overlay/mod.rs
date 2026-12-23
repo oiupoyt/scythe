@@ -44,4 +44,5 @@ use widgets::*;
 
 pub use crate::ipc::ToastIcon;
 pub use app::run_egui_overlay;
+pub(crate) use labels::folder_label;
 pub use notify::{run_egui_toast, show_shadowplay_toast};

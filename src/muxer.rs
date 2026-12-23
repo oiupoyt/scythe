@@ -1,22 +1,83 @@
+//! Writing encoded packets to a file or a streaming server.
+
 use ffmpeg_next::ffi::*;
 use crate::ring::Packet;
 use std::ffi::CString;
 
+pub type TimeBase = AVRational;
+
+/// A timestamp in microseconds, to compare video with audio.
+pub fn micros(pts: i64, time_base: TimeBase) -> i64 {
+    unsafe { av_rescale_q(pts, time_base, AVRational { num: 1, den: 1_000_000 }) }
+}
+
+#[derive(Clone, Copy)]
+pub struct TimeBases {
+    pub video: TimeBase,
+    pub audio: TimeBase,
+}
+
+/// Codec settings copied out of one encoder.
+struct CodecParams {
+    ptr: *mut AVCodecParameters,
+    time_base: TimeBase,
+}
+
+// The copy belongs to this struct alone.
+unsafe impl Send for CodecParams {}
+
+impl CodecParams {
+    /// # Safety
+    /// `encoder` must point to an open encoder that no other thread is using.
+    unsafe fn copy_from(encoder: *const AVCodecContext) -> Result<Self, String> {
+        unsafe {
+            let ptr = avcodec_parameters_alloc();
+            if ptr.is_null() {
+                return Err("out of memory".into());
+            }
+            let params = Self { ptr, time_base: (*encoder).time_base };
+            match avcodec_parameters_from_context(ptr, encoder) {
+                ret if ret < 0 => Err(format!("cannot read the codec settings (code {})", ret)),
+                _ => Ok(params),
+            }
+        }
+    }
+}
+
+impl Drop for CodecParams {
+    fn drop(&mut self) {
+        unsafe { avcodec_parameters_free(&mut self.ptr) };
+    }
+}
+
+/// What a file or stream has to know about the encoders. It is a copy, so
+/// it can go to another thread while the encoders keep running.
+pub struct StreamParams {
+    video: CodecParams,
+    audio: Option<CodecParams>,
+}
+
+impl StreamParams {
+    /// # Safety
+    /// Both must point to open encoders that no other thread is using.
+    pub unsafe fn copy_from(video: *const AVCodecContext, audio: Option<*const AVCodecContext>) -> Result<Self, String> {
+        unsafe { Ok(Self { video: CodecParams::copy_from(video)?, audio: audio.map(|audio| CodecParams::copy_from(audio)).transpose()? }) }
+    }
+
+    pub fn time_bases(&self) -> TimeBases {
+        let video = self.video.time_base;
+        TimeBases { video, audio: self.audio.as_ref().map_or(video, |audio| audio.time_base) }
+    }
+}
+
 pub struct Muxer {
     fmt_ctx: *mut AVFormatContext,
-    video_time_base: AVRational,
-    audio_time_base: Option<AVRational>,
+    time_bases: TimeBases,
 }
 
 impl Muxer {
-    /// # Safety
-    /// `codec_ctx` must be a valid, initialized pointer to an `AVCodecContext`.
-    /// `audio_codec_ctx`, if provided, must also be a valid, initialized pointer.
-    pub unsafe fn new(
-        path: &str,
-        codec_ctx: *mut AVCodecContext,
-        audio_codec_ctx: Option<*mut AVCodecContext>,
-    ) -> Result<Self, String> {
+    /// Opens a file, or connects to an rtmp:// address.
+    pub fn new(path: &str, params: &StreamParams) -> Result<Self, String> {
         unsafe {
             let path_cstr = CString::new(path).map_err(|e| e.to_string())?;
             let mut fmt_ctx: *mut AVFormatContext = std::ptr::null_mut();
@@ -45,26 +106,21 @@ impl Muxer {
             }
 
             (*stream).id = 0;
-            let ret = avcodec_parameters_from_context((*stream).codecpar, codec_ctx);
+            let ret = avcodec_parameters_copy((*stream).codecpar, params.video.ptr);
             if ret < 0 {
                 avformat_free_context(fmt_ctx);
                 return Err("Failed to copy video codec parameters".into());
             }
-            let video_time_base = (*codec_ctx).time_base;
-            (*stream).time_base = video_time_base;
+            (*stream).time_base = params.video.time_base;
 
-            let mut audio_time_base = None;
-            if let Some(actx) = audio_codec_ctx {
-                let astream = avformat_new_stream(fmt_ctx, std::ptr::null());
-                if !astream.is_null() {
-                    (*astream).id = 1;
-                    if avcodec_parameters_from_context((*astream).codecpar, actx) < 0 {
-                        eprintln!("Warning: Failed to copy audio codec parameters");
-                    }
-                    let atb = (*actx).time_base;
-                    (*astream).time_base = atb;
-                    audio_time_base = Some(atb);
+            if let Some(audio) = &params.audio {
+                let stream = avformat_new_stream(fmt_ctx, std::ptr::null());
+                if stream.is_null() || avcodec_parameters_copy((*stream).codecpar, audio.ptr) < 0 {
+                    avformat_free_context(fmt_ctx);
+                    return Err("Failed to create audio stream".into());
                 }
+                (*stream).id = 1;
+                (*stream).time_base = audio.time_base;
             }
 
             if ((*(*fmt_ctx).oformat).flags & AVFMT_NOFILE) == 0 {
@@ -107,8 +163,7 @@ impl Muxer {
 
             Ok(Self {
                 fmt_ctx,
-                video_time_base,
-                audio_time_base,
+                time_bases: params.time_bases(),
             })
         }
     }
@@ -128,11 +183,7 @@ impl Muxer {
             let stream_idx = (*new_pkt).stream_index;
             if stream_idx >= 0 && (stream_idx as u32) < (*self.fmt_ctx).nb_streams {
                 let out_stream = *(*self.fmt_ctx).streams.add(stream_idx as usize);
-                let in_tb = if stream_idx == 0 {
-                    self.video_time_base
-                } else {
-                    self.audio_time_base.unwrap_or(self.video_time_base)
-                };
+                let in_tb = if stream_idx == 0 { self.time_bases.video } else { self.time_bases.audio };
                 av_packet_rescale_ts(new_pkt, in_tb, (*out_stream).time_base);
             }
 
@@ -168,5 +219,32 @@ impl Drop for Muxer {
                 self.fmt_ctx = std::ptr::null_mut();
             }
         }
+    }
+}
+
+/// Packets and settings for tests, made without an encoder.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// 60 frames a second.
+    pub(crate) const VIDEO: TimeBase = AVRational { num: 1, den: 60 };
+    /// 48 000 samples a second.
+    pub(crate) const AUDIO: TimeBase = AVRational { num: 1, den: 48_000 };
+
+    pub(crate) fn packet(stream: i32, pts: i64, keyframe: bool) -> Packet {
+        unsafe {
+            let ptr = av_packet_alloc();
+            (*ptr).pts = pts;
+            (*ptr).dts = pts;
+            (*ptr).stream_index = stream;
+            (*ptr).flags = if keyframe { AV_PKT_FLAG_KEY } else { 0 };
+            Packet::new(ptr)
+        }
+    }
+
+    pub(crate) fn params() -> StreamParams {
+        let of = |time_base| CodecParams { ptr: unsafe { avcodec_parameters_alloc() }, time_base };
+        StreamParams { video: of(VIDEO), audio: Some(of(AUDIO)) }
     }
 }

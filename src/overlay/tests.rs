@@ -528,12 +528,19 @@ fn test_every_hud_menu_entry_does_something() {
     }
 }
 
+/// "Recording saved" and "Saved to Videos" showed even when saving had
+/// failed. Nothing is claimed until the recorder has answered.
 #[test]
-fn test_record_menu_toggles_the_recording() {
-    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), ShadowPlayView::MainHud);
+fn test_the_hud_says_what_the_recorder_answered() {
+    let (mut harness, events, effects) = overlay(ScytheConfig::default(), ShadowPlayView::MainHud);
     press(&mut harness, "Record");
     press(&mut harness, "Start recording");
-    assert!(matches!(effects.take().as_slice(), [Effect::Send(Command::ToggleRecording)]));
+    assert!(matches!(effects.take().as_slice(), [Effect::Tell { command: Command::StartRecording, .. }]));
+    assert!(harness.state().hud_notification.is_none(), "claimed something before the recorder answered");
+    let failed = Event::Told { title: "RECORDING", result: Err("the disk is full".into()), icon: ToastIcon::Record };
+    events.send(failed).unwrap();
+    harness.run_steps(1);
+    assert_eq!(harness.state().hud_notification.as_ref().unwrap().subtitle, "Failed: the disk is full");
 }
 
 /// Another process may have switched replay since the overlay read the

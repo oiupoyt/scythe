@@ -174,6 +174,10 @@ impl ScytheOverlayApp {
                     self.sys_vu = follow_level(self.sys_vu, status.system_level_peak);
                     self.status = status;
                 }
+                Event::Told { title, result: Ok(done), icon } => self.show_hud_notification(title, &done, icon),
+                Event::Told { title, result: Err(why), .. } => {
+                    self.show_hud_notification(title, &format!("Failed: {}", why), ToastIcon::Error);
+                }
                 Event::AcPower(connected) => self.on_ac_power = connected,
                 Event::ConfigRead(config) => {
                     // Edits made while the file was being read stay on top.

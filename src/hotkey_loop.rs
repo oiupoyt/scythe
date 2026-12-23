@@ -2,7 +2,7 @@
 
 use crate::client;
 use crate::config::ScytheConfig;
-use crate::hotkey::{HotkeyAction, parse_hotkey};
+use crate::hotkey::{HotkeyAction, hotkeys_changed, parse_hotkey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use std::time::{Duration, Instant};
 
@@ -32,8 +32,8 @@ pub fn run() -> client::Outcome {
     loop {
         if checked.elapsed() > CONFIG_CHECK {
             checked = Instant::now();
-            let mut new = ScytheConfig::load();
-            if HotkeyAction::ALL.iter().any(|action| action.hotkey(&mut new) != action.hotkey(&mut config)) {
+            let new = ScytheConfig::load();
+            if hotkeys_changed(&config, &new) {
                 for (hotkey, _) in registered.drain(..) {
                     let _ = manager.unregister(hotkey);
                 }

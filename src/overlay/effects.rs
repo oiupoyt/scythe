@@ -11,8 +11,8 @@ use std::thread::JoinHandle;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Effect {
-    /// Sends a command to the recorder.
-    Send(Command),
+    /// Has the recorder do something, and shows `done` once it has.
+    Tell { command: Command, title: &'static str, done: String, icon: ToastIcon },
     StartRecorder,
     /// Writes settings to the config file and has the recorder reload it.
     UpdateConfig(ConfigPatch),
@@ -38,6 +38,8 @@ pub(crate) enum Effect {
 #[derive(Debug)]
 pub(crate) enum Event {
     Status(DaemonStatus),
+    /// How a command went: what to show, or why it failed.
+    Told { title: &'static str, result: Result<String, String>, icon: ToastIcon },
     AcPower(bool),
     ConfigRead(Box<ScytheConfig>),
     ConfigNotSaved(String),
@@ -115,9 +117,13 @@ impl SystemEffects {
 impl Effects for SystemEffects {
     fn run(&mut self, effect: Effect) {
         match effect {
-            Effect::Send(command) => self.queue.push(move || {
-                let _ = ipc::send_command(command);
-            }),
+            Effect::Tell { command, title, done, icon } => {
+                let events = self.events.clone();
+                self.queue.push(move || {
+                    let result = ipc::send_command(command).map(|()| done).map_err(|e| e.to_string());
+                    let _ = events.send(Event::Told { title, result, icon });
+                });
+            }
             Effect::StartRecorder => spawn_daemon_process(),
             Effect::UpdateConfig(patch) => {
                 let events = self.events.clone();

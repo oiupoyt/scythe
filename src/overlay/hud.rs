@@ -615,9 +615,7 @@ impl ScytheOverlayApp {
     fn save_replay(&mut self) {
         self.open_menu = None;
         if self.status.is_replay_active {
-            self.effects.run(Effect::Send(Command::SaveReplay));
-            let saved_to = format!("Saved to {}", folder_label(&self.config.output_directory));
-            self.show_hud_notification("INSTANT REPLAY", &saved_to, ToastIcon::Replay);
+            self.tell(Command::SaveReplay, "INSTANT REPLAY", self.saved_to(), ToastIcon::Replay);
         } else {
             self.show_hud_notification("INSTANT REPLAY", "Replay is turned off", ToastIcon::Error);
         }
@@ -625,28 +623,30 @@ impl ScytheOverlayApp {
 
     fn toggle_recording(&mut self) {
         self.open_menu = None;
-        self.effects.run(Effect::Send(Command::ToggleRecording));
         if self.status.is_recording {
-            let saved_to = format!("Saved to {}", folder_label(&self.config.output_directory));
-            self.show_hud_notification("RECORDING", &saved_to, ToastIcon::Save);
+            self.tell(Command::StopRecording, "RECORDING", self.saved_to(), ToastIcon::Save);
         } else {
-            self.show_hud_notification("RECORDING", "Recording started", ToastIcon::Record);
+            self.tell(Command::StartRecording, "RECORDING", "Recording started".into(), ToastIcon::Record);
         }
     }
 
     fn toggle_streaming(&mut self) {
         self.open_menu = None;
         if self.status.is_streaming {
-            self.effects.run(Effect::Send(Command::StopStreaming));
-            self.status.is_streaming = false;
-            self.show_hud_notification("LIVESTREAM", "Stream stopped", ToastIcon::Info);
+            self.tell(Command::StopStreaming, "LIVESTREAM", "Stream stopped".into(), ToastIcon::Info);
         } else if self.config.stream_key.trim().is_empty() {
             self.show_hud_notification("LIVESTREAM", "Add a stream key in Settings first", ToastIcon::Error);
         } else {
-            self.effects.run(Effect::Send(Command::StartStreaming));
-            self.status.is_streaming = true;
-            self.show_hud_notification("LIVESTREAM", "Livestream started", ToastIcon::Record);
+            self.tell(Command::StartStreaming, "LIVESTREAM", "Livestream started".into(), ToastIcon::Record);
         }
+    }
+
+    fn tell(&mut self, command: Command, title: &'static str, done: String, icon: ToastIcon) {
+        self.effects.run(Effect::Tell { command, title, done, icon });
+    }
+
+    fn saved_to(&self) -> String {
+        format!("Saved to {}", folder_label(&self.config.output_directory))
     }
 }
 

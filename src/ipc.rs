@@ -1,3 +1,4 @@
+use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,133 +120,97 @@ pub fn is_daemon_running() -> bool {
     query_status().is_ok()
 }
 
-pub fn send_command(cmd: Command) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use std::time::Duration;
+/// How a command went. The text says why it failed.
+pub type Reply = Result<(), String>;
 
-    let payload = serde_json::to_vec(&cmd)?;
+#[cfg(unix)]
+type Connection = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Connection = std::net::TcpStream;
 
-    let mut last_err = None;
-    for attempt in 0..3 {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(60));
-        }
+type IpcResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::net::UnixStream;
-            let socket_path = get_socket_path();
-            let connect_res = UnixStream::connect(&socket_path);
-            match connect_res {
-                Ok(mut stream) => {
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
-                    if write_frame(&mut stream, &payload).is_ok() {
-                        return Ok(());
-                    }
-                }
-                Err(e) => {
-                    last_err = Some(Box::new(e) as Box<dyn std::error::Error + Send + Sync>);
-                }
-            }
-        }
+/// How long a command may take. Saving a long replay takes seconds.
+const COMMAND_LIMIT: Duration = Duration::from_secs(30);
+const STATUS_LIMIT: Duration = Duration::from_millis(600);
+/// A daemon that is being replaced is away for a moment.
+const ATTEMPTS: u32 = 3;
+const RETRY_AFTER: Duration = Duration::from_millis(60);
 
-        #[cfg(windows)]
-        {
-            use std::net::{SocketAddr, TcpStream};
-            let candidate_ports = get_candidate_ipc_ports();
-            for &port in &candidate_ports {
-                if let Ok(addr) = format!("127.0.0.1:{}", port).parse::<SocketAddr>()
-                    && let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) {
-                        let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
-                        if write_frame(&mut stream, &payload).is_ok() {
-                            return Ok(());
-                        }
-                }
-            }
-            last_err = Some("Could not connect to daemon on any TCP IPC port".into());
-        }
-    }
-
-    Err(last_err.unwrap_or_else(|| "Failed to communicate with scythe-daemon".into()))
+#[cfg(unix)]
+fn connect() -> std::io::Result<Connection> {
+    Connection::connect(get_socket_path())
 }
 
 #[cfg(windows)]
-pub fn query_status_port(port: u16) -> Result<DaemonStatus, Box<dyn std::error::Error + Send + Sync>> {
-    use std::time::Duration;
-    use std::net::{SocketAddr, TcpStream};
-
-    let payload = serde_json::to_vec(&Command::GetStatus)?;
-
-    let addr: SocketAddr = format!("127.0.0.1:{}", port).parse()?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(200))?;
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-
-    write_frame(&mut stream, &payload)?;
-
-    let resp_payload = read_frame(&mut stream)?;
-    let status = serde_json::from_slice::<DaemonStatus>(&resp_payload)?;
-    Ok(status)
+fn connect() -> std::io::Result<Connection> {
+    get_candidate_ipc_ports()
+        .iter()
+        .find_map(|&port| connect_to(port).ok())
+        .ok_or_else(|| std::io::ErrorKind::NotConnected.into())
 }
 
-pub fn query_status() -> Result<DaemonStatus, Box<dyn std::error::Error + Send + Sync>> {
-    use std::time::Duration;
+#[cfg(windows)]
+fn connect_to(port: u16) -> std::io::Result<Connection> {
+    Connection::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(150))
+}
 
-    let payload = serde_json::to_vec(&Command::GetStatus)?;
+/// Sends a command. The answer is read separately, so a command that was
+/// taken is never sent twice.
+fn send(connection: &mut Connection, command: &Command, answer_limit: Duration) -> std::io::Result<()> {
+    connection.set_write_timeout(Some(Duration::from_secs(1)))?;
+    connection.set_read_timeout(Some(answer_limit))?;
+    write_frame(connection, &serde_json::to_vec(command)?)
+}
 
-    let mut last_err = None;
-    for attempt in 0..3 {
+/// Has the daemon carry out a command and waits until it has.
+pub fn send_command(command: Command) -> IpcResult<()> {
+    for attempt in 0..ATTEMPTS {
         if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(RETRY_AFTER);
         }
-
-        #[cfg(unix)]
-        let stream_res = {
-            use std::os::unix::net::UnixStream;
-            let socket_path = get_socket_path();
-            UnixStream::connect(&socket_path)
-        };
-
-        #[cfg(windows)]
-        let stream_res = {
-            use std::net::{SocketAddr, TcpStream};
-            let candidate_ports = get_candidate_ipc_ports();
-            let mut conn = None;
-            for &port in &candidate_ports {
-                if let Ok(addr) = format!("127.0.0.1:{}", port).parse::<SocketAddr>()
-                    && let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) {
-                        conn = Some(stream);
-                        break;
-                }
-            }
-            conn.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotConnected, "No active daemon port reachable"))
-        };
-
-        match stream_res {
-            Ok(mut stream) => {
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
-
-                if write_frame(&mut stream, &payload).is_err() {
-                    continue;
-                }
-
-                let resp_payload = match read_frame(&mut stream) {
-                    Ok(p) => p,
-                    Err(_) => continue,
-                };
-                if let Ok(status) = serde_json::from_slice::<DaemonStatus>(&resp_payload) {
-                    return Ok(status);
-                }
-            }
-            Err(e) => {
-                last_err = Some(Box::new(e) as Box<dyn std::error::Error + Send + Sync>);
-            }
+        if let Ok(mut connection) = connect()
+            && send(&mut connection, &command, COMMAND_LIMIT).is_ok()
+        {
+            return read_reply(&mut connection).map_err(Into::into);
         }
     }
+    Err("the recorder is not running".into())
+}
 
-    Err(last_err.unwrap_or_else(|| "Failed to query status from scythe-daemon".into()))
+/// The answer to a command. A daemon from before there were answers, or one
+/// that is stopping, just closes the connection; the command was taken.
+fn read_reply(connection: &mut impl std::io::Read) -> Reply {
+    match read_frame(connection) {
+        Ok(answer) => serde_json::from_slice(&answer).unwrap_or(Ok(())),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+            Err("the recorder did not answer in time".to_string())
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+fn ask_status(mut connection: Connection) -> IpcResult<DaemonStatus> {
+    send(&mut connection, &Command::GetStatus, STATUS_LIMIT)?;
+    Ok(serde_json::from_slice(&read_frame(&mut connection)?)?)
+}
+
+/// The status of a daemon on one particular port.
+#[cfg(windows)]
+pub fn query_status_port(port: u16) -> IpcResult<DaemonStatus> {
+    ask_status(connect_to(port)?)
+}
+
+pub fn query_status() -> IpcResult<DaemonStatus> {
+    let mut result = connect().map_err(Into::into).and_then(ask_status);
+    for _ in 1..ATTEMPTS {
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(RETRY_AFTER);
+        result = connect().map_err(Into::into).and_then(ask_status);
+    }
+    result
 }
 
 pub fn get_overlay_pid_path() -> std::path::PathBuf {
@@ -387,6 +352,25 @@ mod tests {
     fn test_runtime_dir_prefers_xdg_and_falls_back_to_run_user() {
         assert_eq!(runtime_dir_from(Some("/tmp/rt".into()), 1000), std::path::PathBuf::from("/tmp/rt"));
         assert_eq!(runtime_dir_from(None, 1000), std::path::PathBuf::from("/run/user/1000"));
+    }
+
+    fn reply_to(wire: &[u8]) -> Reply {
+        read_reply(&mut std::io::Cursor::new(wire.to_vec()))
+    }
+
+    #[test]
+    fn test_a_failed_command_says_why() {
+        let mut wire = Vec::new();
+        let sent: Reply = Err("the disk is full".into());
+        write_frame(&mut wire, &serde_json::to_vec(&sent).unwrap()).unwrap();
+        assert_eq!(reply_to(&wire), sent);
+    }
+
+    /// During an update a new command line can talk to an old daemon, which
+    /// closes the connection without an answer.
+    #[test]
+    fn test_a_daemon_that_does_not_answer_took_the_command() {
+        assert_eq!(reply_to(b""), Ok(()));
     }
 
     /// An empty XDG_RUNTIME_DIR used to give /scythe.sock, which fails to
