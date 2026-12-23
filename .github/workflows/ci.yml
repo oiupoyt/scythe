@@ -30,6 +30,13 @@ jobs:
             exit 1
           fi
 
+      - name: Check that the overlay takes its colours from the theme
+        run: |
+          if git grep -n 'Color32::\(from_\|WHITE\|BLACK\)' -- src/overlay ':!src/overlay/theme.rs' ':!src/overlay/tests.rs'; then
+            echo "Give these colours a name in src/overlay/theme.rs."
+            exit 1
+          fi
+
       - name: Install System Dependencies
         run: |
           sudo apt-get update

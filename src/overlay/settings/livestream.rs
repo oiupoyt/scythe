@@ -26,12 +26,12 @@ impl ScytheOverlayApp {
             });
 
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Server URL:").size(11.5).color(Color32::WHITE));
+            ui.label(egui::RichText::new("Server URL:").size(11.5).color(theme::TEXT));
             ui.add_space(2.0);
             ui.add(egui::TextEdit::singleline(&mut self.draft.stream_url).desired_width(ui.available_width() - 8.0));
 
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Stream Key:").size(11.5).color(Color32::WHITE));
+            ui.label(egui::RichText::new("Stream Key:").size(11.5).color(theme::TEXT));
             ui.add_space(2.0);
             ui.add(egui::TextEdit::singleline(&mut self.draft.stream_key).password(true).desired_width(ui.available_width() - 8.0));
         });

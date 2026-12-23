@@ -49,12 +49,12 @@ pub(crate) fn render_aux_button(
     let hovered = is_highlighted(&resp);
     let painter = ui.painter();
     if hovered {
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
+        painter.rect_filled(rect, CornerRadius::ZERO, theme::HUD_TILE_ACTIVE);
         painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
     } else {
         painter.rect_filled(rect, CornerRadius::ZERO, theme::HUD_TILE);
     }
-    icon(painter, rect.center(), if hovered { accent } else { Color32::WHITE });
+    icon(painter, rect.center(), if hovered { accent } else { theme::TEXT });
     resp.clicked()
 }
 
@@ -79,12 +79,12 @@ pub(crate) fn render_gsr_card(
     // 1. Background fill & outlines
     if dropdown_open {
         // Solid pitch black + vibrant top accent bar (3px)
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0, 0, 0));
+        painter.rect_filled(rect, CornerRadius::ZERO, theme::HUD_TILE_ACTIVE);
         let top_bar = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 3.0));
         painter.rect_filled(top_bar, CornerRadius::ZERO, accent);
     } else if hovered {
         // Solid pitch black + full card rectangular accent outline (2px)
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0, 0, 0));
+        painter.rect_filled(rect, CornerRadius::ZERO, theme::HUD_TILE_ACTIVE);
         painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
     } else {
         painter.rect_filled(rect, CornerRadius::ZERO, theme::HUD_TILE);
@@ -97,11 +97,11 @@ pub(crate) fn render_gsr_card(
         egui::Align2::CENTER_CENTER,
         title,
         FontId::proportional(14.5),
-        Color32::WHITE,
+        theme::TEXT,
     );
 
     // 3. Center Icon (height ~88px, tinted to accent if active, else white)
-    let icon_tint = if is_active { active_tint } else { Color32::WHITE };
+    let icon_tint = if is_active { active_tint } else { theme::TEXT };
     if let Some(tex) = icon_tex {
         draw_texture_centered(painter, tex, rect.center(), rect.height() * 0.42, icon_tint);
     } else {
@@ -110,7 +110,7 @@ pub(crate) fn render_gsr_card(
 
     // 4. Description/Status text (bottom margin ~18px, accent if active, else #969696)
     let status_pos = egui::pos2(rect.center().x, rect.bottom() - rect.height() * 0.085 - 4.0);
-    let status_color = if is_active { readable_accent(active_tint) } else { theme::TEXT_FAINT };
+    let status_color = if is_active { readable_accent(active_tint) } else { theme::TEXT_DIM };
     painter.text(
         status_pos,
         egui::Align2::CENTER_CENTER,
@@ -128,12 +128,12 @@ pub(crate) fn draw_dropdown_frame(painter: &egui::Painter, frame_rect: egui::Rec
     painter.rect_filled(
         frame_rect,
         CornerRadius::ZERO,
-        Color32::from_rgb(20, 24, 30),
+        theme::WINDOW,
     );
     painter.rect_stroke(
         frame_rect,
         CornerRadius::ZERO,
-        Stroke::new(1.0_f32, Color32::from_rgb(42, 50, 62)),
+        Stroke::new(1.0_f32, theme::LINE),
         egui::StrokeKind::Inside,
     );
 }
@@ -155,7 +155,7 @@ pub(crate) fn render_dropdown_item(
 
     let inner_rect = rect.shrink2(Vec2::new(2.0, 1.0));
     let bg = if hovered {
-        Color32::from_rgb(32, 38, 48)
+        theme::RAISED
     } else {
         Color32::TRANSPARENT
     };
@@ -168,7 +168,7 @@ pub(crate) fn render_dropdown_item(
     let mut text_x = rect.left() + 14.0;
     if let Some(tex) = icon_tex {
         let icon_center = egui::pos2(rect.left() + 22.0, rect.center().y);
-        draw_texture_centered(painter, tex, icon_center, 18.0, if hovered { accent } else { Color32::WHITE });
+        draw_texture_centered(painter, tex, icon_center, 18.0, if hovered { accent } else { theme::TEXT });
         text_x = rect.left() + 40.0;
     }
 
@@ -178,24 +178,24 @@ pub(crate) fn render_dropdown_item(
         egui::Align2::LEFT_CENTER,
         title,
         FontId::proportional(12.5),
-        if hovered { Color32::WHITE } else { Color32::from_rgb(220, 225, 230) },
+        theme::TEXT,
     );
 
     // Right Hotkey badge
     if let Some(hk) = hotkey && !hk.trim().is_empty() {
-        let text_w = painter.layout_no_wrap(hk.to_string(), FontId::proportional(10.5), Color32::WHITE).size().x;
+        let text_w = painter.layout_no_wrap(hk.to_string(), FontId::proportional(10.5), theme::TEXT).size().x;
         let badge_rect = egui::Rect::from_min_max(
             egui::pos2(rect.right() - 10.0 - text_w - 14.0, rect.center().y - 10.0),
             egui::pos2(rect.right() - 10.0, rect.center().y + 10.0),
         );
-        painter.rect_filled(badge_rect, CornerRadius::ZERO, Color32::from_rgb(12, 14, 18));
-        painter.rect_stroke(badge_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, Color32::from_rgb(36, 42, 52)), egui::StrokeKind::Inside);
+        painter.rect_filled(badge_rect, CornerRadius::ZERO, theme::FIELD);
+        painter.rect_stroke(badge_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
         painter.text(
             badge_rect.center(),
             egui::Align2::CENTER_CENTER,
             hk,
             FontId::proportional(10.5),
-            if hovered { readable_accent(accent) } else { Color32::from_rgb(175, 180, 190) },
+            if hovered { readable_accent(accent) } else { theme::TEXT_DIM },
         );
     }
 
@@ -203,7 +203,7 @@ pub(crate) fn render_dropdown_item(
     if !is_last && !hovered {
         painter.line_segment(
             [egui::pos2(rect.left() + 8.0, rect.bottom()), egui::pos2(rect.right() - 8.0, rect.bottom())],
-            Stroke::new(1.0_f32, Color32::from_rgb(28, 34, 42)),
+            Stroke::new(1.0_f32, theme::LINE),
         );
     }
 
@@ -247,15 +247,14 @@ impl ScytheOverlayApp {
         let bar_rect = egui::Rect::from_min_size(top_left, Vec2::new(screen_w, bar_h));
         let accent = self.accent_color();
 
-        // Top bar background: translucent dark (Color(0, 0, 0, 190))
-        ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 190));
+        ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, theme::TOP_BAR);
 
         // Left side: Scythe Icon on MainHud, or Back button on Subpage
         match self.current_view {
             ShadowPlayView::MainHud => {
                 let logo_center = egui::pos2(top_left.x + 28.0, top_left.y + 24.0);
                 if let Some(tex) = &self.textures {
-                    draw_texture_centered(ui.painter(), &tex.logo, logo_center, 30.0, Color32::WHITE);
+                    draw_texture_centered(ui.painter(), &tex.logo, logo_center, 30.0, theme::UNTINTED);
                 } else {
                     draw_scythe_icon(ui.painter(), logo_center, 26.0, accent);
                 }
@@ -267,14 +266,14 @@ impl ScytheOverlayApp {
                 let back_hov = is_highlighted(&back_resp);
 
                 let bg = if back_hov {
-                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 32)
+                    tinted(accent)
                 } else {
-                    Color32::from_rgba_unmultiplied(20, 20, 24, 200)
+                    theme::BUTTON
                 };
                 let stroke = if back_hov {
                     Stroke::new(1.5_f32, accent)
                 } else {
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 30))
+                    Stroke::new(1.0_f32, theme::CONTROL_STROKE)
                 };
                 let painter = ui.painter();
                 painter.rect(back_rect, CornerRadius::ZERO, bg, stroke, egui::StrokeKind::Inside);
@@ -283,7 +282,7 @@ impl ScytheOverlayApp {
                     egui::Align2::CENTER_CENTER,
                     "< BACK",
                     FontId::proportional(11.5),
-                    if back_hov { readable_accent(accent) } else { Color32::WHITE },
+                    if back_hov { readable_accent(accent) } else { theme::TEXT },
                 );
 
                 if back_resp.clicked() {
@@ -303,7 +302,7 @@ impl ScytheOverlayApp {
             egui::Align2::CENTER_CENTER,
             title_text,
             FontId::proportional(15.5),
-            Color32::WHITE,
+            theme::TEXT,
         );
 
         // Right side: Square close 'X' button
@@ -318,16 +317,16 @@ impl ScytheOverlayApp {
 
         let painter = ui.painter();
         if close_hov {
-            painter.rect_filled(close_rect, CornerRadius::ZERO, Color32::from_rgb(0, 0, 0));
+            painter.rect_filled(close_rect, CornerRadius::ZERO, theme::HUD_TILE_ACTIVE);
             painter.rect_stroke(close_rect, CornerRadius::ZERO, Stroke::new(1.5_f32, accent), egui::StrokeKind::Inside);
         }
 
         if let Some(tex) = &self.textures {
-            draw_texture_centered(painter, &tex.cross, close_rect.center(), 14.0, if close_hov { accent } else { Color32::WHITE });
+            draw_texture_centered(painter, &tex.cross, close_rect.center(), 14.0, if close_hov { accent } else { theme::TEXT });
         } else {
             let half = 6.0;
             let c = close_rect.center();
-            let stroke = Stroke::new(1.8_f32, if close_hov { accent } else { Color32::WHITE });
+            let stroke = Stroke::new(1.8_f32, if close_hov { accent } else { theme::TEXT });
             painter.line_segment([c + Vec2::new(-half, -half), c + Vec2::new(half, half)], stroke);
             painter.line_segment([c + Vec2::new(half, -half), c + Vec2::new(-half, half)], stroke);
         }
@@ -511,13 +510,13 @@ impl ScytheOverlayApp {
                 egui::Align2::LEFT_CENTER,
                 "The recorder is not running.",
                 FontId::proportional(13.0),
-                Color32::WHITE,
+                theme::TEXT,
             );
             painter.rect(
                 start_rect,
                 CornerRadius::ZERO,
-                if start_hov { Color32::BLACK } else { theme::ROW },
-                Stroke::new(1.0_f32, if start_hov { accent } else { theme::WINDOW_STROKE }),
+                if start_hov { theme::HUD_TILE_ACTIVE } else { theme::ROW },
+                Stroke::new(1.0_f32, if start_hov { accent } else { theme::LINE }),
                 egui::StrokeKind::Inside,
             );
             painter.text(
@@ -525,7 +524,7 @@ impl ScytheOverlayApp {
                 egui::Align2::CENTER_CENTER,
                 "Start recorder",
                 FontId::proportional(12.0),
-                Color32::WHITE,
+                theme::TEXT,
             );
             if start_resp.clicked() {
                 self.effects.run(Effect::StartRecorder);

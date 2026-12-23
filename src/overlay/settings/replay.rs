@@ -12,7 +12,7 @@ impl ScytheOverlayApp {
                 labelled(ui, "Replay length:", |ui| REPLAY_LENGTH.show(ui, &mut self.draft.replay_duration_sec, accent));
                 ui.add_space(16.0);
                 labelled(ui, "Output:", |ui| {
-                    ui.label(egui::RichText::new(self.output_label()).size(11.5).color(theme::TEXT_FAINT));
+                    ui.label(egui::RichText::new(self.output_label()).size(11.5).color(theme::TEXT_DIM));
                 });
             });
 
@@ -25,9 +25,9 @@ impl ScytheOverlayApp {
                     replay_size_mb(seconds, bitrate_mbps(&self.draft))
                 ))
                 .size(11.0)
-                .color(Color32::from_rgb(150, 155, 165)),
+                .color(theme::TEXT_DIM),
             );
-            ui.label(egui::RichText::new("Set by the replay length and the video bitrate.").size(10.0).color(theme::TEXT_FAINT));
+            ui.label(egui::RichText::new("Set by the replay length and the video bitrate.").size(10.0).color(theme::TEXT_DIM));
         });
 
         ui.add_space(10.0);
@@ -75,7 +75,7 @@ impl ScytheOverlayApp {
             toggle_row(ui, &mut self.draft.autostart_power_only, "Only buffer replay when AC power is connected", accent);
             ui.add_space(2.0);
             let power = if self.on_ac_power { "status: ac connected" } else { "status: on battery" };
-            ui.label(egui::RichText::new(power).font(FontId::monospace(10.0)).color(Color32::from_rgb(140, 150, 165)));
+            ui.label(egui::RichText::new(power).font(FontId::monospace(10.0)).color(theme::TEXT_DIM));
         });
     }
 }

@@ -12,16 +12,16 @@ pub(crate) fn draw_window_shadow(painter: &egui::Painter, rect: egui::Rect, spre
     ];
     for (expand, alpha) in shadow_steps {
         let s_rect = rect.expand(expand * spread).translate(Vec2::new(0.0, expand * 0.4 * spread));
-        painter.rect_filled(s_rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, alpha));
+        painter.rect_filled(s_rect, CornerRadius::ZERO, theme::black(alpha));
     }
 }
 
 /// A square + or - button beside a number.
 fn step_button(ui: &mut egui::Ui, sign: &str, accessible_name: String) -> bool {
     let resp = ui.add(
-        egui::Button::new(egui::RichText::new(sign).size(13.0).strong().color(Color32::WHITE))
+        egui::Button::new(egui::RichText::new(sign).size(13.0).strong().color(theme::TEXT))
             .fill(theme::BUTTON)
-            .stroke(Stroke::new(1.0_f32, theme::BUTTON_STROKE))
+            .stroke(Stroke::new(1.0_f32, theme::CONTROL_STROKE))
             .corner_radius(CornerRadius::ZERO)
             .min_size(Vec2::new(26.0, 26.0)),
     );
@@ -55,7 +55,7 @@ impl NumberField {
                 egui::TextEdit::singleline(&mut text)
                     .desired_width(70.0)
                     .font(FontId::monospace(13.0))
-                    .text_color(Color32::WHITE),
+                    .text_color(theme::TEXT),
             );
             if edit.changed()
                 && let Ok(number) = text.trim().parse::<u32>()
@@ -96,7 +96,7 @@ pub(crate) fn labelled(ui: &mut egui::Ui, label: &str, control: impl FnOnce(&mut
 pub(crate) fn toggle_row(ui: &mut egui::Ui, on: &mut bool, label: &str, accent: Color32) {
     ui.horizontal(|ui| {
         toggle_switch(ui, on, label, accent);
-        ui.label(egui::RichText::new(label).size(11.5).color(Color32::WHITE));
+        ui.label(egui::RichText::new(label).size(11.5).color(theme::TEXT));
     });
 }
 
@@ -138,19 +138,19 @@ pub(crate) fn render_vu_meter(ui: &mut egui::Ui, level: f32, width: f32, height:
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
     let clamped = level.clamp(0.0, 1.0);
 
-    let bg_color = Color32::from_rgb(14, 14, 16);
-    let border_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 20));
+    let bg_color = theme::FIELD;
+    let border_stroke = Stroke::new(1.0_f32, theme::CONTROL_STROKE);
     ui.painter().rect(rect, CornerRadius::ZERO, bg_color, border_stroke, egui::StrokeKind::Inside);
 
     let fill_w = (rect.width() * clamped).max(0.0);
     if fill_w > 0.5 {
         let fill_rect = egui::Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
         let fill_color = if clamped > 0.85 {
-            Color32::from_rgb(239, 68, 68)
+            theme::RECORD
         } else if clamped > 0.65 {
-            Color32::from_rgb(234, 179, 8)
+            theme::LEVEL_HIGH
         } else {
-            Color32::from_rgb(34, 197, 94)
+            theme::LEVEL_GOOD
         };
         ui.painter().rect_filled(fill_rect, CornerRadius::ZERO, fill_color);
     }
@@ -159,7 +159,7 @@ pub(crate) fn render_vu_meter(ui: &mut egui::Ui, level: f32, width: f32, height:
         let tick_x = rect.left() + rect.width() * clamped;
         ui.painter().line_segment(
             [egui::pos2(tick_x, rect.top()), egui::pos2(tick_x, rect.bottom())],
-            Stroke::new(1.5_f32, Color32::WHITE),
+            Stroke::new(1.5_f32, theme::TEXT),
         );
     }
 }
@@ -173,16 +173,16 @@ pub(crate) fn render_keycap_button(
 ) -> bool {
     let (fill, stroke, text_color, label_text) = if listening {
         (
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 32),
+            tinted(accent),
             Stroke::new(1.5_f32, accent),
             accent,
             "PRESS KEYS...".to_string(),
         )
     } else {
         (
-            Color32::from_rgba_unmultiplied(20, 22, 30, 210),
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
-            Color32::from_rgb(220, 220, 228),
+            theme::BUTTON,
+            Stroke::new(1.0_f32, theme::CONTROL_STROKE),
+            theme::TEXT,
             text.to_string(),
         )
     };
@@ -209,14 +209,14 @@ pub(crate) fn squared_button_sized(ui: &mut egui::Ui, text: &str, active: bool, 
     let fill = if active {
         accent
     } else {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+        theme::BUTTON
     };
     let stroke = if active {
         Stroke::new(1.0_f32, accent)
     } else {
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22))
+        Stroke::new(1.0_f32, theme::CONTROL_STROKE)
     };
-    let text_color = if active { text_on(accent) } else { Color32::from_rgb(220, 220, 225) };
+    let text_color = if active { text_on(accent) } else { theme::TEXT };
     let sz = min_size.unwrap_or(Vec2::new(36.0, 26.0));
     let btn = egui::Button::new(egui::RichText::new(text).size(11.5).strong().color(text_color))
         .fill(fill)
@@ -248,9 +248,9 @@ pub(crate) fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, name: &str, accent
         let bg_color = if *on {
             accent
         } else {
-            Color32::from_rgb(26, 28, 34)
+            theme::FIELD
         };
-        let stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28));
+        let stroke = Stroke::new(1.0_f32, theme::CONTROL_STROKE);
         ui.painter().rect(rect, CornerRadius::ZERO, bg_color, stroke, egui::StrokeKind::Inside);
         // Hover or keyboard focus draws a ring outside the switch, against
         // the dark panel, so it stays visible whatever the accent fill is.
@@ -258,14 +258,14 @@ pub(crate) fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, name: &str, accent
             ui.painter().rect_stroke(
                 rect.expand(2.0),
                 CornerRadius::ZERO,
-                Stroke::new(1.5_f32, Color32::from_rgb(220, 225, 230)),
+                Stroke::new(1.5_f32, theme::TEXT),
                 egui::StrokeKind::Outside,
             );
         }
         let knob_w = rect.height() - 4.0;
         let knob_x = egui::lerp((rect.left() + 2.0)..=(rect.right() - knob_w - 2.0), how_on);
         let knob_rect = egui::Rect::from_min_size(egui::pos2(knob_x, rect.top() + 2.0), egui::vec2(knob_w, knob_w));
-        ui.painter().rect_filled(knob_rect, CornerRadius::ZERO, Color32::WHITE);
+        ui.painter().rect_filled(knob_rect, CornerRadius::ZERO, theme::TEXT);
     }
     response
 }
@@ -278,8 +278,8 @@ pub(crate) fn render_section_card(ui: &mut egui::Ui, header: &str, add_contents:
     let header_spacing = if screen_h < 850.0 { 5.0 } else { 8.0 };
 
     egui::Frame::NONE
-        .fill(Color32::from_rgb(25, 30, 34))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 12)))
+        .fill(theme::ROW)
+        .stroke(Stroke::new(1.0_f32, theme::LINE))
         .corner_radius(CornerRadius::ZERO)
         .inner_margin(Margin::symmetric(pad_x, pad_y))
         .show(ui, |ui| {
@@ -289,7 +289,7 @@ pub(crate) fn render_section_card(ui: &mut egui::Ui, header: &str, add_contents:
                     egui::RichText::new(header)
                         .size(12.5)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(theme::TEXT),
                 );
                 ui.add_space(header_spacing);
             }

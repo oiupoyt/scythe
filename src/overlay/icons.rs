@@ -52,12 +52,12 @@ pub(crate) fn draw_scythe_icon(painter: &egui::Painter, center: egui::Pos2, size
     // Handle/staff (snath)
     let staff_bottom = center + Vec2::new(-0.24 * s, 0.44 * s);
     let staff_top = center + Vec2::new(0.06 * s, -0.38 * s);
-    painter.line_segment([staff_bottom, staff_top], Stroke::new(2.2_f32, Color32::from_rgb(190, 195, 205)));
+    painter.line_segment([staff_bottom, staff_top], Stroke::new(2.2_f32, theme::TEXT_DIM));
 
     // Side grip peg
     let peg_start = center + Vec2::new(-0.09 * s, 0.03 * s);
     let peg_end = center + Vec2::new(-0.24 * s, -0.04 * s);
-    painter.line_segment([peg_start, peg_end], Stroke::new(1.8_f32, Color32::from_rgb(190, 195, 205)));
+    painter.line_segment([peg_start, peg_end], Stroke::new(1.8_f32, theme::TEXT_DIM));
 
     // Scythe blade (sharp curved crescent)
     let blade_tip = center + Vec2::new(0.44 * s, -0.14 * s);
@@ -72,15 +72,15 @@ pub(crate) fn draw_scythe_icon(painter: &egui::Painter, center: egui::Pos2, size
             blade_tip,
             edge_mid,
         ],
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 230),
+        accent,
         Stroke::new(1.0_f32, accent),
     ));
 
     // Razor cutting edge line (white highlight from edge_mid to blade_tip)
-    painter.line_segment([edge_mid, blade_tip], Stroke::new(1.4_f32, Color32::WHITE));
+    painter.line_segment([edge_mid, blade_tip], Stroke::new(1.4_f32, theme::TEXT));
 
     // Reinforcement collar ring at staff top
-    painter.circle_filled(staff_top, 2.4, Color32::from_rgb(230, 235, 245));
+    painter.circle_filled(staff_top, 2.4, theme::TEXT);
 }
 
 // Minimal Squared Vector Icon Renderers (Clean, Sleek & Modern)
@@ -88,7 +88,7 @@ pub(crate) fn draw_replay_icon(painter: &egui::Painter, center: egui::Pos2, radi
     let color = if is_active {
         accent
     } else {
-        Color32::from_rgb(150, 150, 155)
+        theme::TEXT_DIM
     };
 
     // Minimalist Line Chevrons (≪) - Crisp, high-tech stroked rewind glyph
@@ -119,7 +119,7 @@ pub(crate) fn draw_record_icon(painter: &egui::Painter, center: egui::Pos2, radi
     let arm = radius * 0.36;
 
     if is_recording {
-        let red_bright = Color32::from_rgb(239, 68, 68);
+        let red_bright = theme::RECORD;
 
         // Viewfinder corner brackets (Red)
         let stroke = Stroke::new(2.2_f32, red_bright);
@@ -140,8 +140,8 @@ pub(crate) fn draw_record_icon(painter: &egui::Painter, center: egui::Pos2, radi
         let core_r = radius * 0.42;
         painter.circle_filled(center, core_r, red_bright);
     } else {
-        let frame_color = Color32::from_rgb(150, 150, 155);
-        let core_color = Color32::from_rgb(203, 213, 225);
+        let frame_color = theme::TEXT_DIM;
+        let core_color = theme::TEXT;
 
         // Viewfinder corner brackets (Slate)
         let stroke = Stroke::new(2.0_f32, frame_color);
@@ -164,7 +164,7 @@ pub(crate) fn draw_record_icon(painter: &egui::Painter, center: egui::Pos2, radi
 }
 
 pub(crate) fn draw_stream_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, is_streaming: bool, accent: Color32) {
-    let col = if is_streaming { accent } else { Color32::WHITE };
+    let col = if is_streaming { accent } else { theme::TEXT };
     // Center broadcast transmitter dot
     painter.circle_filled(center, radius * 0.28, col);
 
@@ -172,7 +172,7 @@ pub(crate) fn draw_stream_icon(painter: &egui::Painter, center: egui::Pos2, radi
     let r1 = radius * 0.58;
     let r2 = radius * 0.95;
     let stroke1 = Stroke::new(2.0_f32, col);
-    let stroke2 = Stroke::new(1.6_f32, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 180));
+    let stroke2 = Stroke::new(1.6_f32, faded(col, 0.7));
 
     // Inner waves
     let p1_l = [
@@ -214,7 +214,7 @@ pub(crate) fn draw_gallery_icon(painter: &egui::Painter, center: egui::Pos2, siz
     let r = size * 0.14;
     painter.add(egui::epaint::PathShape::convex_polygon(
         vec![c + Vec2::new(-r * 0.7, -r), c + Vec2::new(r, 0.0), c + Vec2::new(-r * 0.7, r)],
-        Color32::from_rgb(10, 12, 16),
+        theme::FIELD,
         Stroke::NONE,
     ));
 }

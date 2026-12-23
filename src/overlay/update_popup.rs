@@ -58,7 +58,7 @@ impl ScytheOverlayApp {
         ui.painter().rect_filled(
             screen_rect,
             CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(0, 0, 0, 180),
+            theme::DIALOG_BACKDROP,
         );
 
         // Block interaction outside modal
@@ -66,7 +66,7 @@ impl ScytheOverlayApp {
 
         // 2. Obsidian card container (1:1 GPU Screen Recorder theme)
         let painter = ui.painter();
-        painter.rect_filled(modal_rect, CornerRadius::ZERO, Color32::from_rgb(10, 11, 14));
+        painter.rect_filled(modal_rect, CornerRadius::ZERO, theme::WINDOW);
         painter.rect_stroke(modal_rect, CornerRadius::ZERO, Stroke::new(1.5_f32, accent), egui::StrokeKind::Inside);
 
         // Top accent laser stripe
@@ -86,12 +86,12 @@ impl ScytheOverlayApp {
                 egui::RichText::new(title)
                     .size(15.0)
                     .strong()
-                    .color(Color32::WHITE),
+                    .color(theme::TEXT),
             );
             if !version.is_empty() {
                 ui.add_space(8.0);
                 let badge_text = format!("v{}", version);
-                let badge_bg = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 35);
+                let badge_bg = tinted(accent);
                 let badge_stroke = Stroke::new(1.0_f32, accent);
                 let galley = ui.painter().layout_no_wrap(
                     badge_text.clone(),
@@ -119,13 +119,13 @@ impl ScytheOverlayApp {
         child_ui.label(
             egui::RichText::new(&body_lines[0])
                 .size(12.0)
-                .color(Color32::from_rgb(220, 225, 235)),
+                .color(theme::TEXT),
         );
         child_ui.add_space(2.0);
         child_ui.label(
             egui::RichText::new(&body_lines[1])
                 .size(11.5)
-                .color(Color32::from_rgb(155, 160, 170)),
+                .color(theme::TEXT_DIM),
         );
 
         child_ui.add_space(12.0);
@@ -135,7 +135,7 @@ impl ScytheOverlayApp {
                 &mut self.popup_do_not_ask,
                 egui::RichText::new("Do not ask next time")
                     .size(10.5)
-                    .color(Color32::from_rgb(175, 180, 190)),
+                    .color(theme::TEXT_DIM),
             );
             child_ui.add_space(12.0);
         }
@@ -163,7 +163,7 @@ impl ScytheOverlayApp {
                         ui.label(
                             egui::RichText::new("Please wait while update completes...")
                                 .size(11.5)
-                                .color(Color32::from_rgb(96, 165, 250)),
+                                .color(theme::TEXT_DIM),
                         );
                     }
                     UpdateStatus::Updated { .. } => {

@@ -27,10 +27,10 @@ impl ScytheOverlayApp {
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("SYS").font(FontId::monospace(10.0)).color(Color32::from_rgb(160, 170, 185)));
+                ui.label(egui::RichText::new("SYS").font(FontId::monospace(10.0)).color(theme::TEXT_DIM));
                 render_vu_meter(ui, self.sys_vu, (ui.available_width() - 8.0) * 0.45, 10.0);
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("MIC").font(FontId::monospace(10.0)).color(Color32::from_rgb(160, 170, 185)));
+                ui.label(egui::RichText::new("MIC").font(FontId::monospace(10.0)).color(theme::TEXT_DIM));
                 render_vu_meter(ui, self.mic_vu, ui.available_width() - 8.0, 10.0);
             });
 
@@ -68,7 +68,7 @@ impl ScytheOverlayApp {
 
 /// A volume from 0 to 150 %, stored as a factor.
 fn volume_slider(ui: &mut egui::Ui, name: &str, volume: &mut f32) {
-    ui.label(egui::RichText::new(name).size(11.5).color(Color32::WHITE));
+    ui.label(egui::RichText::new(name).size(11.5).color(theme::TEXT));
     let mut percent = (*volume * 100.0).round().clamp(0.0, 200.0) as u32;
     if ui.add(egui::Slider::new(&mut percent, 0..=150).suffix("%")).changed() {
         *volume = percent as f32 / 100.0;
@@ -79,22 +79,22 @@ fn volume_slider(ui: &mut egui::Ui, name: &str, volume: &mut f32) {
 fn level_test(ui: &mut egui::Ui, source: &str, level: f32, when_silent: &str) {
     ui.add_space(6.0);
     egui::Frame::NONE
-        .fill(Color32::from_rgb(14, 14, 14))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(34, 34, 34)))
+        .fill(theme::FIELD)
+        .stroke(Stroke::new(1.0_f32, theme::LINE))
         .corner_radius(CornerRadius::ZERO)
         .inner_margin(Margin::same(8_i8))
         .show(ui, |ui| {
             let db = if level > 0.001 { (20.0 * level.log10()).max(-60.0) } else { -60.0 };
             let live = level > 0.02;
-            let dot = if live { Color32::from_rgb(74, 222, 128) } else { Color32::from_rgb(68, 68, 68) };
+            let dot = if live { theme::LEVEL_GOOD } else { theme::CONTROL_STROKE };
             ui.horizontal(|ui| {
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 6.0), egui::Sense::hover());
                 ui.painter().rect_filled(dot_rect, CornerRadius::ZERO, dot);
                 let reading = format!("{} {:3.0}% / {:5.1} dB", source, level * 100.0, db);
-                ui.label(egui::RichText::new(reading).font(FontId::monospace(11.0)).color(Color32::WHITE));
+                ui.label(egui::RichText::new(reading).font(FontId::monospace(11.0)).color(theme::TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let state = if live { "live" } else { when_silent };
-                    ui.label(egui::RichText::new(state).font(FontId::monospace(10.0)).color(Color32::from_rgb(136, 136, 136)));
+                    ui.label(egui::RichText::new(state).font(FontId::monospace(10.0)).color(theme::TEXT_DIM));
                 });
             });
             ui.add_space(3.0);

@@ -141,18 +141,18 @@ impl ScytheOverlayApp {
         let painter = ui.painter();
         draw_window_shadow(painter, modal, 1.0);
         painter.rect_filled(modal, CornerRadius::ZERO, theme::WINDOW);
-        painter.rect_stroke(modal, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::WINDOW_STROKE), egui::StrokeKind::Inside);
+        painter.rect_stroke(modal, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
 
         let inner = modal.shrink2(egui::vec2(20.0, 16.0));
         let header = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 30.0));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header), |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Clips").size(15.0).strong().color(Color32::WHITE));
+                ui.label(egui::RichText::new("Clips").size(15.0).strong().color(theme::TEXT));
                 ui.add_space(8.0);
                 ui.label(
                     egui::RichText::new(format!("{} in {}", self.clips.len(), folder_label(&self.config.output_directory)))
                         .size(11.5)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::TEXT_DIM),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button(ui, "Refresh", false, accent) {
@@ -179,7 +179,7 @@ impl ScytheOverlayApp {
                     egui::Align2::LEFT_CENTER,
                     msg,
                     FontId::proportional(12.0),
-                    Color32::WHITE,
+                    theme::TEXT,
                 );
                 body_top = line.bottom() + 10.0;
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -202,7 +202,7 @@ impl ScytheOverlayApp {
                         self.config.save_hotkey, self.config.record_hotkey
                     ))
                     .size(11.5)
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::TEXT_DIM),
                 );
                 return;
             }
@@ -219,9 +219,9 @@ impl ScytheOverlayApp {
                         let selected = self.selected_clip.as_ref() == Some(&clip.path);
                         let painter = ui.painter();
                         let fill = if selected {
-                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 40)
+                            tinted(accent)
                         } else if is_highlighted(&resp) {
-                            theme::ROW_HOVER
+                            theme::RAISED
                         } else {
                             theme::ROW
                         };
@@ -242,14 +242,14 @@ impl ScytheOverlayApp {
                             egui::Align2::RIGHT_CENTER,
                             format!("{}   {}", clip_size_label(clip.size_bytes), clip_age_label(clip.modified, now)),
                             FontId::proportional(10.5),
-                            theme::TEXT_FAINT,
+                            theme::TEXT_DIM,
                         );
                         painter.text(
                             egui::pos2(row.left() + 12.0, row.bottom() - 14.0),
                             egui::Align2::LEFT_CENTER,
                             &clip.filename,
                             FontId::proportional(12.0),
-                            Color32::WHITE,
+                            theme::TEXT,
                         );
                         if resp.clicked() {
                             clicked_clip = Some(clip.path.clone());
@@ -278,7 +278,7 @@ impl ScytheOverlayApp {
                     ui.vertical_centered(|ui| {
                         ui.label(egui::RichText::new("Select a clip").size(13.0).strong().color(theme::TEXT_DIM));
                         ui.add_space(4.0);
-                        ui.label(egui::RichText::new("Play it, trim it or delete it.").size(11.5).color(theme::TEXT_FAINT));
+                        ui.label(egui::RichText::new("Play it, trim it or delete it.").size(11.5).color(theme::TEXT_DIM));
                     });
                     ui.add_space(28.0);
                 });
@@ -303,8 +303,8 @@ impl ScytheOverlayApp {
                         // Deleting takes two presses of the same button.
                         let red = readable_accent(theme::RECORD);
                         let label = if self.delete_armed { "Delete this clip?" } else { "Delete" };
-                        let delete = egui::Button::new(egui::RichText::new(label).size(11.5).strong().color(if self.delete_armed { Color32::WHITE } else { red }))
-                            .fill(if self.delete_armed { theme::RECORD } else { Color32::from_rgba_unmultiplied(229, 35, 46, 24) })
+                        let delete = egui::Button::new(egui::RichText::new(label).size(11.5).strong().color(if self.delete_armed { text_on(theme::RECORD) } else { red }))
+                            .fill(if self.delete_armed { theme::RECORD } else { theme::BUTTON })
                             .stroke(Stroke::new(1.0_f32, theme::RECORD))
                             .corner_radius(CornerRadius::ZERO)
                             .min_size(egui::vec2(if self.delete_armed { 130.0 } else { 84.0 }, 28.0));
@@ -352,7 +352,7 @@ impl ScytheOverlayApp {
                         clock_label(kept)
                     ))
                     .size(11.0)
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::TEXT_DIM),
                 );
                 ui.add_space(8.0);
                 let full_width = ui.available_width();

@@ -411,7 +411,7 @@ impl ScytheOverlayApp {
         let backdrop = if cfg!(target_os = "windows") {
             Color32::TRANSPARENT
         } else {
-            Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+            theme::BACKDROP
         };
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(backdrop).inner_margin(egui::Margin::ZERO))
@@ -431,17 +431,6 @@ impl ScytheOverlayApp {
 /// A level meter that jumps up with the sound and falls back slowly.
 fn follow_level(shown: f32, measured: f32) -> f32 {
     if measured > shown { measured } else { shown * 0.85 + measured * 0.15 }
-}
-
-fn overlay_visuals() -> egui::Visuals {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = Color32::TRANSPARENT;
-    visuals.window_fill = Color32::TRANSPARENT;
-    let widgets = &mut visuals.widgets;
-    for state in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-        state.corner_radius = CornerRadius::ZERO;
-    }
-    visuals
 }
 
 /// What on screen currently needs regular redraws.

@@ -37,7 +37,7 @@ impl ScytheOverlayApp {
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Screenshot shortcut:").size(11.5).color(Color32::WHITE));
+                ui.label(egui::RichText::new("Screenshot shortcut:").size(11.5).color(theme::TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new(&self.draft.screenshot_hotkey)
@@ -51,7 +51,7 @@ impl ScytheOverlayApp {
             ui.horizontal(|ui| {
                 field_label(ui, "Command:");
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("scythe --screenshot").font(FontId::monospace(11.0)).color(Color32::from_rgb(160, 200, 255)));
+                ui.label(egui::RichText::new("scythe --screenshot").font(FontId::monospace(11.0)).color(theme::TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button_sized(ui, "Take Screenshot", true, accent, Some(egui::vec2(130.0, 26.0))) {
                         self.effects.run(Effect::TakeScreenshot(Box::new(self.draft.clone())));

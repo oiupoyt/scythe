@@ -70,7 +70,7 @@ impl ScytheOverlayApp {
         draw_window_shadow(painter, modal_rect, 1.0);
 
         painter.rect_filled(modal_rect, CornerRadius::ZERO, theme::WINDOW);
-        painter.rect_stroke(modal_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::WINDOW_STROKE), egui::StrokeKind::Inside);
+        painter.rect_stroke(modal_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
 
         let sidebar_w = if is_compact_w { 180.0_f32 } else { 200.0_f32 };
         let sidebar_rect = egui::Rect::from_min_size(
@@ -82,12 +82,12 @@ impl ScytheOverlayApp {
         painter.rect_filled(
             sidebar_rect,
             CornerRadius::ZERO,
-            Color32::from_rgb(17, 20, 24),
+            theme::SIDEBAR,
         );
         // Vertical divider
         painter.line_segment(
             [egui::pos2(sidebar_rect.right(), sidebar_rect.top()), egui::pos2(sidebar_rect.right(), sidebar_rect.bottom())],
-            Stroke::new(1.0_f32, Color32::from_rgb(34, 40, 50)),
+            Stroke::new(1.0_f32, theme::LINE),
         );
 
         // 2. Left Sidebar: 5 Category Tabs + Pinned Bottom End
@@ -101,7 +101,7 @@ impl ScytheOverlayApp {
                 ui.label(
                     egui::RichText::new(format!("Scythe v{}", self.app_version))
                         .size(10.0)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::TEXT_DIM),
                 );
                 ui.add_space(6.0);
                 let reset_resp = ui.add(
@@ -111,7 +111,7 @@ impl ScytheOverlayApp {
                             .color(theme::TEXT_DIM),
                     )
                     .fill(theme::BUTTON)
-                    .stroke(Stroke::new(1.0_f32, theme::BUTTON_STROKE))
+                    .stroke(Stroke::new(1.0_f32, theme::CONTROL_STROKE))
                     .corner_radius(CornerRadius::ZERO)
                     .min_size(egui::vec2(sidebar_inner.width() - 4.0, 28.0)),
                 );
@@ -134,19 +134,17 @@ impl ScytheOverlayApp {
                         let is_hovered = is_highlighted(&btn_resp);
 
                         let bg = if is_active {
-                            Color32::from_rgb(28, 34, 42)
+                            theme::RAISED
                         } else if is_hovered {
-                            Color32::from_rgb(22, 26, 32)
+                            theme::ROW
                         } else {
                             Color32::TRANSPARENT
                         };
 
-                        let text_col = if is_active {
-                            Color32::WHITE
-                        } else if is_hovered {
-                            Color32::from_rgb(220, 225, 230)
+                        let text_col = if is_active || is_hovered {
+                            theme::TEXT
                         } else {
-                            Color32::from_rgb(150, 158, 170)
+                            theme::TEXT_DIM
                         };
 
                         ui.painter().rect_filled(btn_rect, CornerRadius::ZERO, bg);
@@ -196,7 +194,7 @@ impl ScytheOverlayApp {
                     egui::RichText::new(tab.title())
                         .size(13.5)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(theme::TEXT),
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

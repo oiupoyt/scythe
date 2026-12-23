@@ -37,7 +37,7 @@ impl ScytheOverlayApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 field_label(ui, "Output:");
-                ui.label(egui::RichText::new(self.output_label()).size(11.5).color(theme::TEXT_FAINT));
+                ui.label(egui::RichText::new(self.output_label()).size(11.5).color(theme::TEXT_DIM));
             });
         });
     }

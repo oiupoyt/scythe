@@ -83,20 +83,20 @@ pub(crate) fn render_scythe_notification_card(
     anim_alpha: f32,
 ) {
     let bar_color = match icon {
-        ToastIcon::Record | ToastIcon::Error => Color32::from_rgb(255, 0, 0),
+        ToastIcon::Record | ToastIcon::Error => theme::RECORD,
         _ => accent,
     };
 
     let icon_color = match icon {
-        ToastIcon::Record | ToastIcon::Error => Color32::from_rgb(255, 0, 0),
-        _ => Color32::from_rgb(255, 255, 255),
+        ToastIcon::Record | ToastIcon::Error => theme::RECORD,
+        _ => theme::TEXT,
     };
 
     // 1. Exact 1:1 GPU Screen Recorder notification: Pure Pitch Black Background (#000000)
     painter.rect_filled(
         rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(0, 0, 0, (255.0 * anim_alpha) as u8),
+        faded(theme::HUD_TILE_ACTIVE, anim_alpha),
     );
 
     // 2. Exactly 4px solid vertical accent bar on the left edge (matches gsr content_padding_left)
@@ -105,13 +105,13 @@ pub(crate) fn render_scythe_notification_card(
     painter.rect_filled(
         bar_rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(bar_color.r(), bar_color.g(), bar_color.b(), (255.0 * anim_alpha) as u8),
+        faded(bar_color, anim_alpha),
     );
 
     // 3. Left Icon: height ~26px, centered vertically at rect.center().y
     let icon_x = rect.left() + bar_w + 22.0;
     let icon_center = egui::pos2(icon_x, rect.center().y);
-    let icon_tint = Color32::from_rgba_unmultiplied(icon_color.r(), icon_color.g(), icon_color.b(), (255.0 * anim_alpha) as u8);
+    let icon_tint = faded(icon_color, anim_alpha);
 
     match icon {
         ToastIcon::Replay => {
@@ -155,7 +155,7 @@ pub(crate) fn render_scythe_notification_card(
             painter.rect_filled(notch, CornerRadius::ZERO, icon_tint);
         }
         ToastIcon::Error => {
-            let stroke = Stroke::new(2.4_f32, Color32::from_rgba_unmultiplied(255, 0, 0, (255.0 * anim_alpha) as u8));
+            let stroke = Stroke::new(2.4_f32, faded(theme::RECORD, anim_alpha));
             painter.line_segment([icon_center + Vec2::new(-5.5, -5.5), icon_center + Vec2::new(5.5, 5.5)], stroke);
             painter.line_segment([icon_center + Vec2::new(5.5, -5.5), icon_center + Vec2::new(-5.5, 5.5)], stroke);
         }
@@ -179,7 +179,7 @@ pub(crate) fn render_scythe_notification_card(
         egui::Align2::LEFT_CENTER,
         full_text,
         FontId::proportional(13.5),
-        Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * anim_alpha) as u8),
+        faded(theme::TEXT, anim_alpha),
     );
 }
 

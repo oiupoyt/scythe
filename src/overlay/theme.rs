@@ -2,23 +2,69 @@
 
 use super::*;
 
-/// The lightest of the dark surfaces that text is drawn on.
-pub const TEXT_SURFACE: Color32 = Color32::from_rgb(40, 44, 52);
-/// Window body of the settings and clips windows.
-pub const WINDOW: Color32 = Color32::from_rgb(21, 25, 30);
-pub const WINDOW_STROKE: Color32 = Color32::from_rgb(40, 48, 60);
-/// A row or card inside a window.
-pub const ROW: Color32 = Color32::from_rgb(25, 30, 34);
-pub const ROW_HOVER: Color32 = Color32::from_rgb(32, 38, 48);
+// Surfaces, from the darkest to the lightest. All opaque, so text on them
+// reads the same whatever is behind the overlay.
+
+/// Text fields, level meters and switches that are off.
+pub const FIELD: Color32 = Color32::from_rgb(13, 16, 20);
+/// The list of topics beside a settings page.
+pub const SIDEBAR: Color32 = Color32::from_rgb(15, 18, 22);
+/// The body of a window or menu.
+pub const WINDOW: Color32 = Color32::from_rgb(20, 24, 30);
+/// A card or list row inside a window.
+pub const ROW: Color32 = Color32::from_rgb(26, 31, 38);
+pub const BUTTON: Color32 = Color32::from_rgb(29, 35, 43);
+/// What is selected or under the pointer.
+pub const RAISED: Color32 = Color32::from_rgb(38, 45, 56);
+
+/// Lines between rows, and around windows.
+pub const LINE: Color32 = Color32::from_rgb(42, 49, 59);
+/// The outline that shows where a control is.
+pub const CONTROL_STROKE: Color32 = Color32::from_rgb(98, 108, 124);
+
+pub const TEXT: Color32 = Color32::from_rgb(242, 244, 247);
+/// Notes, units and what is not selected.
+pub const TEXT_DIM: Color32 = Color32::from_rgb(174, 181, 191);
+/// Text on bright fills.
+pub const TEXT_DARK: Color32 = Color32::from_rgb(10, 13, 17);
+
+/// Recording and errors are red whatever the accent is.
+pub const RECORD: Color32 = Color32::from_rgb(229, 35, 46);
+/// Sound at a good level, and nearly too loud. Too loud is `RECORD`.
+pub const LEVEL_GOOD: Color32 = Color32::from_rgb(34, 197, 94);
+pub const LEVEL_HIGH: Color32 = Color32::from_rgb(234, 179, 8);
+
+// What lies straight over the desktop or a game.
+
+/// Darkens the desktop behind the overlay.
+pub const BACKDROP: Color32 = black(120);
+/// Darkens the overlay behind a dialog.
+pub const DIALOG_BACKDROP: Color32 = black(180);
+pub const TOP_BAR: Color32 = black(190);
 /// The HUD cards and buttons. Nearly opaque, so the labels on them
 /// stay readable over a bright game frame.
-pub const HUD_TILE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 225);
-pub const BUTTON: Color32 = Color32::from_rgb(24, 28, 35);
-pub const BUTTON_STROKE: Color32 = Color32::from_rgb(42, 50, 62);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(180, 185, 190);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(150, 158, 170);
-/// Recording is red whatever the accent is.
-pub const RECORD: Color32 = Color32::from_rgb(229, 35, 46);
+pub const HUD_TILE: Color32 = black(225);
+/// A HUD card that is open or under the pointer, and notifications.
+pub const HUD_TILE_ACTIVE: Color32 = black(255);
+
+/// Draws a picture in its own colours.
+pub const UNTINTED: Color32 = Color32::WHITE;
+
+/// Black that lets some of what is behind it through.
+pub(crate) const fn black(alpha: u8) -> Color32 {
+    Color32::from_black_alpha(alpha)
+}
+
+/// A colour fading in or out, with `amount` from 0 to 1.
+pub(crate) fn faded(colour: Color32, amount: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), (255.0 * amount) as u8)
+}
+
+/// A dark surface with a touch of the accent, for the item in use.
+pub(crate) fn tinted(accent: Color32) -> Color32 {
+    let mix = |surface: u8, accent: u8| (surface as f32 * 0.8 + accent as f32 * 0.2).round() as u8;
+    Color32::from_rgb(mix(WINDOW.r(), accent.r()), mix(WINDOW.g(), accent.g()), mix(WINDOW.b(), accent.b()))
+}
 
 /// The accent themes offered in Settings: config value, label, colour.
 pub(crate) const ACCENT_PALETTE: [(&str, &str, Color32); 8] = [
@@ -48,11 +94,11 @@ pub(crate) fn contrast_ratio(a: Color32, b: Color32) -> f32 {
 }
 
 /// The colour to draw accent-coloured text in: the accent itself when it
-/// reads at 4.5:1 on the panels, otherwise lightened until it does.
+/// reads at 4.5:1 on every surface, otherwise lightened until it does.
 pub(crate) fn readable_accent(accent: Color32) -> Color32 {
     let mut colour = accent;
     let mut towards_white = 0.0_f32;
-    while contrast_ratio(colour, theme::TEXT_SURFACE) < 4.5 && towards_white < 1.0 {
+    while contrast_ratio(colour, RAISED) < 4.5 && towards_white < 1.0 {
         towards_white += 0.05;
         let lift = |v: u8| (v as f32 + (255.0 - v as f32) * towards_white).round() as u8;
         colour = Color32::from_rgb(lift(accent.r()), lift(accent.g()), lift(accent.b()));
@@ -100,14 +146,33 @@ pub fn resolve_accent_color(accent: &str) -> Color32 {
     }
 }
 
-/// Text colour for a label drawn on a fill of `accent`: dark on the bright
-/// accents, white on the dark ones.
+/// Text colour for a label on a fill of `accent`, whichever reads better.
 pub(crate) fn text_on(accent: Color32) -> Color32 {
-    if accent.r() as u16 + accent.g() as u16 + accent.b() as u16 > 400 {
-        Color32::from_rgb(10, 15, 6)
-    } else {
-        Color32::WHITE
+    if contrast_ratio(Color32::WHITE, accent) >= contrast_ratio(TEXT_DARK, accent) { Color32::WHITE } else { TEXT_DARK }
+}
+
+/// The look of egui's own widgets.
+pub(crate) fn overlay_visuals() -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::TRANSPARENT;
+    visuals.window_fill = WINDOW;
+    visuals.window_stroke = Stroke::new(1.0_f32, LINE);
+    visuals.extreme_bg_color = FIELD;
+    visuals.override_text_color = Some(TEXT);
+    let widgets = &mut visuals.widgets;
+    for state in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+        state.corner_radius = CornerRadius::ZERO;
     }
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    widgets.inactive.bg_fill = RAISED;
+    widgets.inactive.weak_bg_fill = BUTTON;
+    widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_DIM);
+    for state in [&mut widgets.hovered, &mut widgets.active] {
+        state.bg_fill = RAISED;
+        state.weak_bg_fill = RAISED;
+        state.fg_stroke = Stroke::new(1.5_f32, TEXT);
+    }
+    visuals
 }
 
 pub fn setup_custom_fonts(ctx: &egui::Context, use_monospace: bool) {

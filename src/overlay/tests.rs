@@ -61,8 +61,35 @@ fn test_every_accent_chip_applies_the_colour_it_shows() {
 #[test]
 fn test_accent_text_is_readable_on_the_panels() {
     for (_, label, accent) in ACCENT_PALETTE {
-        let ratio = contrast_ratio(readable_accent(accent), theme::TEXT_SURFACE);
+        let ratio = contrast_ratio(readable_accent(accent), theme::RAISED);
         assert!(ratio >= 4.5, "{} text has a contrast of {:.2} on the panels", label, ratio);
+    }
+}
+
+/// Labels on the accent were white on every accent darker than a sum of its
+/// channels: 2.4:1 on NVIDIA green.
+#[test]
+fn test_text_on_an_accent_fill_is_readable() {
+    for (_, label, accent) in ACCENT_PALETTE {
+        let ratio = contrast_ratio(text_on(accent), accent);
+        assert!(ratio >= 4.5, "a label on {} has a contrast of {:.2}", label, ratio);
+    }
+    assert!(contrast_ratio(text_on(theme::RECORD), theme::RECORD) >= 4.5);
+}
+
+/// Text needs 4.5:1 and the outline of a control 3:1 (WCAG 2.2, 1.4.3 and
+/// 1.4.11), on every surface they are drawn on.
+#[test]
+fn test_text_and_controls_stand_out_on_every_surface() {
+    for surface in [theme::FIELD, theme::SIDEBAR, theme::WINDOW, theme::ROW, theme::BUTTON, theme::RAISED] {
+        for text in [theme::TEXT, theme::TEXT_DIM] {
+            let ratio = contrast_ratio(text, surface);
+            assert!(ratio >= 4.5, "{:?} on {:?} has a contrast of {:.2}", text, surface, ratio);
+        }
+    }
+    for surface in [theme::FIELD, theme::WINDOW, theme::ROW] {
+        let ratio = contrast_ratio(theme::CONTROL_STROKE, surface);
+        assert!(ratio >= 3.0, "outlines on {:?} have a contrast of {:.2}", surface, ratio);
     }
 }
 

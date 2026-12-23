@@ -29,13 +29,13 @@ impl ScytheOverlayApp {
                         let bg = if is_sel {
                             col
                         } else if is_hovered {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                            theme::RAISED
                         } else {
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 140)
+                            theme::FIELD
                         };
 
                         let stroke = if is_sel {
-                            Stroke::new(1.5_f32, Color32::WHITE)
+                            Stroke::new(1.5_f32, theme::TEXT)
                         } else if is_hovered {
                             Stroke::new(1.5_f32, col)
                         } else {
@@ -43,13 +43,9 @@ impl ScytheOverlayApp {
                         };
 
                         let text_col = if is_sel {
-                            if col.r() as u16 + col.g() as u16 + col.b() as u16 > 400 {
-                                Color32::BLACK
-                            } else {
-                                Color32::WHITE
-                            }
+                            text_on(col)
                         } else {
-                            Color32::from_rgb(225, 225, 230)
+                            theme::TEXT
                         };
 
                         ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
@@ -79,7 +75,7 @@ impl ScytheOverlayApp {
                     ui.label(
                         egui::RichText::new(action.label())
                             .size(12.0)
-                            .color(if is_listening { accent } else { Color32::from_rgb(220, 225, 230) }),
+                            .color(if is_listening { accent } else { theme::TEXT }),
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -135,7 +131,7 @@ impl ScytheOverlayApp {
 
         render_section_card(ui, "Software Updates", |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Scythe Version:").size(12.0).color(Color32::WHITE));
+                ui.label(egui::RichText::new("Scythe Version:").size(12.0).color(theme::TEXT));
                 ui.label(
                     egui::RichText::new(format!("v{}", self.app_version))
                         .size(12.0)
@@ -156,7 +152,7 @@ impl ScytheOverlayApp {
 /// A setting with its switch at the right edge.
 fn toggle_at_right(ui: &mut egui::Ui, on: &mut bool, label: &str, accent: Color32) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).size(12.0).color(Color32::WHITE));
+        ui.label(egui::RichText::new(label).size(12.0).color(theme::TEXT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             toggle_switch(ui, on, label, accent);
         });
