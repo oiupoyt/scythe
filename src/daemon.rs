@@ -448,7 +448,7 @@ fn spawn_stream_worker(
 }
 
 fn ensure_wayland_env() {
-    crate::overlay::ensure_wayland_env();
+    crate::platform::ensure_wayland_env();
 }
 
 pub fn run_daemon() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

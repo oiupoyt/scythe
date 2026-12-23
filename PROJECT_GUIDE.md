@@ -82,7 +82,7 @@ Scythe uses a unified multicall binary dispatch model:
          |                                                                   |
 +--------v-------------------------+                               +---------v-----------------------+
 |    Headless Daemon Engine        |                               |      Client CLI & Overlay       |
-|      (src/daemon.rs)             | <--- Unix Domain Socket / --- |       (src/overlay_egui.rs)     |
+|      (src/daemon.rs)             | <--- Unix Domain Socket / --- |          (src/overlay/)         |
 | - Screen Capture (PipeWire/DXGI) |      Local TCP IPC Loop       | - egui HUD Overlay (Alt+Z)      |
 | - Hardware Video Encoder         |                               | - Audio Diagnostics & VU Meters |
 | - Native Opus/AAC Audio Encoder  |                               | - Clip Trimmer & Gallery        |
@@ -95,7 +95,7 @@ Scythe uses a unified multicall binary dispatch model:
 ### Multicall Dispatching:
 - **Daemon Mode**: Invoked when `args[1] == "daemon"`, `args[1] == "--mock"`, or when executed via the symlink `scythe-daemon`. Runs the headless capture and recording engine ([`src/daemon.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/daemon.rs)).
 - **Dispatch uses argv[0], not `current_exe()`**: `current_exe()` reads `/proc/self/exe`, which resolves symlinks to the real file. Every installed alias would therefore report `scythe` and dispatch to the client, so `scythe-daemon` would open the HUD instead of starting the engine. `invoked_stem()` reads argv[0] and falls back to `current_exe()` only when argv[0] has no usable stem.
-- **Client / UI Mode**: Invoked when executed as `scythe`, `scythe-ui`, or with client arguments (`save`, `record`, `screenshot`, `status`, `menu`, etc.). Runs [`src/main.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/main.rs) and launches [`src/overlay_egui.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/overlay_egui.rs).
+- **Client / UI Mode**: Invoked when executed as `scythe`, `scythe-ui`, or with client arguments (`save`, `record`, `screenshot`, `status`, `menu`, etc.). Runs [`src/main.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/main.rs) and launches [`src/overlay/`](src/overlay/).
 
 ---
 
@@ -268,7 +268,7 @@ Implemented in [`src/muxer.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/s
 
 ## 9. In-Game HUD Overlay & Notifications
 
-Implemented in [`src/overlay_egui.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/overlay_egui.rs).
+Implemented in [`src/overlay/`](src/overlay/).
 
 ### Design System: KAT Square Minimalist:
 - Strictly adheres to `DESIGN.md`:

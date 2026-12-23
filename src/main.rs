@@ -7,7 +7,7 @@ use std::env;
 use global_hotkey::{GlobalHotKeyManager, hotkey::{HotKey, Modifiers, Code}, GlobalHotKeyEvent, HotKeyState};
 
 fn ensure_wayland_env() {
-    scythe::overlay::ensure_wayland_env();
+    scythe::platform::ensure_wayland_env();
 }
 
 fn get_daemon_cmd() -> std::process::Command {
@@ -433,7 +433,7 @@ fn run_client(args: Vec<String>) -> Result<(), Box<dyn std::error::Error + Send 
                 if send_command(Command::ShowOverlay).is_err() {
                     ensure_hotkeys_running();
                     if !check_and_toggle_overlay() {
-                        scythe::overlay_egui::run_egui_overlay();
+                        scythe::overlay::run_egui_overlay();
                     }
                 }
                 return Ok(());
@@ -442,7 +442,7 @@ fn run_client(args: Vec<String>) -> Result<(), Box<dyn std::error::Error + Send 
                 let title = args.get(2).map(|s| s.as_str()).unwrap_or("SCYTHE");
                 let subtitle = args.get(3).map(|s| s.as_str()).unwrap_or("");
                 let icon_name = args.get(4).map(|s| s.as_str()).unwrap_or("info");
-                scythe::overlay_egui::run_egui_toast(title, subtitle, ToastIcon::from_name(icon_name));
+                scythe::overlay::run_egui_toast(title, subtitle, ToastIcon::from_name(icon_name));
                 return Ok(());
             }
             "--menu" | "menu" => {
@@ -451,7 +451,7 @@ fn run_client(args: Vec<String>) -> Result<(), Box<dyn std::error::Error + Send 
                 if check_and_toggle_overlay() {
                     return Ok(());
                 }
-                scythe::overlay_egui::run_egui_overlay();
+                scythe::overlay::run_egui_overlay();
                 return Ok(());
             }
             "--egui" => {
@@ -460,7 +460,7 @@ fn run_client(args: Vec<String>) -> Result<(), Box<dyn std::error::Error + Send 
                 if check_and_toggle_overlay() {
                     return Ok(());
                 }
-                scythe::overlay_egui::run_egui_overlay();
+                scythe::overlay::run_egui_overlay();
                 return Ok(());
             }
             "--gtk" => {
@@ -469,7 +469,7 @@ fn run_client(args: Vec<String>) -> Result<(), Box<dyn std::error::Error + Send 
                 if check_and_toggle_overlay() {
                     return Ok(());
                 }
-                scythe::overlay_egui::run_egui_overlay();
+                scythe::overlay::run_egui_overlay();
                 return Ok(());
             }
             "--hotkeys" | "--background" => {
@@ -553,7 +553,7 @@ fn run_client(args: Vec<String>) -> Result<(), Box<dyn std::error::Error + Send 
         if check_and_toggle_overlay() {
             return Ok(());
         }
-        scythe::overlay_egui::run_egui_overlay();
+        scythe::overlay::run_egui_overlay();
         return Ok(());
     }
 
