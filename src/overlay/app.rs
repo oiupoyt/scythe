@@ -505,6 +505,13 @@ impl eframe::App for ScytheOverlayApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame(ctx);
+    }
+}
+
+impl ScytheOverlayApp {
+    /// One frame of the overlay. Needs no window, so tests can run it.
+    pub(crate) fn frame(&mut self, ctx: &egui::Context) {
         self.ensure_textures(ctx);
         self.poll_async_events(ctx.input(|i| i.time));
         self.mic_vu = (self.mic_vu * 0.94).max(0.0);

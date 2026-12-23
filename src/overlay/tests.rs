@@ -1,4 +1,5 @@
 use super::*;
+use egui_kittest::kittest::Queryable;
 
 /// The overlay's code, for the tests that still read it as text.
 fn overlay_source() -> &'static str {
@@ -678,4 +679,66 @@ fn test_overlay_app_options_synchronization() {
     assert!(!app.record_low_power);
     assert!(app.show_replay_notifications);
     assert_eq!(app.screenshot_resolution, "native");
+}
+
+/// The settings window on one tab, with no daemon and no config file.
+fn settings_harness(config: ScytheConfig, tab: SettingsTab) -> egui_kittest::Harness<'static, ScytheOverlayApp> {
+    let (_status_tx, status_rx) = channel::<DaemonStatus>();
+    let mut app = ScytheOverlayApp::from_config(config, status_rx, Vec::new());
+    app.active_settings_tab = tab;
+    app.current_view = ShadowPlayView::Settings(tab);
+    egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1920.0, 1080.0))
+        .build_state(|ctx, app: &mut ScytheOverlayApp| app.frame(ctx), app)
+}
+
+/// Settings offers four streaming services but knew three: Kick was saved
+/// as "custom", and Custom RTMP as "twitch".
+#[test]
+fn test_every_streaming_service_is_saved_as_itself() {
+    for (label, saved) in [("Twitch", "twitch"), ("YouTube", "youtube"), ("Kick", "kick"), ("Custom RTMP", "custom")] {
+        let mut harness = settings_harness(ScytheConfig::default(), SettingsTab::Livestream);
+        harness.get_by_label(label).click();
+        harness.run_steps(2);
+        harness.state_mut().sync_settings_into_config();
+        assert_eq!(harness.state().config.stream_service, saved, "{} was saved as another service", label);
+    }
+}
+
+/// The Livestream tab edits the bitrate recordings use, with a limit of
+/// 25 Mbps: pressing + there cut a 50 Mbps recording bitrate in half.
+#[test]
+fn test_livestream_tab_does_not_cut_the_recording_bitrate() {
+    let config = ScytheConfig { record_bitrate_kbps: 50_000, ..ScytheConfig::default() };
+    let mut harness = settings_harness(config, SettingsTab::Livestream);
+    harness.get_all_by_label("+").next().expect("the bitrate + button").click();
+    harness.run_steps(2);
+    harness.state_mut().sync_settings_into_config();
+    assert!(
+        harness.state().config.record_bitrate_kbps > 50_000,
+        "pressing + set the bitrate to {} kbps",
+        harness.state().config.record_bitrate_kbps
+    );
+}
+
+/// The Record tab said "MP4 / H.264 + OPUS" whatever was selected.
+#[test]
+fn test_record_tab_names_the_selected_codecs() {
+    let config = ScytheConfig { video_codec: "hevc".into(), audio_codec: "aac".into(), ..ScytheConfig::default() };
+    let harness = settings_harness(config, SettingsTab::Record);
+    assert!(harness.query_by_label_contains("HEVC video, AAC audio").is_some(), "the Record tab names other codecs");
+}
+
+/// General showed "(Latest)" beside the version even with an update out.
+#[test]
+fn test_version_is_not_called_the_latest_when_an_update_is_out() {
+    let mut harness = settings_harness(ScytheConfig::default(), SettingsTab::General);
+    *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Available(crate::updater::ReleaseInfo {
+        version: "99.0.0".into(),
+        has_update: true,
+        ..Default::default()
+    });
+    harness.state_mut().update_dismissed = true;
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Latest").is_none(), "an outdated version is labelled as the latest");
 }
