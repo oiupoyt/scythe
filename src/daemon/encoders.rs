@@ -2,8 +2,9 @@
 //! tested without a GPU.
 
 use crate::capture::Frame;
+use crate::capture::audio::{CHANNELS, SAMPLE_RATE};
 use crate::config::ScytheConfig;
-use crate::encoder::{AudioEncoder, VideoEncoder};
+use crate::encoder::{AudioEncoder, VideoEncoder, VideoOptions};
 use crate::muxer::StreamParams;
 use crate::ring::Packet;
 
@@ -18,38 +19,15 @@ pub(super) trait Encoders {
     fn params(&self) -> Result<StreamParams, String>;
 }
 
-/// Sample rate and channel count of captured audio.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct AudioFormat {
-    pub(super) rate: u32,
-    pub(super) channels: u16,
-}
-
-impl Default for AudioFormat {
-    fn default() -> Self {
-        Self { rate: 48_000, channels: 2 }
-    }
-}
-
 pub(super) struct HardwareEncoders {
     video: VideoEncoder,
     audio: Option<AudioEncoder>,
 }
 
 impl HardwareEncoders {
-    pub(super) fn open(config: &ScytheConfig, size: (u32, u32), audio: AudioFormat) -> Result<Self, String> {
-        let bitrate = if config.replay_enabled { config.replay_bitrate_kbps } else { config.record_bitrate_kbps };
-        let video = VideoEncoder::new_with_options(
-            size.0,
-            size.1,
-            bitrate,
-            config.fps,
-            &config.video_codec,
-            &config.video_quality_mode,
-            &config.color_range,
-            config.record_low_power,
-        )?;
-        let audio = AudioEncoder::new_with_codec(audio.rate as i32, audio.channels as i32, &config.audio_codec)
+    pub(super) fn open(config: &ScytheConfig, size: (u32, u32)) -> Result<Self, String> {
+        let video = VideoEncoder::open(VideoOptions::from_config(config, size))?;
+        let audio = AudioEncoder::new_with_codec(SAMPLE_RATE as i32, CHANNELS as i32, &config.audio_codec)
             .inspect_err(|e| eprintln!("Recording without sound, the audio encoder did not open: {}", e))
             .ok();
         Ok(Self { video, audio })

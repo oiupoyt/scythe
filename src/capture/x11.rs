@@ -1,86 +1,84 @@
-use xcb::{x, shm, Connection};
-use crate::capture::{Frame, FrameSource};
+//! Capturing an X11 screen.
+
+use crate::capture::{Error, Frame, FrameSource};
+use xcb::{Connection, shm, x};
 
 /// Permissions for the shared-memory segment holding captured frames.
 const SHM_SEGMENT_MODE: libc::c_int = 0o600;
 
+
+/// Memory shared with the X server, which writes the screen into it.
+struct SharedMemory {
+    address: *mut u8,
+    len: usize,
+}
+
+// The memory belongs to this struct alone.
+unsafe impl Send for SharedMemory {}
+
+impl SharedMemory {
+    /// Creates a segment and has `attach` share it with the other side,
+    /// which gets its id and returns whether that worked.
+    fn shared_with(len: usize, attach: impl FnOnce(i32) -> bool) -> Option<Self> {
+        unsafe {
+            let id = libc::shmget(libc::IPC_PRIVATE, len, libc::IPC_CREAT | SHM_SEGMENT_MODE);
+            if id < 0 {
+                return None;
+            }
+            let address = libc::shmat(id, std::ptr::null(), 0);
+            let memory = (address as isize != -1).then_some(Self { address: address as *mut u8, len });
+            let shared = memory.filter(|_| attach(id));
+            // Both sides are attached, or it did not work. Either way the
+            // segment should go once nobody uses it. The daemon ends through
+            // process::exit, where Drop never runs, and used to leave one
+            // screen-sized segment behind each time.
+            libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
+            shared
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.address, self.len) }
+    }
+}
+
+impl Drop for SharedMemory {
+    fn drop(&mut self) {
+        unsafe { libc::shmdt(self.address as *const _) };
+    }
+}
 
 pub struct X11Capture {
     conn: Connection,
     root: x::Window,
     width: u16,
     height: u16,
-    shm_seg: Option<shm::Seg>,
-    shm_addr: *mut u8,
-    shm_size: usize,
-    shmid: i32,
+    /// None copies the screen through the socket, which is slower.
+    shared: Option<(shm::Seg, SharedMemory)>,
     last_frame_instant: std::time::Instant,
 }
 
-unsafe impl Send for X11Capture {}
-
 impl X11Capture {
-    pub fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn new() -> Result<Self, Error> {
         let (conn, screen_num) = Connection::connect(None)?;
         let (root, width, height) = {
-            let setup = conn.get_setup();
-            let screen = setup.roots().nth(screen_num as usize).ok_or("No screen found")?;
+            let screen = conn.get_setup().roots().nth(screen_num as usize).ok_or("No screen found")?;
             (screen.root(), screen.width_in_pixels(), screen.height_in_pixels())
         };
-        
-        let size = (width as usize) * (height as usize) * 4;
-
-        // Try initializing MIT-SHM for zero-socket high performance
-        let (shm_seg, shm_addr, shmid) = unsafe {
-            let id = libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | SHM_SEGMENT_MODE);
-            if id >= 0 {
-                let addr = libc::shmat(id, std::ptr::null(), 0) as *mut u8;
-                if addr != (-1isize as *mut u8) {
-                    let seg: shm::Seg = conn.generate_id();
-                    let attach_cookie = conn.send_request_checked(&shm::Attach {
-                        shmseg: seg,
-                        shmid: id as u32,
-                        read_only: false,
-                    });
-                    if conn.check_request(attach_cookie).is_ok() {
-                        println!("X11 MIT-SHM shared memory capture initialized (zero socket overhead): {}x{}", width, height);
-                        // Both this process and the X server are attached, so
-                        // the segment lives on until both detach. Marking it
-                        // now means the kernel frees it when the daemon exits,
-                        // even through process::exit or a crash, where Drop
-                        // never runs.
-                        libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
-                        (Some(seg), addr, id)
-                    } else {
-                        libc::shmdt(addr as *const _);
-                        libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
-                        (None, std::ptr::null_mut(), -1)
-                    }
-                } else {
-                    libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
-                    (None, std::ptr::null_mut(), -1)
-                }
-            } else {
-                (None, std::ptr::null_mut(), -1)
-            }
-        };
-
-        Ok(Self {
-            conn,
-            root,
-            width,
-            height,
-            shm_seg,
-            shm_addr,
-            shm_size: size,
-            shmid,
-            last_frame_instant: std::time::Instant::now(),
-        })
+        let segment: shm::Seg = conn.generate_id();
+        let shared = SharedMemory::shared_with(width as usize * height as usize * 4, |id| {
+            let attach = conn.send_request_checked(&shm::Attach { shmseg: segment, shmid: id as u32, read_only: false });
+            conn.check_request(attach).is_ok()
+        });
+        if shared.is_some() {
+            println!("X11 MIT-SHM shared memory capture initialized: {}x{}", width, height);
+        }
+        Ok(Self { conn, root, width, height, shared: shared.map(|memory| (segment, memory)), last_frame_instant: std::time::Instant::now() })
     }
 }
 
 impl FrameSource for X11Capture {
-    fn next_frame(&mut self) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
+    fn next_frame(&mut self) -> Result<Frame, Error> {
         let target_frame_time = std::time::Duration::from_millis(16);
         let elapsed = self.last_frame_instant.elapsed();
         if elapsed < target_frame_time {
@@ -90,7 +88,7 @@ impl FrameSource for X11Capture {
 
         let stride = (self.width as u32) * 4;
 
-        if let Some(seg) = self.shm_seg && !self.shm_addr.is_null() {
+        if let Some((segment, memory)) = &self.shared {
             let cookie = self.conn.send_request(&shm::GetImage {
                 drawable: x::Drawable::Window(self.root),
                 x: 0,
@@ -99,16 +97,13 @@ impl FrameSource for X11Capture {
                 height: self.height,
                 plane_mask: u32::MAX,
                 format: x::ImageFormat::ZPixmap as u8,
-                shmseg: seg,
+                shmseg: *segment,
                 offset: 0,
             });
 
             self.conn.wait_for_reply(cookie)?;
 
-            let data = unsafe {
-                std::slice::from_raw_parts(self.shm_addr, self.shm_size).to_vec()
-            };
-
+            let data = memory.bytes().to_vec();
             return Ok(Frame::Raw {
                 width: self.width as u32,
                 height: self.height as u32,
@@ -142,18 +137,8 @@ impl FrameSource for X11Capture {
 
 impl Drop for X11Capture {
     fn drop(&mut self) {
-        if let Some(seg) = self.shm_seg {
-            let _ = self.conn.send_request(&shm::Detach { shmseg: seg });
-        }
-        if !self.shm_addr.is_null() && self.shm_addr != (-1isize as *mut u8) {
-            unsafe {
-                libc::shmdt(self.shm_addr as *const _);
-            }
-        }
-        if self.shmid >= 0 {
-            unsafe {
-                libc::shmctl(self.shmid, libc::IPC_RMID, std::ptr::null_mut());
-            }
+        if let Some((segment, _)) = &self.shared {
+            let _ = self.conn.send_request(&shm::Detach { shmseg: *segment });
         }
     }
 }
@@ -162,50 +147,40 @@ impl Drop for X11Capture {
 mod tests {
     use super::*;
 
+    fn permissions(id: i32) -> Option<u32> {
+        let mut info: libc::shmid_ds = unsafe { std::mem::zeroed() };
+        (unsafe { libc::shmctl(id, libc::IPC_STAT, &mut info) } == 0).then_some(info.shm_perm.mode as u32)
+    }
+
     /// The segment holds the contents of the screen. Mode 0777 let any user
-    /// on the machine read the screen, and write into frames being encoded.
+    /// on the machine read it, and write into frames being encoded. And it
+    /// has to go when the daemon does (28 of 8.3 MB were found on one
+    /// machine).
     #[test]
-    fn test_shm_segment_is_private_to_the_user() {
-        // Create a segment the way X11Capture does and ask the kernel for
-        // its permissions.
-        unsafe {
-            let id = libc::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | SHM_SEGMENT_MODE);
-            assert!(id >= 0, "shmget failed");
-            let mut ds: libc::shmid_ds = std::mem::zeroed();
-            assert_eq!(libc::shmctl(id, libc::IPC_STAT, &mut ds), 0);
-            libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
-            let mode = ds.shm_perm.mode & 0o777;
-            assert_eq!(mode & 0o077, 0, "shm segment mode {:o} is open to other users", mode);
-        }
+    fn test_the_screen_memory_is_private_and_goes_away() {
+        const MARKED_FOR_REMOVAL: u32 = 0o1000;
+        let mut id = -1;
+        let memory = SharedMemory::shared_with(4096, |segment| {
+            id = segment;
+            true
+        })
+        .unwrap();
+        let mode = permissions(id).unwrap();
+        assert_eq!(mode & 0o777, 0o600, "open to other users");
+        assert_ne!(mode & MARKED_FOR_REMOVAL, 0, "stays behind when the daemon exits");
+        assert_eq!(memory.bytes().len(), 4096);
+        drop(memory);
+        assert_eq!(permissions(id), None, "still there");
     }
 
-    /// Drop never runs for the capture source: the daemon exits through
-    /// process::exit and release builds abort on panic. Unless the segment
-    /// is marked for removal right after attach, every daemon run leaks one
-    /// screen-sized segment until reboot (28 x 8.3 MB found on one machine).
     #[test]
-    fn test_shm_segment_is_marked_for_removal_after_attach() {
-        let src = include_str!("x11.rs");
-        let attach_ok = src.find("if conn.check_request(attach_cookie).is_ok() {").expect("attach check");
-        let after = &src[attach_ok..attach_ok + 900];
-        assert!(after.contains("IPC_RMID"), "no IPC_RMID on the successful attach path");
-    }
-
-    /// Creating a private segment, attaching it, and marking it for removal
-    /// keeps it usable while attached and gone once detached.
-    #[test]
-    fn test_marked_segment_disappears_after_detach() {
-        unsafe {
-            let id = libc::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | SHM_SEGMENT_MODE);
-            assert!(id >= 0, "shmget failed");
-            let addr = libc::shmat(id, std::ptr::null(), 0) as *mut u8;
-            assert_ne!(addr, (-1isize) as *mut u8, "shmat failed");
-            assert_eq!(libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut()), 0);
-            *addr = 42;
-            assert_eq!(*addr, 42, "segment unusable after IPC_RMID while attached");
-            libc::shmdt(addr as *const _);
-            let mut ds: libc::shmid_ds = std::mem::zeroed();
-            assert_ne!(libc::shmctl(id, libc::IPC_STAT, &mut ds), 0, "segment still exists after the last detach");
-        }
+    fn test_nothing_is_left_when_the_server_refuses() {
+        let mut id = -1;
+        let memory = SharedMemory::shared_with(4096, |segment| {
+            id = segment;
+            false
+        });
+        assert!(memory.is_none());
+        assert_eq!(permissions(id), None);
     }
 }

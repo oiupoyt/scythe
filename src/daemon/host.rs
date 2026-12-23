@@ -1,10 +1,9 @@
 //! What the recorder needs from the rest of the daemon, behind a trait so
 //! the recorder can be tested without files, sound or a desktop.
 
-use super::encoders::AudioFormat;
 use super::replay::SaveJob;
 use super::state::DaemonState;
-use crate::capture::audio::AudioCapture;
+use crate::capture::audio::{AudioCapture, AudioOptions};
 use crate::config::ScytheConfig;
 use crate::ipc::ToastIcon;
 use crate::muxer::{Muxer, StreamParams};
@@ -35,8 +34,8 @@ pub(super) trait Host {
     /// Tells the capture thread whether anything uses frames.
     fn set_capture_wanted(&mut self, wanted: bool);
     /// Starts audio capture again with the config's source and volumes.
-    /// None if it did not start.
-    fn restart_audio(&mut self, config: &ScytheConfig) -> Option<AudioFormat>;
+    /// Returns whether it runs.
+    fn restart_audio(&mut self, config: &ScytheConfig) -> bool;
     fn on_ac_power(&self) -> bool;
     fn notify(&mut self, title: &str, text: &str, icon: ToastIcon);
     fn rebind_hotkeys(&mut self, old: &ScytheConfig, new: &ScytheConfig);
@@ -53,28 +52,16 @@ pub(super) struct Daemon {
 }
 
 impl Daemon {
-    /// Starts audio capture. The chunks go to `audio_chunks`.
-    pub(super) fn start_audio(&mut self, config: &ScytheConfig) -> Option<AudioFormat> {
+    /// Starts audio capture. The chunks go to `audio_chunks`. Returns whether
+    /// it runs.
+    pub(super) fn start_audio(&mut self, config: &ScytheConfig) -> bool {
         // The old capture stops first, so the two do not mix.
         self.audio = None;
-        let started = AudioCapture::new_with_device_mode_volumes_and_levels(
-            self.audio_chunks.clone(),
-            Some(&config.audio_device),
-            &config.audio_mode,
-            config.mic_volume,
-            config.system_volume,
-            Some(Arc::clone(&self.state.audio_levels)),
-        );
-        match started {
-            Ok((capture, rate, channels)) => {
-                self.audio = Some(capture);
-                Some(AudioFormat { rate, channels })
-            }
-            Err(e) => {
-                eprintln!("Audio capture did not start: {}", e);
-                None
-            }
-        }
+        let options = AudioOptions::from_config(config);
+        self.audio = AudioCapture::start(&options, &self.state.audio_levels, self.audio_chunks.clone())
+            .inspect_err(|e| eprintln!("Audio capture did not start: {}", e))
+            .ok();
+        self.audio.is_some()
     }
 }
 
@@ -94,7 +81,7 @@ impl Host for Daemon {
         self.capture_wanted.store(wanted, Ordering::Relaxed);
     }
 
-    fn restart_audio(&mut self, config: &ScytheConfig) -> Option<AudioFormat> {
+    fn restart_audio(&mut self, config: &ScytheConfig) -> bool {
         self.start_audio(config)
     }
 

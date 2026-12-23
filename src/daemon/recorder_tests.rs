@@ -37,8 +37,12 @@ impl FakeEncoders {
 
 impl Encoders for FakeEncoders {
     fn video(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
-        let Frame::Raw { data, .. } = frame else { panic!("not a raw frame") };
-        self.log.add(format!("picture {}", data[0]));
+        let id = match frame {
+            Frame::Raw { data, .. } => data[0],
+            #[cfg(target_os = "linux")]
+            Frame::DmaBuf(_) => panic!("not a raw frame"),
+        };
+        self.log.add(format!("picture {}", id));
         self.push(pts)
     }
 
@@ -84,7 +88,6 @@ struct World {
     log: Log,
     open_error: Option<String>,
     write_error: Option<String>,
-    audio_format: Option<AudioFormat>,
 }
 
 impl Host for World {
@@ -104,9 +107,9 @@ impl Host for World {
         self.log.add(format!("capture {}", wanted));
     }
 
-    fn restart_audio(&mut self, _config: &ScytheConfig) -> Option<AudioFormat> {
+    fn restart_audio(&mut self, _config: &ScytheConfig) -> bool {
         self.log.add("restart audio");
-        Some(self.audio_format.unwrap_or_default())
+        true
     }
 
     fn on_ac_power(&self) -> bool {
@@ -146,7 +149,7 @@ impl Bench {
             Box::new(encoders),
             Box::new(world),
             Arc::new(DaemonState::new()),
-            Some(AudioFormat::default()),
+            true,
             start,
         )
         .unwrap();
@@ -365,19 +368,14 @@ fn test_a_reload_touches_only_what_changed() {
     assert_eq!(bench.log.take(), ["restart audio", "rebind"]);
 }
 
-/// Settings the encoder was opened with need a new daemon, and so does sound
-/// at another sample rate. A running recording is finished first.
+/// Settings the encoder was opened with need a new daemon. A running
+/// recording is finished first.
 #[test]
 fn test_a_change_the_encoder_cannot_follow_restarts_the_daemon() {
     let (mut bench, _) = recording(World::default());
     bench.log.take();
     assert!(!reload(&mut bench, ScytheConfig { fps: 30, ..no_replay() }));
     assert_eq!(bench.log.take(), ["finish", "restart daemon"]);
-
-    let other_rate = AudioFormat { rate: 44_100, channels: 2 };
-    let mut bench = Bench::new(no_replay(), World { audio_format: Some(other_rate), ..World::default() });
-    assert!(!reload(&mut bench, ScytheConfig { audio_mode: "mic".into(), ..no_replay() }));
-    assert_eq!(bench.log.take(), ["restart audio", "restart daemon"]);
 }
 
 /// Sound carries on at the time it was captured after capture restarted.

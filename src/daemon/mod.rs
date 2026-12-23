@@ -66,7 +66,7 @@ async fn run() -> Outcome {
         audio_chunks,
         audio: None,
     };
-    let audio_format = daemon.start_audio(&config);
+    let audio_running = daemon.start_audio(&config);
 
     let Some(mut source) = capture::open_source(&config).await else {
         return Err("no screen capture works in this session".into());
@@ -80,9 +80,9 @@ async fn run() -> Outcome {
 
     let inputs = Inputs { shutdown, requests, audio, frames };
     let recorder = std::thread::spawn(move || -> Result<(), String> {
-        let encoders = HardwareEncoders::open(&config, size, audio_format.unwrap_or_default())?;
+        let encoders = HardwareEncoders::open(&config, size)?;
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
-        Recorder::new(config, Box::new(encoders), Box::new(daemon), state, audio_format, Instant::now())?.run(&inputs);
+        Recorder::new(config, Box::new(encoders), Box::new(daemon), state, audio_running, Instant::now())?.run(&inputs);
         Ok(())
     });
     match recorder.join() {

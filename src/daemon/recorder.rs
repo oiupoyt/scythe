@@ -2,7 +2,7 @@
 //! to the recording, the livestream and the replay.
 
 use super::clock::{AudioPtsClock, VideoPtsClock};
-use super::encoders::{AudioFormat, Encoders};
+use super::encoders::Encoders;
 use super::host::{Host, PacketSink};
 use super::ipc_server::Request;
 use super::livestream::Livestream;
@@ -11,6 +11,7 @@ use super::segment::Segment;
 use super::state::DaemonState;
 use super::trim_memory;
 use crate::capture::Frame;
+use crate::capture::audio::{CHANNELS, SAMPLE_RATE};
 use crate::config::ScytheConfig;
 use crate::ipc::{Command, Reply, ToastIcon};
 use crate::muxer::TimeBases;
@@ -89,7 +90,8 @@ struct Screen {
 fn buffer_id(frame: &Frame) -> usize {
     match frame {
         Frame::Raw { data, .. } => Arc::as_ptr(data) as usize,
-        _ => 0,
+        #[cfg(target_os = "linux")]
+        Frame::DmaBuf(_) => 0,
     }
 }
 
@@ -162,7 +164,6 @@ pub(super) struct Recorder {
     start: Instant,
     video_clock: VideoPtsClock,
     audio_clock: AudioPtsClock,
-    audio_format: AudioFormat,
     audio_running: bool,
 
     pacer: Pacer,
@@ -177,24 +178,21 @@ pub(super) struct Recorder {
 }
 
 impl Recorder {
-    /// `audio` is the format captured, or None if audio capture is down.
     pub(super) fn new(
         config: ScytheConfig,
         encoders: Box<dyn Encoders>,
         host: Box<dyn Host>,
         state: Arc<DaemonState>,
-        audio: Option<AudioFormat>,
+        audio_running: bool,
         start: Instant,
     ) -> Result<Self, String> {
         let time_bases = encoders.params()?.time_bases();
-        let format = audio.unwrap_or_default();
         let mut recorder = Self {
             time_bases,
             start,
             video_clock: VideoPtsClock::new(),
-            audio_clock: AudioPtsClock::new(format.rate),
-            audio_format: format,
-            audio_running: audio.is_some(),
+            audio_clock: AudioPtsClock::new(SAMPLE_RATE),
+            audio_running,
             pacer: Pacer::new(config.fps, start),
             screen: Screen { latest: None, fresh: false, encoded: 0, paused: None, resumed_at: start, capture_wanted: true },
             recording: None,
@@ -413,7 +411,7 @@ impl Recorder {
         if self.state.audio_muted.load(Ordering::Relaxed) {
             chunk.fill(0.0);
         }
-        let frames = chunk.len() / self.audio_format.channels.max(1) as usize;
+        let frames = chunk.len() / CHANNELS as usize;
         let Some(pts) = self.audio_clock.stamp(now.duration_since(self.start), frames) else { return };
         let Ok(packets) = self.encoders.audio(pts, &chunk) else { return };
         for mut packet in packets {
@@ -579,13 +577,7 @@ impl Recorder {
         // Restarting audio leaves a gap in a running recording, so only for
         // a reason. Capture that failed to start gets another try.
         if audio_changed(&old, &self.config) || !self.audio_running {
-            let format = self.host.restart_audio(&self.config);
-            self.audio_running = format.is_some();
-            if format.is_some_and(|format| format != self.audio_format) {
-                // The audio encoder was opened for another sample rate.
-                answer(reply, Ok(()));
-                return self.replace_daemon(self.config.clone(), audio, now);
-            }
+            self.audio_running = self.host.restart_audio(&self.config);
             // Capture was down meanwhile, or off for as long as the mode was
             // muted.
             self.audio_clock.restart();

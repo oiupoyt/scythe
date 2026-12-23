@@ -102,9 +102,9 @@ pub(super) fn first_frame(source: &mut dyn FrameSource) -> Frame {
 
 pub(super) fn frame_size(frame: &Frame) -> (u32, u32) {
     match frame {
-        Frame::Raw { width, height, .. } | Frame::DmaBuf { width, height, .. } => (*width, *height),
-        #[cfg(target_os = "windows")]
-        Frame::D3D11Texture { width, height, .. } => (*width, *height),
+        Frame::Raw { width, height, .. } => (*width, *height),
+        #[cfg(target_os = "linux")]
+        Frame::DmaBuf(buffer) => (buffer.width, buffer.height),
     }
 }
 

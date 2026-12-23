@@ -1,9 +1,17 @@
+//! Receiving a screencast from PipeWire. The connection lives on a thread
+//! of its own.
+
+use crate::capture::{DmaBuf, Error, Frame};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded};
 use pipewire as pw;
-use pw::{properties::properties, spa};
+use pw::spa;
+use spa::buffer::DataType;
+use spa::param::format::{FormatProperties, MediaSubtype, MediaType};
+use spa::param::video::{VideoFormat, VideoInfoRaw};
 use spa::pod::Pod;
-use std::os::unix::io::OwnedFd;
-use crate::capture::Frame;
-use crossbeam_channel::{bounded, Sender, Receiver};
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Requests sent to the PipeWire thread, which owns the stream.
 enum Control {
@@ -11,217 +19,251 @@ enum Control {
     Stop,
 }
 
-struct UserData {
-    format: spa::param::video::VideoInfoRaw,
-    tx: Sender<Frame>,
-}
+/// How long connecting to the screencast may take.
+const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct PipeWireStream {
-    pub receiver: Receiver<Frame>,
-    /// Reaches the PipeWire thread, which owns the stream.
-    control_tx: pw::channel::Sender<Control>,
+    frames: Receiver<Frame>,
+    control: pw::channel::Sender<Control>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl PipeWireStream {
-    pub fn new(node_id: u32, fd: OwnedFd) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let (tx, rx) = bounded(2);
-        let (control_tx, control_rx) = pw::channel::channel::<Control>();
-
-        std::thread::spawn(move || {
-            pw::init();
-            let mainloop = pw::main_loop::MainLoopRc::new(None).unwrap();
-            let context = pw::context::ContextRc::new(&mainloop, None).unwrap();
-            
-            // Connect using the PipeWire FD provided by ashpd screencast portal
-            let core = match context.connect_fd_rc(fd, None) {
-                Ok(c) => c,
-                Err(_) => {
-                    eprintln!("Failed to connect to pipewire via fd");
-                    return;
-                }
-            };
-            
-            let data = UserData {
-                format: Default::default(),
-                tx,
-            };
-
-            let stream = pw::stream::StreamRc::new(
-                core,
-                "scythe-capture",
-                properties! {
-                    *pw::keys::MEDIA_TYPE => "Video",
-                    *pw::keys::MEDIA_CATEGORY => "Capture",
-                    *pw::keys::MEDIA_ROLE => "Screen",
-                },
-            ).unwrap();
-
-            let _listener = stream
-                .add_local_listener_with_user_data(data)
-                .param_changed(|_, user_data, id, param| {
-                    let Some(param) = param else { return; };
-                    if id != pw::spa::param::ParamType::Format.as_raw() { return; }
-                    
-                    let (media_type, media_subtype) = match pw::spa::param::format_utils::parse_format(param) {
-                        Ok(v) => v,
-                        Err(_) => return,
-                    };
-                    
-                    if media_type != pw::spa::param::format::MediaType::Video || media_subtype != pw::spa::param::format::MediaSubtype::Raw {
-                        return;
-                    }
-                    
-                    user_data.format.parse(param).unwrap();
-                    println!("Wayland Stream Negotiated: {}x{}", user_data.format.size().width, user_data.format.size().height);
-                })
-                .process(|stream, user_data| {
-                    match stream.dequeue_buffer() {
-                        None => {},
-                        Some(mut buffer) => {
-                            let datas = buffer.datas_mut();
-                            if datas.is_empty() { return; }
-                            let data = &mut datas[0];
-                            
-                            let fd = data.fd();
-                            let stride = data.chunk().stride() as u32;
-                            let offset = data.chunk().offset();
-                            let frame = if fd > 0 {
-                                let drm_fourcc = match user_data.format.format() {
-                                    spa::param::video::VideoFormat::BGRx | spa::param::video::VideoFormat::BGRA => 0x34325258, // DRM_FORMAT_XRGB8888
-                                    spa::param::video::VideoFormat::RGBx | spa::param::video::VideoFormat::RGBA => 0x34324258, // DRM_FORMAT_XBGR8888
-                                    spa::param::video::VideoFormat::NV12 => 0x3231564e, // DRM_FORMAT_NV12
-                                    _ => 0x34325241, // DRM_FORMAT_ARGB8888
-                                };
-                                Frame::DmaBuf {
-                                    width: user_data.format.size().width,
-                                    height: user_data.format.size().height,
-                                    format: drm_fourcc,
-                                    modifier: user_data.format.modifier(), 
-                                    fd,
-                                    stride,
-                                    offset,
-                                }
-                            } else if let Some(slice) = data.data() {
-                                Frame::Raw {
-                                    width: user_data.format.size().width,
-                                    height: user_data.format.size().height,
-                                    stride,
-                                    data: std::sync::Arc::new(slice.to_vec()),
-                                }
-                            } else {
-                                return;
-                            };
-                            let _ = user_data.tx.try_send(frame);
-                        }
-                    }
-                })
-                .register().unwrap();
-                
-            let obj = pw::spa::pod::object!(
-                pw::spa::utils::SpaTypes::ObjectParamFormat,
-                pw::spa::param::ParamType::EnumFormat,
-                pw::spa::pod::property!(
-                    pw::spa::param::format::FormatProperties::MediaType,
-                    Id,
-                    pw::spa::param::format::MediaType::Video
-                ),
-                pw::spa::pod::property!(
-                    pw::spa::param::format::FormatProperties::MediaSubtype,
-                    Id,
-                    pw::spa::param::format::MediaSubtype::Raw
-                ),
-            );
-            
-            let values: Vec<u8> = pw::spa::pod::serialize::PodSerializer::serialize(
-                std::io::Cursor::new(Vec::new()),
-                &pw::spa::pod::Value::Object(obj),
-            ).unwrap().0.into_inner();
-            let mut params = [Pod::from_bytes(&values).unwrap()];
-
-            stream.connect(
-                spa::utils::Direction::Input,
-                Some(node_id),
-                pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
-                &mut params,
-            ).unwrap();
-
-            // An inactive stream stops pulling buffers, so the portal stops
-            // copying the screen until it is activated again.
-            let stream_ctl = stream.clone();
-            let loop_ctl = mainloop.clone();
-            let _control_rx = control_rx.attach(mainloop.loop_(), move |msg| match msg {
-                Control::Active(active) => {
-                    if let Err(e) = stream_ctl.set_active(active) {
-                        eprintln!("Could not {} the screencast: {}", if active { "resume" } else { "pause" }, e);
-                    }
-                }
-                // Leaving run() drops the stream, core and context, which
-                // disconnects from PipeWire and ends the screencast.
-                Control::Stop => loop_ctl.quit(),
-            });
-
-            mainloop.run();
+    /// Connects to the screencast a portal has opened.
+    pub fn new(node: u32, remote: OwnedFd) -> Result<Self, Error> {
+        let (frames_tx, frames) = bounded(2);
+        let (control, requests) = pw::channel::channel();
+        let (connected_tx, connected) = bounded(1);
+        let thread = std::thread::spawn(move || {
+            if let Err(e) = run(node, remote, frames_tx, requests, &connected_tx) {
+                // Nobody listens any more if the error came later.
+                let _ = connected_tx.try_send(Err(e.to_string()));
+            }
         });
-
-        Ok(Self { receiver: rx, control_tx })
+        let stream = Self { frames, control, thread: Some(thread) };
+        match connected.recv_timeout(CONNECT_LIMIT) {
+            Ok(Ok(())) => Ok(stream),
+            Ok(Err(e)) => Err(format!("cannot connect to the screencast: {}", e).into()),
+            Err(_) => Err("PipeWire does not answer".into()),
+        }
     }
 
     /// Pauses or resumes the screencast. Resuming first throws away the
     /// frames queued before the pause.
     pub fn set_active(&self, active: bool) {
         if active {
-            while self.receiver.try_recv().is_ok() {}
+            while self.frames.try_recv().is_ok() {}
         }
-        let _ = self.control_tx.send(Control::Active(active));
+        let _ = self.control.send(Control::Active(active));
     }
 
-    pub fn next_frame(&mut self) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
-        self.receiver.recv().map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
-    }
-
-    pub fn next_frame_timeout(&mut self, timeout: std::time::Duration) -> Result<Frame, crossbeam_channel::RecvTimeoutError> {
-        self.receiver.recv_timeout(timeout)
+    pub fn receive(&self, limit: Duration) -> Result<Frame, RecvTimeoutError> {
+        self.frames.recv_timeout(limit)
     }
 }
 
 impl Drop for PipeWireStream {
+    /// Ends the screencast. One that is only forgotten goes on for as long as
+    /// the daemon runs.
     fn drop(&mut self) {
-        let _ = self.control_tx.send(Control::Stop);
+        let _ = self.control.send(Control::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
+}
+
+/// Receives frames until told to stop, or until the screencast ends.
+fn run(
+    node: u32,
+    remote: OwnedFd,
+    frames: Sender<Frame>,
+    requests: pw::channel::Receiver<Control>,
+    connected: &Sender<Result<(), String>>,
+) -> Result<(), Error> {
+    pw::init();
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_fd_rc(remote, None)?;
+    let stream = pw::stream::StreamRc::new(
+        core,
+        "scythe-capture",
+        pw::properties::properties! {
+            *pw::keys::MEDIA_TYPE => "Video",
+            *pw::keys::MEDIA_CATEGORY => "Capture",
+            *pw::keys::MEDIA_ROLE => "Screen",
+        },
+    )?;
+
+    let ended = mainloop.clone();
+    let _listener = stream
+        .add_local_listener_with_user_data(VideoInfoRaw::default())
+        .state_changed(move |_, _, _, state| {
+            if let pw::stream::StreamState::Error(e) = state {
+                eprintln!("The screencast failed: {}", e);
+                ended.quit();
+            }
+        })
+        .param_changed(|_, format, id, param| {
+            if id == spa::param::ParamType::Format.as_raw()
+                && let Some(param) = param
+            {
+                format_changed(format, param);
+            }
+        })
+        .process(move |stream, format| {
+            let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            if let Some(data) = buffer.datas_mut().first_mut()
+                && let Some(frame) = to_frame(data, format)
+                && let Err(TrySendError::Disconnected(_)) = frames.try_send(frame)
+            {
+                eprintln!("Nobody takes the frames of the screencast");
+            }
+        })
+        .register()?;
+
+    let wanted = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamFormat,
+        spa::param::ParamType::EnumFormat,
+        spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
+        spa::pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+    );
+    let wanted = spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(wanted))
+        .map_err(|e| format!("cannot describe the video format: {:?}", e))?
+        .0
+        .into_inner();
+    let mut params = [Pod::from_bytes(&wanted).ok_or("cannot describe the video format")?];
+    stream.connect(
+        spa::utils::Direction::Input,
+        Some(node),
+        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+        &mut params,
+    )?;
+
+    let (controlled, main) = (stream.clone(), mainloop.clone());
+    let _requests = requests.attach(mainloop.loop_(), move |request| match request {
+        // An inactive stream takes no buffers, so the portal stops copying
+        // the screen.
+        Control::Active(active) => {
+            if let Err(e) = controlled.set_active(active) {
+                eprintln!("Could not {} the screencast: {}", if active { "resume" } else { "pause" }, e);
+            }
+        }
+        Control::Stop => main.quit(),
+    });
+
+    let _ = connected.send(Ok(()));
+    // Returning drops the stream, core and context, which disconnects from
+    // PipeWire and ends the screencast.
+    mainloop.run();
+    Ok(())
+}
+
+fn format_changed(format: &mut VideoInfoRaw, param: &Pod) {
+    match spa::param::format_utils::parse_format(param) {
+        Ok((MediaType::Video, MediaSubtype::Raw)) => {}
+        _ => return,
+    }
+    match format.parse(param) {
+        Ok(_) => println!("Wayland Stream Negotiated: {}x{}", format.size().width, format.size().height),
+        Err(e) => eprintln!("Cannot read the screencast's new format: {}", e),
+    }
+}
+
+/// The screen buffer PipeWire handed out, or a copy of its pixels.
+fn to_frame(data: &mut spa::buffer::Data, format: &VideoInfoRaw) -> Option<Frame> {
+    let (width, height) = (format.size().width, format.size().height);
+    let (stride, offset) = (data.chunk().stride() as u32, data.chunk().offset());
+    // Shared memory has a file descriptor too, but no GPU can import it.
+    if data.type_() == DataType::DmaBuf {
+        // PipeWire closes its descriptor when the format changes, possibly
+        // before the frame is encoded. This one stays open.
+        let fd = unsafe { BorrowedFd::borrow_raw(data.fd()) }.try_clone_to_owned().ok()?;
+        return Some(Frame::DmaBuf(DmaBuf {
+            width,
+            height,
+            format: drm_format(format.format()),
+            modifier: format.modifier(),
+            fd: Arc::new(fd),
+            stride,
+            offset,
+        }));
+    }
+    let pixels = data.data()?.get(offset as usize..)?;
+    let len = pixels.len().min(stride as usize * height as usize);
+    Some(Frame::Raw { width, height, stride, data: Arc::new(pixels[..len].to_vec()) })
+}
+
+/// The DRM name of a pixel format.
+fn drm_format(format: VideoFormat) -> u32 {
+    let name = match format {
+        VideoFormat::BGRx | VideoFormat::BGRA => b"XR24",
+        VideoFormat::RGBx | VideoFormat::RGBA => b"XB24",
+        VideoFormat::NV12 => b"NV12",
+        _ => b"AR24",
+    };
+    u32::from_le_bytes(*name)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn stream() -> (PipeWireStream, Sender<Frame>, pw::channel::Receiver<Control>) {
+        let (frames_tx, frames) = bounded(2);
+        let (control, requests) = pw::channel::channel();
+        (PipeWireStream { frames, control, thread: None }, frames_tx, requests)
+    }
+
+    fn frame() -> Frame {
+        Frame::Raw { width: 1, height: 1, stride: 4, data: Arc::new(vec![0; 4]) }
+    }
+
+    /// What reaches the PipeWire thread, as text.
+    fn received(requests: pw::channel::Receiver<Control>) -> Vec<String> {
+        let mainloop = pw::main_loop::MainLoopRc::new(None).unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (log, main) = (seen.clone(), mainloop.clone());
+        let _requests = requests.attach(mainloop.loop_(), move |request| match request {
+            Control::Active(active) => log.borrow_mut().push(format!("active {}", active)),
+            Control::Stop => {
+                log.borrow_mut().push("stop".to_string());
+                main.quit();
+            }
+        });
+        mainloop.run();
+        seen.take()
+    }
+
     /// Deactivating the stream is what makes the portal stop copying the
-    /// screen; the stream lives on the PipeWire thread, so the request has
-    /// to reach it there.
+    /// screen. A stream that was replaced after a reconnect kept its loop
+    /// running for the life of the daemon.
     #[test]
-    fn test_stream_can_be_paused_from_outside_its_loop() {
-        let src = include_str!("wayland_stream.rs");
-        let body = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(body.contains("pub fn set_active(&self, active: bool)"), "PipeWireStream has no way to pause");
-        assert!(body.contains(".set_active(active)"), "the PipeWire stream is never deactivated");
+    fn test_pausing_and_dropping_reach_the_pipewire_thread() {
+        pw::init();
+        let (stream, _frames, requests) = stream();
+        stream.set_active(false);
+        stream.set_active(true);
+        drop(stream);
+        assert_eq!(received(requests), ["active false", "active true", "stop"]);
     }
 
-    /// A reconnect replaces the stream. The old one kept its PipeWire loop
-    /// running for the life of the daemon: a second screencast that was
-    /// never paused, seen as a second running node on Hyprland.
-    #[test]
-    fn test_dropping_the_stream_stops_its_pipewire_loop() {
-        let src = include_str!("wayland_stream.rs");
-        let body = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(body.contains("impl Drop for PipeWireStream"), "a replaced stream is never stopped");
-        assert!(body.contains(".quit()"), "the stream's PipeWire loop is never told to quit");
-    }
-
-    /// Frames queued before a pause would come out first after it, and
-    /// open a recording on a picture from before the user pressed record.
+    /// Frames queued before a pause would come out first after it, and open
+    /// a recording on a picture from before the user pressed record.
     #[test]
     fn test_resuming_discards_frames_queued_before_the_pause() {
-        let src = include_str!("wayland_stream.rs");
-        let body = &src[..src.find("#[cfg(test)]").unwrap()];
-        let start = body.find("pub fn set_active(&self, active: bool)").expect("set_active");
-        let f = &body[start..start + body[start..].find("\n    }\n").unwrap()];
-        assert!(f.contains("self.receiver.try_recv()"), "set_active keeps frames queued before the pause");
+        pw::init();
+        let (stream, frames, _requests) = stream();
+        frames.send(frame()).unwrap();
+        stream.set_active(false);
+        stream.set_active(true);
+        assert!(stream.receive(Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn test_pixel_formats_have_their_drm_names() {
+        assert_eq!(drm_format(VideoFormat::BGRx), 0x3432_5258);
+        assert_eq!(drm_format(VideoFormat::RGBA), 0x3432_4258);
+        assert_eq!(drm_format(VideoFormat::NV12), 0x3231_564e);
     }
 }
