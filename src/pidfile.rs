@@ -20,8 +20,9 @@ pub fn claim(path: &Path) {
 /// The start time in the file tells them apart.
 pub fn other_owner(path: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(path).ok()?;
-    let pid = text.split_whitespace().next()?.parse::<u32>().ok()?;
-    (pid != std::process::id() && start_time(pid).is_some()).then_some(pid)
+    let (pid, started) = text.trim().split_once(' ')?;
+    let (pid, started) = (pid.parse::<u32>().ok()?, started.parse::<u64>().ok()?);
+    (pid != std::process::id() && start_time(pid) == Some(started)).then_some(pid)
 }
 
 /// When a process started, in the system's own units. None if it is gone.

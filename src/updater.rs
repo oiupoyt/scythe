@@ -339,7 +339,7 @@ impl PrivateDir {
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o777);
+            builder.mode(0o700);
         }
         builder.create(&path).map_err(|e| format!("Cannot create {}: {}", path.display(), e))?;
         Ok(Self(path))
@@ -484,9 +484,7 @@ fn replace_program_files(new: &std::path::Path, install_dir: &std::path::Path) -
             done.push((target.clone(), old));
             std::fs::copy(file, &target)
         });
-        if let Err(e) = result
-            && files.is_empty()
-        {
+        if let Err(e) = result {
             for (target, old) in done.into_iter().rev() {
                 let _ = std::fs::remove_file(&target);
                 if let Some(old) = old {

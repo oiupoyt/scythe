@@ -1,2 +1,24 @@
+### Changed
+- Settings apply together when you leave them, by Done, Back, Escape or the close button. "Reset to defaults" covers every setting, hotkeys and accent included, and nothing is written if nothing changed.
+- `scythe --status` says when the recorder is not running, instead of starting it.
+- An empty hotkey in the config file is left unbound.
+
+### Added
+- `scythe --version`, and a help text that lists every command.
+
+### Fixed
+- Replays saved after a recording had their sound seconds early.
+- On Hyprland 0.57 the overlay and notifications were never floated, pinned or placed, because Hyprland refused their window rules. The rules also come back after a config reload.
+- Changing a hotkey could leave the old one bound, or the new one unbound.
+- Kick was saved as a custom service and Custom RTMP as Twitch.
+- The Livestream tab cut the recording bitrate to 25 Mbps.
+- A hotkey that toggles the cursor or the audio source was undone by the overlay when it was open at the time.
+- Trimming or selecting a clip froze the overlay.
+- A screenshot was deleted, and reported as saved, when resizing it failed.
+- Notifications in their own window were cut off at the right and bottom.
+- The menu key could close another program that had been given the process id of an overlay that had crashed.
+- A config file with a mistake in it is no longer written over.
+- A Windows update that fails halfway puts the old version back. Updates on Linux are unpacked where other users cannot reach them.
+
 ### Removed
 - The old `vrec` names are gone: the `vrec`, `vrec-ui` and `vrec-daemon` commands, the `vrec.desktop` entry, and the fallbacks to `vrec.sock`, `vrec-ipc.port` and `~/.config/vrec`. Use `scythe`, `scythe-ui` and `scythe-daemon`. If your settings still live only in `~/.config/vrec/config.json`, copy that file to `~/.config/scythe/config.json` before updating, or Scythe starts with default settings. Keybinds or scripts that call a `vrec` command need to call `scythe` instead. Links made by older versions of `install.sh` or the updater are not removed for you; delete them with `rm -f ~/.local/bin/vrec ~/.local/bin/vrec-ui ~/.local/bin/vrec-daemon ~/.local/share/applications/vrec.desktop`. Left in place, `vrec-daemon` now opens the overlay instead of starting the daemon.

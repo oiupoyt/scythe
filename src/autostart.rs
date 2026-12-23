@@ -58,7 +58,7 @@ fn with_command(text: &str, command: &str, on: bool) -> String {
             None => text.to_string(),
         }
     } else if !on {
-        text.split_inclusive('\n').filter(|line| !(starts_it(line) || line.contains(command))).collect()
+        text.split_inclusive('\n').filter(|line| !starts_it(line)).collect()
     } else {
         text.to_string()
     }

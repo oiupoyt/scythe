@@ -64,8 +64,8 @@ pub fn hotkey_to_hyprland_lua(hotkey: &str) -> Option<String> {
 /// know, and then none of it applies.
 #[cfg(unix)]
 const LUA_RULES: [&str; 5] = [
-    r#"match = { class = "^(scythe-overlay)$" }, float = true, pin = true, move = {"0", "0"}, size = {"100%", "100%"}, no_anim = true, border = false, shadow = false, rounding = 0"#,
-    r#"match = { class = "^(scythe-toast)$" }, float = true, pin = true, move = {"(monitor_w-380)", "16"}, no_anim = true, border = false, shadow = false, rounding = 0"#,
+    r#"match = { class = "^(scythe-overlay)$" }, float = true, pin = true, move = {"0", "0"}, size = {"100%", "100%"}, no_anim = true, border_size = 0, no_shadow = true, rounding = 0"#,
+    r#"match = { class = "^(scythe-toast)$" }, float = true, pin = true, move = {"(monitor_w-380)", "16"}, no_anim = true, border_size = 0, no_shadow = true, rounding = 0"#,
     r#"match = { title = "^(Select a folder for Scythe)$" }, float = true, pin = true, stay_focused = true, center = true"#,
     r#"match = { class = "^(kdialog)$" }, float = true, pin = true, stay_focused = true, center = true"#,
     r#"match = { class = "^(org.kde.kdialog)$" }, float = true, pin = true, stay_focused = true, center = true"#,
