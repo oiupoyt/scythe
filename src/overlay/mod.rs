@@ -7,12 +7,12 @@ use eframe::egui;
 use egui::{Color32, CornerRadius, FontId, Margin, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 mod app;
 mod clips;
+mod effects;
 mod hud;
 mod icons;
 mod keybind;
@@ -29,7 +29,7 @@ mod tests;
 
 use app::*;
 use clips::*;
-#[cfg(test)]
+use effects::*;
 use hud::*;
 use icons::*;
 use keybind::*;
@@ -38,6 +38,8 @@ use notify::*;
 use platform::*;
 use settings::*;
 use theme::*;
+#[cfg(test)]
+use update_popup::*;
 use widgets::*;
 
 pub use crate::ipc::ToastIcon;

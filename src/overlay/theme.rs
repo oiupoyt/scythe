@@ -13,6 +13,8 @@ pub const ROW_HOVER: Color32 = Color32::from_rgb(32, 38, 48);
 /// The HUD cards and buttons. Nearly opaque, so the labels on them
 /// stay readable over a bright game frame.
 pub const HUD_TILE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 225);
+pub const BUTTON: Color32 = Color32::from_rgb(24, 28, 35);
+pub const BUTTON_STROKE: Color32 = Color32::from_rgb(42, 50, 62);
 pub const TEXT_DIM: Color32 = Color32::from_rgb(180, 185, 190);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(150, 158, 170);
 /// Recording is red whatever the accent is.

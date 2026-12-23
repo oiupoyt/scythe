@@ -43,13 +43,14 @@ fn scaled_size(preset: &str) -> Option<&'static str> {
 }
 
 /// Replaces an image with a scaled copy made by `scale(input, output)`,
-/// which returns whether it worked.
+/// which returns whether it worked. If it did not, the image stays as it is.
 fn scale_in_place(path: &Path, scale: impl FnOnce(&Path, &Path) -> bool) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!("tmp_{}", name));
-    if std::fs::rename(path, &tmp).is_ok() {
-        scale(&tmp, path);
-        let _ = std::fs::remove_file(&tmp);
+    // Same extension, so ffmpeg writes the same format.
+    let scaled = path.with_file_name(format!("tmp_{}", name));
+    if !(scale(path, &scaled) && std::fs::rename(&scaled, path).is_ok()) {
+        eprintln!("Could not resize {}; keeping it at full size", path.display());
+        let _ = std::fs::remove_file(&scaled);
     }
 }
 

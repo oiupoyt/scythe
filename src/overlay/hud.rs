@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// The three cards of the first screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudCard {
+    Replay,
+    Record,
+    Stream,
+}
+
+/// One row of a card's menu.
+struct MenuItem<'a> {
+    title: &'a str,
+    hotkey: Option<&'a str>,
+    icon: Option<&'a egui::TextureHandle>,
+}
+
 /// How long after opening the overlay waits for the recorder's first answer.
 pub(crate) const RECORDER_STARTUP_GRACE_SECS: f64 = 1.5;
 /// How long the recorder may stay silent once it has answered.
@@ -27,6 +42,7 @@ pub(crate) fn render_aux_button(
     icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
 ) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click()).on_hover_text(tooltip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
     let hovered = is_highlighted(&resp);
     let painter = ui.painter();
     if hovered {
@@ -53,6 +69,7 @@ pub(crate) fn render_gsr_card(
     active_tint: Color32,
 ) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     let hovered = is_highlighted(&resp);
     let painter = ui.painter();
 
@@ -129,6 +146,7 @@ pub(crate) fn render_dropdown_item(
     is_last: bool,
 ) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     let hovered = is_highlighted(&resp);
     let painter = ui.painter();
 
@@ -189,6 +207,35 @@ pub(crate) fn render_dropdown_item(
     resp.clicked()
 }
 
+/// The menu under a card, sliding out while `open`. Returns the row clicked.
+/// It is wider than a card, so a hotkey fits beside its label.
+fn render_card_menu(ui: &mut egui::Ui, id: &str, open: bool, card: egui::Rect, items: &[MenuItem], accent: Color32) -> Option<usize> {
+    const ROW_H: f32 = 36.0;
+    const MENU_W: f32 = 250.0;
+    let shown = ui.ctx().animate_bool(ui.make_persistent_id(id), open);
+    if shown <= 0.001 {
+        return None;
+    }
+    let ease = 1.0 - (1.0 - shown).powi(3);
+    let top = card.bottom() + 4.0;
+    let frame = egui::Rect::from_min_size(egui::pos2(card.left(), top), Vec2::new(MENU_W, ROW_H * items.len() as f32 * ease));
+    draw_dropdown_frame(ui.painter(), frame);
+
+    let mut clicked = None;
+    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame), |ui| {
+        ui.set_clip_rect(frame);
+        let slide = (1.0 - ease) * -12.0;
+        for (i, item) in items.iter().enumerate() {
+            let row = egui::Rect::from_min_size(egui::pos2(frame.left(), top + ROW_H * i as f32 + slide), Vec2::new(MENU_W, ROW_H));
+            let last = i + 1 == items.len();
+            if render_dropdown_item(ui, row, item.title, item.hotkey, item.icon, accent, last) {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
 impl ScytheOverlayApp {
     pub(crate) fn render_top_bar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let top_left = egui::pos2(0.0, 0.0);
@@ -213,6 +260,7 @@ impl ScytheOverlayApp {
             _ => {
                 let back_rect = egui::Rect::from_min_size(egui::pos2(top_left.x + 12.0, top_left.y + 10.0), Vec2::new(88.0, 28.0));
                 let back_resp = ui.allocate_rect(back_rect, egui::Sense::click());
+                back_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back"));
                 let back_hov = is_highlighted(&back_resp);
 
                 let bg = if back_hov {
@@ -236,7 +284,7 @@ impl ScytheOverlayApp {
                 );
 
                 if back_resp.clicked() {
-                    self.switch_view(ShadowPlayView::MainHud, ctx);
+                    self.switch_view(ShadowPlayView::MainHud);
                 }
             }
         }
@@ -262,6 +310,7 @@ impl ScytheOverlayApp {
             Vec2::new(close_size, close_size),
         );
         let close_resp = ui.allocate_rect(close_rect, egui::Sense::click());
+        close_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close Scythe"));
         let close_hov = is_highlighted(&close_resp);
 
         let painter = ui.painter();
@@ -281,18 +330,7 @@ impl ScytheOverlayApp {
         }
 
         if close_resp.clicked() {
-            // The close button is shown inside Settings too; leaving through it
-            // must not drop the panel's edits either.
-            if leaving_settings_needs_apply(self.current_view, ShadowPlayView::MainHud) {
-                self.sync_settings_into_config();
-                let _ = self.config.save();
-                // Sent inline, not from a thread: process::exit below would
-                // kill a background sender before the daemon got the reload.
-                let _ = crate::ipc::send_command(Command::ReloadConfig);
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            crate::ipc::clean_overlay_pid();
-            std::process::exit(0);
+            self.close(ctx);
         }
     }
 
@@ -317,8 +355,7 @@ impl ScytheOverlayApp {
         let aux_x = left_pad + total_cards_w + aux_gap;
 
         let offline = recorder_is_offline(self.last_status_time, ctx.input(|i| i.time));
-        let any_dropdown_open = self.replay_dropdown_open || self.record_dropdown_open || self.stream_dropdown_open;
-        let below_cards = if any_dropdown_open { 130.0 } else if offline { 56.0 } else { 0.0 };
+        let below_cards = if self.open_menu.is_some() { 130.0 } else if offline { 56.0 } else { 0.0 };
         let hud_rect = egui::Rect::from_min_max(
             egui::pos2(left_pad, top_pad),
             egui::pos2(aux_x + aux_size, top_pad + card_h + below_cards),
@@ -357,14 +394,12 @@ impl ScytheOverlayApp {
             },
             &replay_status_str,
             is_replay_active,
-            self.replay_dropdown_open,
+            self.open_menu == Some(HudCard::Replay),
             accent,
             accent,
         );
         if c0_clicked {
-            self.replay_dropdown_open = !self.replay_dropdown_open;
-            self.record_dropdown_open = false;
-            self.stream_dropdown_open = false;
+            self.toggle_menu(HudCard::Replay);
         }
 
         // Card 1: Record
@@ -383,14 +418,12 @@ impl ScytheOverlayApp {
             },
             &rec_status_str,
             is_recording,
-            self.record_dropdown_open,
+            self.open_menu == Some(HudCard::Record),
             accent,
             theme::RECORD,
         );
         if c1_clicked {
-            self.record_dropdown_open = !self.record_dropdown_open;
-            self.replay_dropdown_open = false;
-            self.stream_dropdown_open = false;
+            self.toggle_menu(HudCard::Record);
         }
 
         // Card 2: Livestream
@@ -410,14 +443,12 @@ impl ScytheOverlayApp {
             },
             &stream_status_str,
             is_streaming,
-            self.stream_dropdown_open,
+            self.open_menu == Some(HudCard::Stream),
             accent,
             theme::RECORD,
         );
         if c2_clicked {
-            self.stream_dropdown_open = !self.stream_dropdown_open;
-            self.replay_dropdown_open = false;
-            self.record_dropdown_open = false;
+            self.toggle_menu(HudCard::Stream);
         }
 
         // Square buttons beside the cards: screenshot, clips, settings.
@@ -442,14 +473,14 @@ impl ScytheOverlayApp {
         });
 
         if screenshot_clicked {
-            self.take_screenshot();
+            self.effects.run(Effect::TakeScreenshot(Box::new(self.config.clone())));
         }
         if clips_clicked {
-            self.refresh_clips();
-            self.switch_view(ShadowPlayView::Gallery, ctx);
+            self.list_clips();
+            self.switch_view(ShadowPlayView::Gallery);
         }
         if settings_clicked {
-            self.switch_view(ShadowPlayView::Settings(SettingsTab::General), ctx);
+            self.switch_view(ShadowPlayView::Settings(SettingsTab::General));
         }
 
         // Nothing on the HUD works without the recorder, so say so.
@@ -463,6 +494,7 @@ impl ScytheOverlayApp {
                 Vec2::new(130.0, 28.0),
             );
             let start_resp = ui.allocate_rect(start_rect, egui::Sense::click());
+            start_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Start recorder"));
             let start_hov = is_highlighted(&start_resp);
             let painter = ui.painter();
             painter.rect_filled(strip, CornerRadius::ZERO, theme::HUD_TILE);
@@ -493,146 +525,133 @@ impl ScytheOverlayApp {
                 Color32::WHITE,
             );
             if start_resp.clicked() {
-                spawn_daemon_process();
+                self.effects.run(Effect::StartRecorder);
             }
         }
 
-        // Menus under the cards. Wider than a card, so a hotkey fits
-        // beside its label.
-        let item_h = 36.0_f32;
-        let menu_w = 250.0_f32;
-        let anim_replay = ui.ctx().animate_bool(ui.make_persistent_id("anim_replay_dropdown"), self.replay_dropdown_open);
-        let anim_record = ui.ctx().animate_bool(ui.make_persistent_id("anim_record_dropdown"), self.record_dropdown_open);
-        let anim_stream = ui.ctx().animate_bool(ui.make_persistent_id("anim_stream_dropdown"), self.stream_dropdown_open);
+        let config = self.config.clone();
+        let open_menu = self.open_menu;
+        let menu_open = |card| open_menu == Some(card);
 
-        if anim_replay > 0.001 || anim_record > 0.001 || anim_stream > 0.001 {
-            ctx.request_repaint();
+        let clicked = render_card_menu(
+            ui,
+            "anim_replay_dropdown",
+            menu_open(HudCard::Replay),
+            card0_rect,
+            &[
+                MenuItem {
+                    title: if is_replay_active { "Turn off" } else { "Turn on" },
+                    hotkey: None,
+                    icon: if is_replay_active { tex_stop } else { tex_play },
+                },
+                MenuItem { title: "Save replay", hotkey: shown_hotkey(&config.save_hotkey), icon: tex_save },
+                MenuItem { title: "Settings", hotkey: None, icon: tex_settings_xs },
+            ],
+            accent,
+        );
+        match clicked {
+            Some(0) => self.switch_replay(!is_replay_active),
+            Some(1) => self.save_replay(),
+            Some(_) => self.switch_view(ShadowPlayView::Settings(SettingsTab::Replay)),
+            None => {}
         }
 
-        // Instant Replay menu
-        if anim_replay > 0.001 {
-            let ease = 1.0 - (1.0 - anim_replay).powi(3);
-            let drop_y = card0_rect.bottom() + 4.0;
-            let frame_rect = egui::Rect::from_min_size(egui::pos2(card0_rect.left(), drop_y), Vec2::new(menu_w, item_h * 3.0 * ease));
-            draw_dropdown_frame(ui.painter(), frame_rect);
-
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
-                ui.set_clip_rect(frame_rect);
-                let slide_offset = (1.0 - ease) * -12.0;
-                let row = |i: usize| {
-                    egui::Rect::from_min_size(
-                        egui::pos2(frame_rect.left(), drop_y + item_h * i as f32 + slide_offset),
-                        Vec2::new(menu_w, item_h),
-                    )
-                };
-
-                let toggle_title = if is_replay_active { "Turn off" } else { "Turn on" };
-                let toggle_icon = if is_replay_active { tex_stop } else { tex_play };
-                if render_dropdown_item(ui, row(0), toggle_title, None, toggle_icon, accent, false) {
-                    let mut cfg = ScytheConfig::load();
-                    cfg.replay_enabled = !cfg.replay_enabled;
-                    let _ = cfg.save();
-                    ScytheConfig::notify_daemon_reload();
-                    self.config.replay_enabled = cfg.replay_enabled;
-                    self.status.is_replay_active = cfg.replay_enabled;
-                    self.replay_dropdown_open = false;
-                }
-
-                let save_hk = self.config.save_hotkey.trim().to_string();
-                let save_hk_opt = if save_hk.is_empty() { None } else { Some(save_hk.as_str()) };
-                if render_dropdown_item(ui, row(1), "Save replay", save_hk_opt, tex_save, accent, false) {
-                    if is_replay_active {
-                        async_send_command(Command::SaveReplay);
-                        let saved_to = format!("Saved to {}", folder_label(&self.output_dir));
-                        self.show_hud_notification("INSTANT REPLAY", &saved_to, crate::overlay::ToastIcon::Replay);
-                    } else {
-                        self.show_hud_notification("INSTANT REPLAY", "Replay is turned off", crate::overlay::ToastIcon::Error);
-                    }
-                    self.replay_dropdown_open = false;
-                }
-
-                if render_dropdown_item(ui, row(2), "Settings", None, tex_settings_xs, accent, true) {
-                    self.switch_view(ShadowPlayView::Settings(SettingsTab::Replay), ctx);
-                }
-            });
+        let clicked = render_card_menu(
+            ui,
+            "anim_record_dropdown",
+            menu_open(HudCard::Record),
+            card1_rect,
+            &[
+                MenuItem {
+                    title: if is_recording { "Stop recording" } else { "Start recording" },
+                    hotkey: shown_hotkey(&config.record_hotkey),
+                    icon: if is_recording { tex_stop } else { tex_play },
+                },
+                MenuItem { title: "Settings", hotkey: None, icon: tex_settings_xs },
+            ],
+            accent,
+        );
+        match clicked {
+            Some(0) => self.toggle_recording(),
+            Some(_) => self.switch_view(ShadowPlayView::Settings(SettingsTab::Record)),
+            None => {}
         }
 
-        // Record menu
-        if anim_record > 0.001 {
-            let ease = 1.0 - (1.0 - anim_record).powi(3);
-            let drop_y = card1_rect.bottom() + 4.0;
-            let frame_rect = egui::Rect::from_min_size(egui::pos2(card1_rect.left(), drop_y), Vec2::new(menu_w, item_h * 2.0 * ease));
-            draw_dropdown_frame(ui.painter(), frame_rect);
-
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
-                ui.set_clip_rect(frame_rect);
-                let slide_offset = (1.0 - ease) * -12.0;
-                let row = |i: usize| {
-                    egui::Rect::from_min_size(
-                        egui::pos2(frame_rect.left(), drop_y + item_h * i as f32 + slide_offset),
-                        Vec2::new(menu_w, item_h),
-                    )
-                };
-
-                let rec_toggle_title = if is_recording { "Stop recording" } else { "Start recording" };
-                let rec_toggle_icon = if is_recording { tex_stop } else { tex_play };
-                let rec_hk = self.config.record_hotkey.trim().to_string();
-                let rec_hk_opt = if rec_hk.is_empty() { None } else { Some(rec_hk.as_str()) };
-                if render_dropdown_item(ui, row(0), rec_toggle_title, rec_hk_opt, rec_toggle_icon, accent, false) {
-                    async_send_command(Command::ToggleRecording);
-                    if is_recording {
-                        let saved_to = format!("Saved to {}", folder_label(&self.output_dir));
-                        self.show_hud_notification("RECORDING", &saved_to, crate::overlay::ToastIcon::Save);
-                    } else {
-                        self.show_hud_notification("RECORDING", "Recording started", crate::overlay::ToastIcon::Record);
-                    }
-                    self.record_dropdown_open = false;
-                }
-
-                if render_dropdown_item(ui, row(1), "Settings", None, tex_settings_xs, accent, true) {
-                    self.switch_view(ShadowPlayView::Settings(SettingsTab::Record), ctx);
-                }
-            });
-        }
-
-        // Livestream menu
-        if anim_stream > 0.001 {
-            let ease = 1.0 - (1.0 - anim_stream).powi(3);
-            let drop_y = card2_rect.bottom() + 4.0;
-            let frame_rect = egui::Rect::from_min_size(egui::pos2(card2_rect.left(), drop_y), Vec2::new(menu_w, item_h * 2.0 * ease));
-            draw_dropdown_frame(ui.painter(), frame_rect);
-
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(frame_rect), |ui| {
-                ui.set_clip_rect(frame_rect);
-                let slide_offset = (1.0 - ease) * -12.0;
-                let row = |i: usize| {
-                    egui::Rect::from_min_size(
-                        egui::pos2(frame_rect.left(), drop_y + item_h * i as f32 + slide_offset),
-                        Vec2::new(menu_w, item_h),
-                    )
-                };
-
-                let stream_toggle_title = if is_streaming { "Stop streaming" } else { "Start streaming" };
-                let stream_toggle_icon = if is_streaming { tex_stop } else { tex_play };
-                if render_dropdown_item(ui, row(0), stream_toggle_title, None, stream_toggle_icon, accent, false) {
-                    if is_streaming {
-                        async_send_command(Command::StopStreaming);
-                        self.status.is_streaming = false;
-                        self.show_hud_notification("LIVESTREAM", "Stream stopped", crate::overlay::ToastIcon::Info);
-                    } else if self.stream_key.trim().is_empty() {
-                        self.show_hud_notification("LIVESTREAM", "Add a stream key in Settings first", crate::overlay::ToastIcon::Error);
-                    } else {
-                        async_send_command(Command::StartStreaming);
-                        self.status.is_streaming = true;
-                        self.show_hud_notification("LIVESTREAM", "Livestream started", crate::overlay::ToastIcon::Record);
-                    }
-                    self.stream_dropdown_open = false;
-                }
-
-                if render_dropdown_item(ui, row(1), "Settings", None, tex_settings_xs, accent, true) {
-                    self.switch_view(ShadowPlayView::Settings(SettingsTab::Livestream), ctx);
-                }
-            });
+        let clicked = render_card_menu(
+            ui,
+            "anim_stream_dropdown",
+            menu_open(HudCard::Stream),
+            card2_rect,
+            &[
+                MenuItem {
+                    title: if is_streaming { "Stop streaming" } else { "Start streaming" },
+                    hotkey: None,
+                    icon: if is_streaming { tex_stop } else { tex_play },
+                },
+                MenuItem { title: "Settings", hotkey: None, icon: tex_settings_xs },
+            ],
+            accent,
+        );
+        match clicked {
+            Some(0) => self.toggle_streaming(),
+            Some(_) => self.switch_view(ShadowPlayView::Settings(SettingsTab::Livestream)),
+            None => {}
         }
     }
+
+    fn toggle_menu(&mut self, card: HudCard) {
+        self.open_menu = if self.open_menu == Some(card) { None } else { Some(card) };
+    }
+
+    fn switch_replay(&mut self, on: bool) {
+        self.open_menu = None;
+        // The recorder decides what is on; the config read earlier may be
+        // out of date, and the change has to be written either way.
+        self.config.replay_enabled = !on;
+        self.change_config(|config| config.replay_enabled = on);
+        self.status.is_replay_active = on;
+    }
+
+    fn save_replay(&mut self) {
+        self.open_menu = None;
+        if self.status.is_replay_active {
+            self.effects.run(Effect::Send(Command::SaveReplay));
+            let saved_to = format!("Saved to {}", folder_label(&self.config.output_directory));
+            self.show_hud_notification("INSTANT REPLAY", &saved_to, ToastIcon::Replay);
+        } else {
+            self.show_hud_notification("INSTANT REPLAY", "Replay is turned off", ToastIcon::Error);
+        }
+    }
+
+    fn toggle_recording(&mut self) {
+        self.open_menu = None;
+        self.effects.run(Effect::Send(Command::ToggleRecording));
+        if self.status.is_recording {
+            let saved_to = format!("Saved to {}", folder_label(&self.config.output_directory));
+            self.show_hud_notification("RECORDING", &saved_to, ToastIcon::Save);
+        } else {
+            self.show_hud_notification("RECORDING", "Recording started", ToastIcon::Record);
+        }
+    }
+
+    fn toggle_streaming(&mut self) {
+        self.open_menu = None;
+        if self.status.is_streaming {
+            self.effects.run(Effect::Send(Command::StopStreaming));
+            self.status.is_streaming = false;
+            self.show_hud_notification("LIVESTREAM", "Stream stopped", ToastIcon::Info);
+        } else if self.config.stream_key.trim().is_empty() {
+            self.show_hud_notification("LIVESTREAM", "Add a stream key in Settings first", ToastIcon::Error);
+        } else {
+            self.effects.run(Effect::Send(Command::StartStreaming));
+            self.status.is_streaming = true;
+            self.show_hud_notification("LIVESTREAM", "Livestream started", ToastIcon::Record);
+        }
+    }
+}
+
+/// A hotkey to show beside a menu entry, if one is set.
+fn shown_hotkey(hotkey: &str) -> Option<&str> {
+    let hotkey = hotkey.trim();
+    (!hotkey.is_empty()).then_some(hotkey)
 }

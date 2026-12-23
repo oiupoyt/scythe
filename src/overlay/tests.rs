@@ -1,54 +1,48 @@
 use super::*;
+use crate::updater::{ReleaseInfo, UpdateStatus};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
-/// The overlay's code, for the tests that still read it as text.
-fn overlay_source() -> &'static str {
-    concat!(
-        include_str!("app.rs"),
-        include_str!("clips.rs"),
-        include_str!("hud.rs"),
-        include_str!("keybind.rs"),
-        include_str!("notify.rs"),
-        include_str!("platform.rs"),
-        include_str!("settings/audio.rs"),
-        include_str!("settings/general.rs"),
-        include_str!("settings/livestream.rs"),
-        include_str!("settings/mod.rs"),
-        include_str!("settings/record.rs"),
-        include_str!("settings/replay.rs"),
-        include_str!("settings/screenshot.rs"),
-        include_str!("update_popup.rs"),
-        include_str!("widgets.rs"),
-    )
+/// Keeps the effects the overlay asked for instead of having them. Nothing
+/// a test does can reach the user's config, recorder or files.
+#[derive(Clone, Default)]
+struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<Effect>>>);
+
+impl Effects for Recorder {
+    fn run(&mut self, effect: Effect) {
+        self.0.borrow_mut().push(effect);
+    }
 }
 
-/// Leaving Settings by Back, Escape or a click outside used to drop the
-/// edited fields silently, while the panel kept showing them, so the UI
-/// and the daemon disagreed. Any exit from Settings must apply them.
-/// Custom widgets sense clicks, so egui makes them keyboard-focusable
-/// and activates them with Space or Enter. They painted their highlight
-/// only on hover, so Tab moved an invisible focus. Every custom
-/// highlight must also show for keyboard focus.
-#[test]
-fn test_custom_widget_highlights_show_keyboard_focus() {
-    let body = overlay_source();
-    let hover_only: Vec<&str> = body
-        .lines()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.starts_with("let ") && t.contains(".hovered();") && !t.contains("has_focus")
-        })
-        .collect();
-    assert!(hover_only.is_empty(), "highlights that ignore keyboard focus:\n{}", hover_only.join("\n"));
+impl Recorder {
+    fn take(&self) -> Vec<Effect> {
+        self.0.take()
+    }
 }
 
-/// The toggle switch had no hover or focus state at all.
-#[test]
-fn test_toggle_switch_shows_hover_and_focus() {
-    let src = include_str!("widgets.rs");
-    let start = src.find("fn toggle_switch(").expect("toggle_switch");
-    let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
-    assert!(body.contains("is_highlighted(&response)"), "toggle_switch draws no hover or focus state");
+fn test_app(config: ScytheConfig) -> (ScytheOverlayApp, Sender<Event>, Recorder) {
+    let (events_tx, events) = channel();
+    let effects = Recorder::default();
+    let app = ScytheOverlayApp::with(config, events, Box::new(effects.clone()), Default::default());
+    (app, events_tx, effects)
+}
+
+type OverlayHarness = Harness<'static, ScytheOverlayApp>;
+
+/// The overlay showing `view`, on a 1080p screen.
+fn overlay(config: ScytheConfig, view: ShadowPlayView) -> (OverlayHarness, Sender<Event>, Recorder) {
+    let (mut app, events, effects) = test_app(config);
+    app.current_view = view;
+    let harness = Harness::builder()
+        .with_size(egui::vec2(1920.0, 1080.0))
+        .build_state(|ctx, app: &mut ScytheOverlayApp| app.frame(ctx), app);
+    (harness, events, effects)
+}
+
+fn press(harness: &mut OverlayHarness, label: &str) {
+    harness.get_by_role_and_label(Role::Button, label).click();
+    harness.run_steps(3);
 }
 
 /// Two of the eight accent chips in Settings applied a different colour
@@ -141,26 +135,6 @@ fn test_windows_fit_the_screen_and_use_its_height() {
     }
 }
 
-fn hud_source() -> &'static str {
-    include_str!("hud.rs")
-}
-
-/// The gallery and its trimmer existed, but nothing in the overlay
-/// opened them.
-#[test]
-fn test_gallery_can_be_opened_from_the_hud() {
-    assert!(hud_source().contains("ShadowPlayView::Gallery"), "the HUD has no way into the gallery");
-}
-
-/// "Save 1 min" and "Save 10 min" both saved the whole buffer, and
-/// "Pause" only closed the menu.
-#[test]
-fn test_hud_menus_offer_only_what_they_do() {
-    for fake in ["\"Save 1 min\"", "\"Save 10 min\"", "\"Pause\""] {
-        assert!(!hud_source().contains(fake), "the HUD still offers {}", fake);
-    }
-}
-
 /// The overlay draws on a transparent surface. This puts a stand-in for
 /// a game frame behind it, with a bright band, so the translucent parts
 /// and the text over them can be judged.
@@ -240,8 +214,7 @@ fn render_overlay_views_to_png() {
         screenshot_directory: "/home/user/Pictures/Screenshots".to_string(),
         ..ScytheConfig::default()
     };
-    let (status_tx, status_rx) = channel::<DaemonStatus>();
-    let mut app = ScytheOverlayApp::from_config(config, status_rx, Vec::new());
+    let (mut app, events, _effects) = test_app(config);
     app.app_version = "0.0.0";
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1920.0, 1080.0))
@@ -262,7 +235,7 @@ fn render_overlay_views_to_png() {
     // A running recorder answers several times a second. Each shot
     // steps 1.5 s of overlay time, so it gets a fresh answer first.
     let shoot = |harness: &mut egui_kittest::Harness<'_, ScytheOverlayApp>, status: &DaemonStatus, name: &str, failures: &mut Vec<String>| {
-        status_tx.send(status.clone()).unwrap();
+        events.send(Event::Status(status.clone())).unwrap();
         save_shot(harness, &dir, name, failures);
     };
     shoot(&mut harness, &idle, "01-hud-idle", &mut failures);
@@ -283,18 +256,14 @@ fn render_overlay_views_to_png() {
     harness.press_key(egui::Key::Tab);
     harness.press_key(egui::Key::Tab);
 
-    harness.state_mut().replay_dropdown_open = true;
+    harness.state_mut().open_menu = Some(HudCard::Replay);
     shoot(&mut harness, &busy, "03-hud-replay-menu", &mut failures);
-    harness.state_mut().replay_dropdown_open = false;
-    harness.state_mut().record_dropdown_open = true;
+    harness.state_mut().open_menu = Some(HudCard::Record);
     shoot(&mut harness, &busy, "04-hud-record-menu", &mut failures);
-    harness.state_mut().record_dropdown_open = false;
-    harness.state_mut().stream_dropdown_open = true;
+    harness.state_mut().open_menu = Some(HudCard::Stream);
     shoot(&mut harness, &busy, "05-hud-stream-menu", &mut failures);
-    harness.state_mut().stream_dropdown_open = false;
+    harness.state_mut().open_menu = None;
 
-    // Views are set directly: switch_view() saves the config on the way
-    // out of Settings, and this test must not write one.
     for (name, tab) in [
         ("06-settings-replay", SettingsTab::Replay),
         ("07-settings-record", SettingsTab::Record),
@@ -302,9 +271,7 @@ fn render_overlay_views_to_png() {
         ("09-settings-screenshot", SettingsTab::Screenshot),
         ("10-settings-general", SettingsTab::General),
     ] {
-        let app = harness.state_mut();
-        app.active_settings_tab = tab;
-        app.current_view = ShadowPlayView::Settings(tab);
+        harness.state_mut().current_view = ShadowPlayView::Settings(tab);
         shoot(&mut harness, &busy, name, &mut failures);
     }
 
@@ -318,22 +285,22 @@ fn render_overlay_views_to_png() {
     shoot(&mut harness, &busy, "13-gallery", &mut failures);
     {
         let app = harness.state_mut();
-        app.selected_clip_idx = Some(0);
+        app.selected_clip = Some(app.clips[0].path.clone());
         app.clip_duration_sec = 42.0;
         app.trim_start_sec = 6.0;
         app.trim_end_sec = 30.0;
     }
     shoot(&mut harness, &busy, "14-gallery-clip-selected", &mut failures);
-    harness.state_mut().selected_clip_idx = None;
+    harness.state_mut().selected_clip = None;
 
     harness.state_mut().current_view = ShadowPlayView::MainHud;
-    harness.state_mut().show_hud_notification("INSTANT REPLAY", "Saved to Videos", crate::overlay::ToastIcon::Replay);
+    harness.state_mut().show_hud_notification("INSTANT REPLAY", "Saved to Videos", ToastIcon::Replay);
     // The notification animates on wall-clock time; let it slide in.
     std::thread::sleep(Duration::from_millis(500));
     shoot(&mut harness, &busy, "15-hud-notification", &mut failures);
     harness.state_mut().hud_notification = None;
 
-    *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Available(crate::updater::ReleaseInfo {
+    *harness.state_mut().update_status.lock().unwrap() = UpdateStatus::Available(ReleaseInfo {
         tag_name: "v0.3.0".to_string(),
         version: "0.3.0".to_string(),
         name: "Scythe v0.3.0".to_string(),
@@ -343,28 +310,20 @@ fn render_overlay_views_to_png() {
         assets: Vec::new(),
     });
     shoot(&mut harness, &busy, "16-update-available", &mut failures);
-    *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Idle;
+    *harness.state_mut().update_status.lock().unwrap() = UpdateStatus::Idle;
 
     harness.set_size(egui::vec2(1280.0, 720.0));
     shoot(&mut harness, &busy, "17-hud-720p", &mut failures);
-    {
-        let app = harness.state_mut();
-        app.active_settings_tab = SettingsTab::Replay;
-        app.current_view = ShadowPlayView::Settings(SettingsTab::Replay);
-    }
+    harness.state_mut().current_view = ShadowPlayView::Settings(SettingsTab::Replay);
     shoot(&mut harness, &busy, "18-settings-replay-720p", &mut failures);
-    {
-        let app = harness.state_mut();
-        app.active_settings_tab = SettingsTab::General;
-        app.current_view = ShadowPlayView::Settings(SettingsTab::General);
-    }
+    harness.state_mut().current_view = ShadowPlayView::Settings(SettingsTab::General);
     shoot(&mut harness, &busy, "19-settings-general-720p", &mut failures);
     drop(harness);
 
     for (name, title, subtitle, icon) in [
-        ("20-toast-replay", "INSTANT REPLAY", "Saved to Videos", crate::overlay::ToastIcon::Replay),
-        ("21-toast-recording", "RECORDING", "Recording started", crate::overlay::ToastIcon::Record),
-        ("22-toast-error", "SCYTHE", "Error: failed to connect to daemon", crate::overlay::ToastIcon::Error),
+        ("20-toast-replay", "INSTANT REPLAY", "Saved to Videos", ToastIcon::Replay),
+        ("21-toast-recording", "RECORDING", "Recording started", ToastIcon::Record),
+        ("22-toast-error", "SCYTHE", "Error: failed to connect to daemon", ToastIcon::Error),
     ] {
         let toast = ShadowPlayToastApp {
             title: title.to_string(),
@@ -390,62 +349,6 @@ fn render_overlay_views_to_png() {
         failures.len(),
         failures.join("\n")
     );
-}
-
-/// Settings offered 15 to 360 fps. The encoders run at 20 to 144, so
-/// anything outside that recorded at a rate the user had not chosen.
-#[test]
-fn test_frame_rate_inputs_offer_only_what_the_encoder_runs_at() {
-    let body = overlay_source();
-    let inputs: Vec<&str> = body.lines().filter(|l| l.contains("numeric_input_box(") && l.contains("&mut self.target_fps,")).collect();
-    assert_eq!(inputs.len(), 3, "expected the replay, record and stream frame rate inputs");
-    for line in inputs {
-        assert!(
-            line.contains("&mut self.target_fps, crate::config::MIN_FPS, crate::config::MAX_FPS,"),
-            "a frame rate input has its own limits: {}",
-            line.trim()
-        );
-    }
-}
-
-#[test]
-fn test_leaving_settings_applies_buffered_edits() {
-    for leave_to in [ShadowPlayView::MainHud, ShadowPlayView::Gallery] {
-        assert!(
-            leaving_settings_needs_apply(ShadowPlayView::Settings(SettingsTab::Record), leave_to),
-            "exit to {:?} dropped the edits",
-            leave_to
-        );
-    }
-}
-
-/// Moving between settings tabs is not leaving Settings.
-#[test]
-fn test_switching_settings_tabs_does_not_apply() {
-    assert!(!leaving_settings_needs_apply(
-        ShadowPlayView::Settings(SettingsTab::Record),
-        ShadowPlayView::Settings(SettingsTab::Replay),
-    ));
-}
-
-/// Views that are not Settings have nothing buffered.
-#[test]
-fn test_leaving_other_views_does_not_apply() {
-    assert!(!leaving_settings_needs_apply(ShadowPlayView::MainHud, ShadowPlayView::Gallery));
-    assert!(!leaving_settings_needs_apply(ShadowPlayView::Gallery, ShadowPlayView::MainHud));
-}
-
-/// Save & Close ran register_hyprland_binds on the UI thread: dozens of
-/// sequential hyprctl calls (65-73 on the first save, since rules are
-/// set up once per process and the overlay is a new process each time),
-/// freezing the overlay. The daemon already re-registers binds when it
-/// handles the ReloadConfig that Save sends, so the overlay must not run
-/// hyprctl itself.
-#[test]
-fn test_overlay_never_runs_hyprctl_binds_on_the_ui_thread() {
-    let body = overlay_source();
-    let sync_call = ["crate::hyprland_binds::register_hyprland_binds", "(&self.config);"].concat();
-    assert!(!body.contains(&sync_call), "the overlay still registers Hyprland binds synchronously");
 }
 
 fn mods(ctrl: bool, alt: bool, shift: bool) -> egui::Modifiers {
@@ -482,102 +385,6 @@ fn test_capture_does_not_invent_super() {
 #[test]
 fn test_capture_escape_cancels() {
     assert_eq!(capture_keybind(egui::Key::Escape, mods(false, false, false)), KeybindCapture::Cancel);
-}
-
-/// Changing settings tab must end capture, or the next key typed in
-/// another tab (the stream key field, say) becomes a global hotkey.
-#[test]
-fn test_settings_tab_click_stops_keybind_capture() {
-    let body = overlay_source();
-    let direct = ["if btn_resp.clicked() {\n                            self.active_settings_tab = tab;", "\n                            self.current_view"].concat();
-    assert!(!body.contains(&direct), "settings tab click bypasses switch_view and leaves keybind capture running");
-}
-
-/// No unit test may write the user's real config, rewrite autostart
-/// files, run hyprctl or reload the live daemon. The settings-sync test
-/// used to build a full ScytheOverlayApp and call save_and_apply_settings,
-/// so every `cargo test` on a desktop overwrote ~/.config/scythe and
-/// restarted the running recorder.
-#[test]
-fn test_unit_tests_do_not_touch_the_real_config() {
-    let tests = include_str!("tests.rs");
-    // Built from parts so this test does not match its own source.
-    let forbidden_calls = [
-        ["ScytheOverlayApp", "::new()"].concat(),
-        [".save_and_apply", "_settings()"].concat(),
-    ];
-    for forbidden in forbidden_calls.iter() {
-        assert!(
-            !tests.contains(forbidden.as_str()),
-            "a unit test calls {} which has real side effects",
-            forbidden
-        );
-    }
-}
-
-/// Dragging a volume slider changes its value on almost every frame.
-/// Each committed change saves the config and makes the daemon rebuild
-/// audio capture, so committing mid-drag produced dozens of audio
-/// restarts per second and dropouts in the recording.
-#[test]
-fn test_slider_does_not_commit_while_dragging() {
-    // A 60-frame drag: value changes every frame, released on the last.
-    let mut commits = 0;
-    for frame in 0..60 {
-        let released = frame == 59;
-        if slider_should_commit(true, !released, released) {
-            commits += 1;
-        }
-    }
-    assert_eq!(commits, 1, "a single drag committed {} times", commits);
-}
-
-/// Changes that are not part of a drag (arrow keys, clicking the track)
-/// commit immediately.
-#[test]
-fn test_slider_commits_on_keyboard_or_click_change() {
-    assert!(slider_should_commit(true, false, false));
-}
-
-/// Releasing a drag commits, even when the last frame did not change the
-/// value.
-#[test]
-fn test_slider_commits_on_drag_release_without_change() {
-    assert!(slider_should_commit(false, false, true));
-}
-
-/// Nothing happened: nothing to commit.
-#[test]
-fn test_slider_idle_does_not_commit() {
-    assert!(!slider_should_commit(false, false, false));
-}
-
-/// The Screenshot tab's Browse used the same picker channel as the
-/// recording folder, and every pick was applied to the recording folder.
-/// Choosing a screenshot folder silently moved where recordings go and
-/// never changed the screenshot folder.
-#[test]
-fn test_screenshot_folder_pick_sets_screenshot_dir_only() {
-    let mut dirs = PickedDirs { output: "/rec".into(), screenshot: "/shots".into() };
-    apply_folder_pick(&mut dirs, FolderTarget::Screenshot, "/new/shots".into());
-    assert_eq!(dirs.screenshot, "/new/shots");
-    assert_eq!(dirs.output, "/rec", "screenshot pick changed the recording folder");
-}
-
-#[test]
-fn test_recording_folder_pick_sets_output_dir_only() {
-    let mut dirs = PickedDirs { output: "/rec".into(), screenshot: "/shots".into() };
-    apply_folder_pick(&mut dirs, FolderTarget::Recording, "/new/rec".into());
-    assert_eq!(dirs.output, "/new/rec");
-    assert_eq!(dirs.screenshot, "/shots");
-}
-
-/// A cancelled picker returns an empty string; nothing changes.
-#[test]
-fn test_cancelled_pick_changes_nothing() {
-    let mut dirs = PickedDirs { output: "/rec".into(), screenshot: "/shots".into() };
-    apply_folder_pick(&mut dirs, FolderTarget::Screenshot, String::new());
-    assert_eq!((dirs.output.as_str(), dirs.screenshot.as_str()), ("/rec", "/shots"));
 }
 
 fn idle_scene() -> RepaintNeeds {
@@ -647,49 +454,231 @@ fn test_palette_accent_colors() {
     assert_eq!(resolve_accent_color("unknown"), Color32::from_rgb(221, 0, 49));
 }
 
-#[test]
-fn test_overlay_app_options_synchronization() {
-    // Pure construction: no config file, poller, scan or update check.
-    let (_status_tx, status_rx) = channel::<DaemonStatus>();
-    let mut app = ScytheOverlayApp::from_config(ScytheConfig::default(), status_rx, Vec::new());
-    app.restart_replay_on_save = false;
-    app.video_quality_mode = "vbr".to_string();
-    app.color_range = "full".to_string();
-    app.config.audio_codec = "opus".to_string();
-    app.record_low_power = true;
-    app.show_replay_notifications = false;
-    app.screenshot_resolution = "1080p".to_string();
-
-    // Only the state-to-config copy; no save, hyprctl or daemon reload.
-    app.sync_settings_into_config();
-
-    assert!(!app.config.restart_replay_on_save);
-    assert_eq!(app.config.video_quality_mode, "vbr");
-    assert_eq!(app.config.color_range, "full");
-    assert_eq!(app.config.audio_codec, "opus");
-    assert!(app.config.record_low_power);
-    assert!(!app.config.show_replay_notifications);
-    assert_eq!(app.config.screenshot_resolution, "1080p");
-
-    app.reset_settings_to_defaults();
-    assert!(app.restart_replay_on_save);
-    assert_eq!(app.video_quality_mode, "cbr");
-    assert_eq!(app.color_range, "limited");
-    assert_eq!(app.config.audio_codec, "opus");
-    assert!(!app.record_low_power);
-    assert!(app.show_replay_notifications);
-    assert_eq!(app.screenshot_resolution, "native");
+/// Two values of a setting that differ from each other and the default.
+fn edited_config() -> ScytheConfig {
+    ScytheConfig { fps: 30, mic_volume: 0.35, stream_key: "secret".into(), ..ScytheConfig::default() }
 }
 
-/// The settings window on one tab, with no daemon and no config file.
-fn settings_harness(config: ScytheConfig, tab: SettingsTab) -> egui_kittest::Harness<'static, ScytheOverlayApp> {
-    let (_status_tx, status_rx) = channel::<DaemonStatus>();
-    let mut app = ScytheOverlayApp::from_config(config, status_rx, Vec::new());
-    app.active_settings_tab = tab;
-    app.current_view = ShadowPlayView::Settings(tab);
-    egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1920.0, 1080.0))
-        .build_state(|ctx, app: &mut ScytheOverlayApp| app.frame(ctx), app)
+/// The settings an effect writes, if it writes any.
+fn written(effects: &[Effect]) -> Option<ScytheConfig> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::UpdateConfig(patch) => Some(patch.apply_to(&ScytheConfig::default())),
+        _ => None,
+    })
+}
+
+const GENERAL: ShadowPlayView = ShadowPlayView::Settings(SettingsTab::General);
+const RECORD: ShadowPlayView = ShadowPlayView::Settings(SettingsTab::Record);
+const LIVESTREAM: ShadowPlayView = ShadowPlayView::Settings(SettingsTab::Livestream);
+
+/// Custom widgets take keyboard focus but drew their highlight only on
+/// hover, so Tab moved an invisible focus.
+#[test]
+fn test_widgets_look_different_with_keyboard_focus() {
+    let cases = [
+        (ShadowPlayView::MainHud, Role::Button, "Record"),
+        (ShadowPlayView::MainHud, Role::Button, "Clips"),
+        (ShadowPlayView::MainHud, Role::Button, "Close Scythe"),
+        (RECORD, Role::Button, "Back"),
+        (RECORD, Role::CheckBox, "Record cursor"),
+        (RECORD, Role::Button, "Livestream"),
+        (GENERAL, Role::RadioButton, "Intel Blue"),
+        (ShadowPlayView::Gallery, Role::Button, "Replay-21-14-07_12-12-2026.mp4"),
+    ];
+    for (view, role, label) in cases {
+        let (mut harness, _events, _effects) = overlay(ScytheConfig::default(), view);
+        harness.state_mut().clips = sample_clips();
+        harness.run_steps(3);
+        let before = harness.output().shapes.clone();
+        harness.get_by_role_and_label(role, label).focus();
+        harness.run_steps(3);
+        assert!(harness.output().shapes != before, "{} looks the same with and without focus", label);
+    }
+}
+
+/// The gallery and its trimmer existed, but nothing in the overlay opened
+/// them.
+#[test]
+fn test_clips_open_from_the_hud() {
+    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), ShadowPlayView::MainHud);
+    press(&mut harness, "Clips");
+    assert_eq!(harness.state().current_view, ShadowPlayView::Gallery);
+    assert!(effects.take().iter().any(|e| matches!(e, Effect::ListClips(_))), "the list was not refreshed");
+}
+
+/// "Save 1 min" and "Save 10 min" both saved the whole buffer, and "Pause"
+/// only closed the menu. Every entry must do something.
+#[test]
+fn test_every_hud_menu_entry_does_something() {
+    let entries = [
+        ("Instant Replay", vec!["Turn on", "Save replay"]),
+        ("Record", vec!["Start recording"]),
+        ("Livestream", vec!["Start streaming"]),
+    ];
+    for (card, rows) in entries {
+        for row in rows {
+            let config = ScytheConfig { stream_key: "key".into(), ..ScytheConfig::default() };
+            let (mut harness, _events, effects) = overlay(config, ShadowPlayView::MainHud);
+            press(&mut harness, card);
+            press(&mut harness, row);
+            let told = harness.state().hud_notification.is_some();
+            assert!(!effects.take().is_empty() || told, "{} > {} does nothing", card, row);
+            assert_eq!(harness.state().open_menu, None, "{} > {} left the menu open", card, row);
+        }
+    }
+}
+
+#[test]
+fn test_record_menu_toggles_the_recording() {
+    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), ShadowPlayView::MainHud);
+    press(&mut harness, "Record");
+    press(&mut harness, "Start recording");
+    assert!(matches!(effects.take().as_slice(), [Effect::Send(Command::ToggleRecording)]));
+}
+
+/// Another process may have switched replay since the overlay read the
+/// config. The HUD goes by what the recorder reports, and must write the
+/// change even where its own copy already says so.
+#[test]
+fn test_replay_switch_is_written_when_the_config_copy_is_stale() {
+    let config = ScytheConfig { replay_enabled: true, ..ScytheConfig::default() };
+    let (mut harness, _events, effects) = overlay(config, ShadowPlayView::MainHud);
+    press(&mut harness, "Instant Replay");
+    press(&mut harness, "Turn on");
+    let effects = effects.take();
+    assert!(
+        matches!(effects.as_slice(), [Effect::UpdateConfig(patch)] if patch.changes("replay_enabled")),
+        "turning replay on wrote nothing: {:?}",
+        effects
+    );
+}
+
+#[test]
+fn test_the_recorder_can_be_started_from_the_hud() {
+    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), ShadowPlayView::MainHud);
+    harness.run_steps(12);
+    press(&mut harness, "Start recorder");
+    assert!(effects.take().iter().any(|e| matches!(e, Effect::StartRecorder)));
+}
+
+/// Leaving Settings by Back, Escape or the close button used to drop the
+/// edited fields while the panel kept showing them.
+#[test]
+fn test_every_way_out_of_settings_applies_the_edits() {
+    for exit in ["Done", "Back", "Close Scythe", "Escape"] {
+        let (mut harness, _events, effects) = overlay(ScytheConfig::default(), RECORD);
+        harness.state_mut().draft = edited_config();
+        if exit == "Escape" {
+            harness.press_key(egui::Key::Escape);
+            harness.run_steps(3);
+        } else {
+            press(&mut harness, exit);
+        }
+        let effects = effects.take();
+        let saved = written(&effects).unwrap_or_else(|| panic!("{} dropped the edits: {:?}", exit, effects));
+        assert_eq!((saved.fps, saved.mic_volume, saved.stream_key.as_str()), (30, 0.35, "secret"), "by {}", exit);
+        assert!(matches!(effects[0], Effect::UpdateConfig(_)), "{} did something else first: {:?}", exit, effects);
+    }
+}
+
+/// A frame rate or codec change restarts the recorder, so looking through
+/// Settings must not write anything.
+#[test]
+fn test_leaving_settings_unchanged_writes_nothing() {
+    let (mut harness, _events, effects) = overlay(edited_config(), RECORD);
+    press(&mut harness, "Done");
+    assert_eq!(harness.state().current_view, ShadowPlayView::MainHud);
+    assert!(written(&effects.take()).is_none());
+}
+
+/// Changing tab keeps the edits without writing them, and must end hotkey
+/// capture, or the next key typed in another tab (the stream key, say)
+/// becomes a global hotkey.
+#[test]
+fn test_changing_tab_keeps_edits_and_stops_hotkey_capture() {
+    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), GENERAL);
+    harness.state_mut().draft = edited_config();
+    harness.state_mut().listening_keybind = Some(KeybindAction::SaveReplay);
+    press(&mut harness, "Livestream");
+    assert_eq!(harness.state().current_view, LIVESTREAM);
+    assert_eq!(harness.state().listening_keybind, None);
+    assert_eq!(harness.state().draft.fps, 30);
+    assert!(written(&effects.take()).is_none(), "changing tab wrote the config");
+}
+
+/// Reset used to leave the accent, the hotkeys, the audio source and the
+/// audio codec as they were.
+#[test]
+fn test_reset_covers_every_setting() {
+    let mut config = edited_config();
+    config.accent_color = "pink".into();
+    config.audio_mode = "muted".into();
+    config.audio_codec = "aac".into();
+    config.menu_hotkey = "Alt+M".into();
+    config.output_directory = "/tmp/elsewhere".into();
+    config.replay_enabled = false;
+    let (mut harness, _events, _effects) = overlay(config, GENERAL);
+    press(&mut harness, "Reset to defaults");
+    let expected = ScytheConfig { replay_enabled: false, ..ScytheConfig::default() };
+    assert!(crate::config::ConfigPatch::between(&expected, &harness.state().draft).is_empty());
+}
+
+/// The file is read again when Settings opens. What was typed meanwhile
+/// wins over it; what was not touched follows it.
+#[test]
+fn test_a_config_read_late_keeps_the_edits() {
+    let (mut harness, events, _effects) = overlay(ScytheConfig::default(), RECORD);
+    harness.state_mut().draft.fps = 30;
+    let on_disk = ScytheConfig { show_cursor: false, fps: 90, ..ScytheConfig::default() };
+    events.send(Event::ConfigRead(Box::new(on_disk))).unwrap();
+    harness.run_steps(1);
+    let app = harness.state();
+    assert_eq!((app.draft.fps, app.draft.show_cursor), (30, false));
+    assert_eq!((app.config.fps, app.config.show_cursor), (90, false));
+}
+
+/// Hotkeys are bound by the recorder when the config is reloaded. The
+/// overlay only records the choice, so nothing is bound twice.
+#[test]
+fn test_a_captured_hotkey_goes_to_the_config_and_nowhere_else() {
+    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), GENERAL);
+    harness.state_mut().listening_keybind = Some(KeybindAction::ToggleCursor);
+    harness.press_key_modifiers(egui::Modifiers::ALT, egui::Key::K);
+    harness.run_steps(2);
+    assert_eq!(harness.state().draft.cursor_hotkey, "Alt+K");
+    assert_eq!(harness.state().listening_keybind, None);
+    assert!(effects.take().is_empty(), "capturing a hotkey did something at once");
+}
+
+/// Each action must reach a hotkey of its own.
+#[test]
+fn test_every_action_has_its_own_hotkey_setting() {
+    let mut config = ScytheConfig::default();
+    for (i, action) in KeybindAction::ALL.into_iter().enumerate() {
+        *action.hotkey(&mut config) = format!("Alt+F{}", i + 1);
+    }
+    for (i, action) in KeybindAction::ALL.into_iter().enumerate() {
+        assert_eq!(*action.hotkey(&mut config), format!("Alt+F{}", i + 1), "{} shares its setting", action.label());
+    }
+    reset_hotkeys(&mut config);
+    assert!(crate::config::ConfigPatch::between(&config, &ScytheConfig::default()).is_empty());
+}
+
+/// Choosing a screenshot folder used to change where recordings go.
+#[test]
+fn test_a_picked_folder_goes_to_the_setting_it_was_picked_for() {
+    let config = ScytheConfig { output_directory: "/rec".into(), screenshot_directory: "/shots".into(), ..ScytheConfig::default() };
+    let (mut harness, events, _effects) = overlay(config, ShadowPlayView::Settings(SettingsTab::Screenshot));
+    let folders = |harness: &OverlayHarness| {
+        let draft = &harness.state().draft;
+        (draft.output_directory.clone(), draft.screenshot_directory.clone())
+    };
+    events.send(Event::FolderPicked(FolderTarget::Screenshot, Some("/new".into()))).unwrap();
+    harness.run_steps(1);
+    assert_eq!(folders(&harness), ("/rec".into(), "/new".into()));
+    events.send(Event::FolderPicked(FolderTarget::Recording, None)).unwrap();
+    harness.run_steps(1);
+    assert_eq!(folders(&harness), ("/rec".into(), "/new".into()), "a cancelled dialog changed a folder");
 }
 
 /// Settings offers four streaming services but knew three: Kick was saved
@@ -697,11 +686,9 @@ fn settings_harness(config: ScytheConfig, tab: SettingsTab) -> egui_kittest::Har
 #[test]
 fn test_every_streaming_service_is_saved_as_itself() {
     for (label, saved) in [("Twitch", "twitch"), ("YouTube", "youtube"), ("Kick", "kick"), ("Custom RTMP", "custom")] {
-        let mut harness = settings_harness(ScytheConfig::default(), SettingsTab::Livestream);
-        harness.get_by_label(label).click();
-        harness.run_steps(2);
-        harness.state_mut().sync_settings_into_config();
-        assert_eq!(harness.state().config.stream_service, saved, "{} was saved as another service", label);
+        let (mut harness, _events, _effects) = overlay(ScytheConfig::default(), LIVESTREAM);
+        press(&mut harness, label);
+        assert_eq!(harness.state().draft.stream_service, saved, "{} was saved as another service", label);
     }
 }
 
@@ -710,35 +697,114 @@ fn test_every_streaming_service_is_saved_as_itself() {
 #[test]
 fn test_livestream_tab_does_not_cut_the_recording_bitrate() {
     let config = ScytheConfig { record_bitrate_kbps: 50_000, ..ScytheConfig::default() };
-    let mut harness = settings_harness(config, SettingsTab::Livestream);
-    harness.get_all_by_label("+").next().expect("the bitrate + button").click();
+    let (mut harness, _events, _effects) = overlay(config, LIVESTREAM);
+    press(&mut harness, "Increase bitrate");
+    let draft = &harness.state().draft;
+    assert_eq!((draft.record_bitrate_kbps, draft.replay_bitrate_kbps), (51_000, 51_000));
+}
+
+/// A bitrate set by hand to something between two Mbps values must not be
+/// rounded just because the tab showing it was opened.
+#[test]
+fn test_looking_at_the_bitrate_does_not_round_it() {
+    let config = ScytheConfig { record_bitrate_kbps: 12_500, replay_bitrate_kbps: 9_000, ..ScytheConfig::default() };
+    let (mut harness, _events, effects) = overlay(config, RECORD);
+    press(&mut harness, "Done");
+    assert!(written(&effects.take()).is_none());
+}
+
+/// Settings offered 15 to 360 fps. The encoders run at 20 to 144, so
+/// anything outside that recorded at a rate the user had not chosen.
+#[test]
+fn test_the_frame_rate_stays_within_what_the_encoders_run_at() {
+    for tab in [SettingsTab::Replay, SettingsTab::Record, SettingsTab::Livestream] {
+        for (from, button, to) in [(143, "Increase frame rate", crate::config::MAX_FPS), (22, "Decrease frame rate", crate::config::MIN_FPS)] {
+            let config = ScytheConfig { fps: from, ..ScytheConfig::default() };
+            let (mut harness, _events, _effects) = overlay(config, ShadowPlayView::Settings(tab));
+            press(&mut harness, button);
+            assert_eq!(harness.state().draft.fps, to, "{} on {:?}", button, tab);
+        }
+    }
+}
+
+/// A number typed past the limit counts as the limit while it is typed.
+#[test]
+fn test_a_typed_number_is_brought_into_range() {
+    const FIELD: NumberField = NumberField { name: "test", unit: "x", min: 20, max: 144, step: 5 };
+    let mut harness = Harness::builder().build_ui_state(|ui, value: &mut u32| FIELD.show(ui, value, Color32::WHITE), 60u32);
+    harness.get_by_role(Role::TextInput).focus();
     harness.run_steps(2);
-    harness.state_mut().sync_settings_into_config();
-    assert!(
-        harness.state().config.record_bitrate_kbps > 50_000,
-        "pressing + set the bitrate to {} kbps",
-        harness.state().config.record_bitrate_kbps
-    );
+    harness.get_by_role(Role::TextInput).type_text("0");
+    harness.run_steps(2);
+    assert_eq!(*harness.state(), 144, "600 was not brought down to the limit");
 }
 
 /// The Record tab said "MP4 / H.264 + OPUS" whatever was selected.
 #[test]
 fn test_record_tab_names_the_selected_codecs() {
     let config = ScytheConfig { video_codec: "hevc".into(), audio_codec: "aac".into(), ..ScytheConfig::default() };
-    let harness = settings_harness(config, SettingsTab::Record);
+    let (harness, _events, _effects) = overlay(config, RECORD);
     assert!(harness.query_by_label_contains("HEVC video, AAC audio").is_some(), "the Record tab names other codecs");
 }
 
 /// General showed "(Latest)" beside the version even with an update out.
 #[test]
-fn test_version_is_not_called_the_latest_when_an_update_is_out() {
-    let mut harness = settings_harness(ScytheConfig::default(), SettingsTab::General);
-    *harness.state_mut().update_status.lock().unwrap() = crate::updater::UpdateStatus::Available(crate::updater::ReleaseInfo {
-        version: "99.0.0".into(),
-        has_update: true,
-        ..Default::default()
-    });
-    harness.state_mut().update_dismissed = true;
-    harness.run_steps(2);
-    assert!(harness.query_by_label_contains("Latest").is_none(), "an outdated version is labelled as the latest");
+fn test_version_is_not_called_the_latest() {
+    let (harness, _events, _effects) = overlay(ScytheConfig::default(), GENERAL);
+    assert!(harness.query_by_label_contains("Latest").is_none(), "nothing checked that this is the latest version");
+}
+
+/// ffprobe answers later. An answer for a clip that is no longer selected
+/// must not set the trimmer of the one that is.
+#[test]
+fn test_a_late_clip_length_only_applies_to_its_own_clip() {
+    let (mut harness, events, effects) = overlay(ScytheConfig::default(), ShadowPlayView::Gallery);
+    let clips = sample_clips();
+    harness.state_mut().clips = clips.clone();
+    harness.run_steps(1);
+    press(&mut harness, &clips[1].filename);
+    assert!(matches!(effects.take().as_slice(), [Effect::ProbeClip(path)] if *path == clips[1].path));
+    events.send(Event::ClipProbed { path: clips[0].path.clone(), seconds: 12.0 }).unwrap();
+    harness.run_steps(1);
+    assert_eq!(harness.state().clip_duration_sec, 0.0);
+    events.send(Event::ClipProbed { path: clips[1].path.clone(), seconds: 83.0 }).unwrap();
+    harness.run_steps(1);
+    assert_eq!((harness.state().clip_duration_sec, harness.state().trim_end_sec), (83.0, 83.0));
+}
+
+/// Deleting takes two presses.
+#[test]
+fn test_a_clip_is_deleted_on_the_second_press() {
+    let (mut harness, _events, effects) = overlay(ScytheConfig::default(), ShadowPlayView::Gallery);
+    let clip = sample_clips().remove(0);
+    harness.state_mut().clips = vec![clip.clone()];
+    harness.state_mut().selected_clip = Some(clip.path.clone());
+    harness.run_steps(1);
+    press(&mut harness, "Delete");
+    assert!(effects.take().is_empty(), "deleted on the first press");
+    press(&mut harness, "Delete this clip?");
+    assert!(matches!(effects.take().as_slice(), [Effect::DeleteClip(path)] if *path == clip.path));
+}
+
+/// "Close" on a finished update did nothing, and an update chosen with "Do
+/// not ask next time" ticked lost its window while it was installing.
+#[test]
+fn test_update_window_shows_when_it_should() {
+    let available = UpdateStatus::Available(ReleaseInfo::default());
+    let updating = UpdateStatus::Updating { version: "1".into(), progress: String::new() };
+    let updated = UpdateStatus::Updated { version: "1".into(), message: String::new() };
+    assert!(update_needs_popup(&available, false, false));
+    assert!(!update_needs_popup(&available, true, false));
+    assert!(!update_needs_popup(&available, false, true));
+    assert!(update_needs_popup(&updating, true, true), "hidden while installing");
+    assert!(update_needs_popup(&updated, false, true), "never said it was done");
+    assert!(!update_needs_popup(&updated, true, false), "Close does nothing");
+    assert!(!update_needs_popup(&UpdateStatus::Idle, false, false));
+}
+
+/// GPU Screen Recorder's formula: seconds times kbps over 8192.
+#[test]
+fn test_replay_size_estimate() {
+    assert!((replay_size_mb(60, 20) - 146.484).abs() < 0.01);
+    assert!((replay_size_mb(300, 50) - 1831.054).abs() < 0.01);
 }

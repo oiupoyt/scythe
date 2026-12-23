@@ -241,67 +241,17 @@ fn handle_save_replay() -> Result<(), Box<dyn std::error::Error + Send + Sync>> 
 }
 
 fn handle_screenshot() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let cfg = scythe::config::ScytheConfig::load();
-    let dir = scythe::config::ScytheConfig::expand_tilde(&cfg.screenshot_directory);
-    let _ = std::fs::create_dir_all(&dir);
-
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    let ext = if cfg.screenshot_format.to_lowercase() == "jpg" || cfg.screenshot_format.to_lowercase() == "jpeg" { "jpg" } else { "png" };
-    let filename = format!("Screenshot_{}.{}", now, ext);
-    let out_path = dir.join(&filename);
-
-    #[cfg(target_os = "linux")]
-    {
-        let mut grim = std::process::Command::new("grim");
-        if cfg.screenshot_cursor {
-            grim.arg("-c");
+    match scythe::screenshot::take(&scythe::config::ScytheConfig::load()) {
+        Ok(path) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            show_shadowplay_toast("SCREENSHOT", &format!("Saved to {}", name), ToastIcon::Screenshot);
+            Ok(())
         }
-        if ext == "jpg" {
-            grim.args(["-t", "jpeg", "-q", "90"]);
-        }
-        grim.arg(&out_path);
-        let _ = grim.status();
-        if !out_path.exists() {
-            let _ = std::process::Command::new("import").args(["-window", "root"]).arg(&out_path).status();
+        Err(e) => {
+            show_shadowplay_toast("SCREENSHOT", &format!("Not saved: {}", e), ToastIcon::Error);
+            Err(e.into())
         }
     }
-
-    #[cfg(target_os = "windows")]
-    {
-        let ps_cmd = format!(
-            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
-             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; \
-             $g = [System.Drawing.Graphics]::FromImage($bmp); \
-             $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); \
-             $bmp.Save('{}'); $g.Dispose(); $bmp.Dispose()",
-            out_path.to_string_lossy().replace('/', "\\")
-        );
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
-            .status();
-    }
-
-    let scale_dims = match cfg.screenshot_resolution.as_str() {
-        "720p" => Some("1280:720"),
-        "1080p" => Some("1920:1080"),
-        "1440p" => Some("2560:1440"),
-        "2160p" => Some("3840:2160"),
-        _ => None,
-    };
-    if let Some(scale) = scale_dims
-        && out_path.exists() {
-            let tmp_path = dir.join(format!("tmp_{}", filename));
-            if std::fs::rename(&out_path, &tmp_path).is_ok() {
-                let _ = std::process::Command::new("ffmpeg")
-                    .args(["-v", "error", "-y", "-i", &tmp_path.to_string_lossy(), "-vf", &format!("scale={}:flags=lanczos", scale), &out_path.to_string_lossy()])
-                    .status();
-                let _ = std::fs::remove_file(&tmp_path);
-            }
-    }
-
-    show_shadowplay_toast("SCREENSHOT", &format!("Saved to {}", filename), ToastIcon::Screenshot);
-    Ok(())
 }
 
 fn handle_mute_mic() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

@@ -6,13 +6,13 @@ use super::*;
 pub struct HudNotification {
     pub title: String,
     pub subtitle: String,
-    pub icon: crate::overlay::ToastIcon,
+    pub icon: ToastIcon,
     pub start_time: Instant,
     pub duration_secs: f32,
 }
 
 impl ScytheOverlayApp {
-    pub fn show_hud_notification(&mut self, title: &str, subtitle: &str, icon: crate::overlay::ToastIcon) {
+    pub fn show_hud_notification(&mut self, title: &str, subtitle: &str, icon: ToastIcon) {
         self.hud_notification = Some(HudNotification {
             title: title.to_string(),
             subtitle: subtitle.to_string(),
@@ -64,8 +64,6 @@ impl ScytheOverlayApp {
                     &notif.subtitle,
                     notif.icon,
                     accent,
-                    elapsed,
-                    total_dur,
                     anim_alpha,
                 );
             } else {
@@ -75,25 +73,22 @@ impl ScytheOverlayApp {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_scythe_notification_card(
     painter: &egui::Painter,
     rect: egui::Rect,
     title: &str,
     subtitle: &str,
-    icon: crate::overlay::ToastIcon,
+    icon: ToastIcon,
     accent: Color32,
-    _elapsed: f32,
-    _total_dur: f32,
     anim_alpha: f32,
 ) {
     let bar_color = match icon {
-        crate::overlay::ToastIcon::Record | crate::overlay::ToastIcon::Error => Color32::from_rgb(255, 0, 0),
+        ToastIcon::Record | ToastIcon::Error => Color32::from_rgb(255, 0, 0),
         _ => accent,
     };
 
     let icon_color = match icon {
-        crate::overlay::ToastIcon::Record | crate::overlay::ToastIcon::Error => Color32::from_rgb(255, 0, 0),
+        ToastIcon::Record | ToastIcon::Error => Color32::from_rgb(255, 0, 0),
         _ => Color32::from_rgb(255, 255, 255),
     };
 
@@ -119,13 +114,13 @@ pub(crate) fn render_scythe_notification_card(
     let icon_tint = Color32::from_rgba_unmultiplied(icon_color.r(), icon_color.g(), icon_color.b(), (255.0 * anim_alpha) as u8);
 
     match icon {
-        crate::overlay::ToastIcon::Replay => {
+        ToastIcon::Replay => {
             draw_replay_icon(painter, icon_center, 12.0, true, icon_tint);
         }
-        crate::overlay::ToastIcon::Record => {
+        ToastIcon::Record => {
             draw_record_icon(painter, icon_center, 11.5, true);
         }
-        crate::overlay::ToastIcon::Save => {
+        ToastIcon::Save => {
             painter.add(egui::epaint::PathShape::line(
                 vec![
                     icon_center + Vec2::new(-6.0, 0.5),
@@ -135,7 +130,7 @@ pub(crate) fn render_scythe_notification_card(
                 Stroke::new(2.2_f32, icon_tint),
             ));
         }
-        crate::overlay::ToastIcon::Cursor => {
+        ToastIcon::Cursor => {
             painter.add(egui::epaint::PathShape::line(
                 vec![
                     icon_center + Vec2::new(-4.5, -6.5),
@@ -150,7 +145,7 @@ pub(crate) fn render_scythe_notification_card(
                 Stroke::new(1.8_f32, icon_tint),
             ));
         }
-        crate::overlay::ToastIcon::Screenshot => {
+        ToastIcon::Screenshot => {
             let half_w = 7.0;
             let half_h = 5.0;
             let cam_rect = egui::Rect::from_center_size(icon_center + Vec2::new(0.0, 1.0), Vec2::new(half_w * 2.0, half_h * 2.0));
@@ -159,12 +154,12 @@ pub(crate) fn render_scythe_notification_card(
             let notch = egui::Rect::from_min_size(icon_center + Vec2::new(-3.5, -half_h - 1.5), Vec2::new(4.0, 2.5));
             painter.rect_filled(notch, CornerRadius::ZERO, icon_tint);
         }
-        crate::overlay::ToastIcon::Error => {
+        ToastIcon::Error => {
             let stroke = Stroke::new(2.4_f32, Color32::from_rgba_unmultiplied(255, 0, 0, (255.0 * anim_alpha) as u8));
             painter.line_segment([icon_center + Vec2::new(-5.5, -5.5), icon_center + Vec2::new(5.5, 5.5)], stroke);
             painter.line_segment([icon_center + Vec2::new(5.5, -5.5), icon_center + Vec2::new(-5.5, 5.5)], stroke);
         }
-        crate::overlay::ToastIcon::Info => {
+        ToastIcon::Info => {
             draw_scythe_icon(painter, icon_center, 20.0, icon_tint);
         }
     }
@@ -274,10 +269,14 @@ pub fn show_shadowplay_toast(title: &str, subtitle: &str, icon: ToastIcon) {
         .spawn();
 }
 
+/// The size of a notification in its own window. The window was made this
+/// size and then shrunk to 340 by 56, which cut off the card's edges.
+pub(crate) const TOAST_SIZE: Vec2 = Vec2::new(380.0, 60.0);
+
 pub struct ShadowPlayToastApp {
     pub(crate) title: String,
     pub(crate) subtitle: String,
-    pub(crate) icon: crate::overlay::ToastIcon,
+    pub(crate) icon: ToastIcon,
     pub(crate) accent: Color32,
     pub(crate) created_at: Instant,
     pub(crate) duration: Duration,
@@ -291,13 +290,6 @@ impl eframe::App for ShadowPlayToastApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.initial_setup {
-            if let Some(mon_size) = ctx.input(|i| i.viewport().monitor_size) {
-                let toast_w = 340.0_f32;
-                let target_x = (mon_size.x - toast_w).max(0.0);
-                let target_y = 16.0;
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(toast_w, 56.0)));
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(target_x, target_y)));
-            }
             #[cfg(target_os = "windows")]
             apply_windows_transparency("Scythe Notification");
             self.initial_setup = true;
@@ -312,8 +304,7 @@ impl eframe::App for ShadowPlayToastApp {
         }
         ctx.request_repaint_after(Duration::from_millis(16));
 
-        let card_w = 380.0_f32;
-        let card_h = 60.0_f32;
+        let card_w = TOAST_SIZE.x;
 
         // Slide in from right (0.15s) matching gsr SLIDE_IN_WINDOW, pause, slide out to right (0.15s)
         let slide_x = if elapsed < 0.15 {
@@ -344,7 +335,7 @@ impl eframe::App for ShadowPlayToastApp {
             .show(ctx, |ui| {
                 let rect = egui::Rect::from_min_size(
                     egui::pos2(slide_x, 0.0),
-                    Vec2::new(card_w, card_h),
+                    TOAST_SIZE,
                 );
                 render_scythe_notification_card(
                     ui.painter(),
@@ -353,20 +344,15 @@ impl eframe::App for ShadowPlayToastApp {
                     &self.subtitle,
                     self.icon,
                     self.accent,
-                    elapsed,
-                    total_dur,
                     anim_alpha,
                 );
             });
     }
 }
 
-pub fn run_egui_toast(title: &str, subtitle: &str, icon: crate::overlay::ToastIcon) {
+pub fn run_egui_toast(title: &str, subtitle: &str, icon: ToastIcon) {
     let cfg = ScytheConfig::load();
     let accent = resolve_accent_color(&cfg.accent_color);
-
-    let toast_w: f32 = 380.0;
-    let toast_h: f32 = 60.0;
 
     let toast_pid_path = crate::ipc::get_toast_pid_path();
     if let Ok(prev_pid_str) = std::fs::read_to_string(&toast_pid_path)
@@ -411,17 +397,15 @@ pub fn run_egui_toast(title: &str, subtitle: &str, icon: crate::overlay::ToastIc
     let _ = std::fs::create_dir_all(toast_pid_path.parent().unwrap_or(std::path::Path::new(".")));
     let _ = std::fs::write(&toast_pid_path, std::process::id().to_string());
 
-    let (mon_x, mon_y, screen_w, screen_h) = query_focused_monitor_rect();
-
-    let pos_x = (mon_x + screen_w - toast_w).max(0.0);
-    let pos_y = mon_y + (screen_h / 13.0).floor().max(20.0);
+    let (mon_x, mon_y, screen_w, _) = query_focused_monitor_rect();
+    let position = [(mon_x + screen_w - TOAST_SIZE.x).max(0.0), mon_y + 16.0];
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Scythe Notification")
             .with_app_id("scythe-toast")
-            .with_position([pos_x, pos_y])
-            .with_inner_size([toast_w, toast_h])
+            .with_position(position)
+            .with_inner_size(TOAST_SIZE)
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top()

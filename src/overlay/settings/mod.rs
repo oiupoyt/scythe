@@ -9,9 +9,11 @@ mod record;
 mod replay;
 mod screenshot;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg(test)]
+pub(crate) use replay::replay_size_mb;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
-    #[default]
     Replay,
     Record,
     Livestream,
@@ -19,8 +21,39 @@ pub enum SettingsTab {
     General,
 }
 
+impl SettingsTab {
+    pub(crate) const ALL: [Self; 5] = [Self::Replay, Self::Record, Self::Livestream, Self::Screenshot, Self::General];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Replay => "Instant Replay",
+            Self::Record => "Record",
+            Self::Livestream => "Livestream",
+            Self::Screenshot => "Screenshot",
+            Self::General => "General",
+        }
+    }
+}
+
+/// The frame rate, shown on three tabs. The encoders run at these rates.
+const FRAME_RATE: NumberField = NumberField {
+    name: "frame rate",
+    unit: "FPS",
+    min: crate::config::MIN_FPS,
+    max: crate::config::MAX_FPS,
+    step: 5,
+};
+/// The video bitrate, shown on three tabs. They all edit one setting.
+const BITRATE: NumberField = NumberField { name: "bitrate", unit: "Mbps", min: 2, max: 150, step: 5 };
+const REPLAY_LENGTH: NumberField = NumberField { name: "replay length", unit: "sec", min: 5, max: 1800, step: 10 };
+
+/// The bitrate setting in Mbps. Recordings and the replay share it.
+fn bitrate_mbps(config: &ScytheConfig) -> u32 {
+    (config.record_bitrate_kbps / 1000).max(1)
+}
+
 impl ScytheOverlayApp {
-    pub(crate) fn render_settings_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    pub(crate) fn render_settings_view(&mut self, ui: &mut egui::Ui, tab: SettingsTab) {
         let screen_w = ui.available_width();
         let screen_h = ui.available_height();
 
@@ -75,15 +108,15 @@ impl ScytheOverlayApp {
                     egui::Button::new(
                         egui::RichText::new("Reset to defaults")
                             .size(11.5)
-                            .color(Color32::from_rgb(180, 185, 190)),
+                            .color(theme::TEXT_DIM),
                     )
-                    .fill(Color32::from_rgb(24, 28, 35))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 50, 62)))
+                    .fill(theme::BUTTON)
+                    .stroke(Stroke::new(1.0_f32, theme::BUTTON_STROKE))
                     .corner_radius(CornerRadius::ZERO)
                     .min_size(egui::vec2(sidebar_inner.width() - 4.0, 28.0)),
                 );
                 if reset_resp.clicked() {
-                    self.reset_settings_to_defaults();
+                    self.reset_draft();
                 }
                 ui.add_space(8.0);
                 ui.separator();
@@ -91,20 +124,13 @@ impl ScytheOverlayApp {
 
                 // Top tabs: The 5 distinct menus
                 ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                    let tabs = [
-                        (SettingsTab::Replay, "Instant Replay"),
-                        (SettingsTab::Record, "Record"),
-                        (SettingsTab::Livestream, "Livestream"),
-                        (SettingsTab::Screenshot, "Screenshot"),
-                        (SettingsTab::General, "General"),
-                    ];
-
                     let tab_btn_w = sidebar_inner.width();
                     let tab_btn_h = 36.0_f32;
 
-                    for (tab, label) in tabs {
-                        let is_active = self.active_settings_tab == tab;
+                    for entry in SettingsTab::ALL {
+                        let is_active = entry == tab;
                         let (btn_rect, btn_resp) = ui.allocate_exact_size(egui::vec2(tab_btn_w, tab_btn_h), egui::Sense::click());
+                        btn_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::SelectableLabel, true, entry.title()));
                         let is_hovered = is_highlighted(&btn_resp);
 
                         let bg = if is_active {
@@ -136,13 +162,13 @@ impl ScytheOverlayApp {
                         ui.painter().text(
                             egui::pos2(btn_rect.left() + 14.0, btn_rect.center().y),
                             egui::Align2::LEFT_CENTER,
-                            label,
+                            entry.title(),
                             FontId::proportional(if is_active { 12.5 } else { 12.0 }),
                             text_col,
                         );
 
                         if btn_resp.clicked() {
-                            self.switch_view(ShadowPlayView::Settings(tab), ctx);
+                            self.switch_view(ShadowPlayView::Settings(entry));
                         }
 
                         ui.add_space(3.0);
@@ -165,28 +191,17 @@ impl ScytheOverlayApp {
 
             // Header: Category Title + Close Button
             let header_h = 32.0_f32;
-            let title = match self.active_settings_tab {
-                SettingsTab::Replay => "Instant Replay",
-                SettingsTab::Record => "Record",
-                SettingsTab::Livestream => "Livestream",
-                SettingsTab::Screenshot => "Screenshot",
-                SettingsTab::General => "General",
-            };
-
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(title)
+                    egui::RichText::new(tab.title())
                         .size(13.5)
                         .strong()
                         .color(Color32::WHITE),
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let done_clicked = squared_button_sized(ui, "Save and close", true, accent, Some(egui::vec2(116.0, 26.0)));
-                    if done_clicked {
-                        // switch_view applies the edits on the way out.
-                        self.switch_view(ShadowPlayView::MainHud, ctx);
-                        self.show_hud_notification("SETTINGS", "Settings saved", crate::overlay::ToastIcon::Info);
+                    if squared_button_sized(ui, "Done", true, accent, Some(egui::vec2(84.0, 26.0))) {
+                        self.switch_view(ShadowPlayView::MainHud);
                     }
                 });
             });
@@ -202,7 +217,7 @@ impl ScytheOverlayApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    match self.active_settings_tab {
+                    match tab {
                         SettingsTab::Replay => self.render_tab_replay(ui, accent),
                         SettingsTab::Record => self.render_tab_record(ui, accent),
                         SettingsTab::Livestream => self.render_tab_livestream(ui, accent),
@@ -211,5 +226,51 @@ impl ScytheOverlayApp {
                     }
                 });
         });
+    }
+}
+
+impl ScytheOverlayApp {
+    /// A folder setting: type a path, browse for one, or open it.
+    fn folder_setting(&mut self, ui: &mut egui::Ui, label: &str, target: FolderTarget, accent: Color32) {
+        field_label(ui, label);
+        ui.add_space(4.0);
+        let folder = target.setting(&mut self.draft);
+        match folder_row(ui, folder, accent) {
+            Some(FolderRow::Browse) => {
+                let current = folder.clone();
+                self.folder_dialog_open = true;
+                self.effects.run(Effect::PickFolder { current, target });
+            }
+            Some(FolderRow::Open) => {
+                let path = ScytheConfig::expand_tilde(folder);
+                self.effects.run(Effect::OpenFolder(path));
+            }
+            None => {}
+        }
+    }
+
+    fn frame_rate_setting(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        labelled(ui, "Frame rate:", |ui| FRAME_RATE.show(ui, &mut self.draft.fps, accent));
+    }
+
+    fn bitrate_setting(&mut self, ui: &mut egui::Ui, step: u32, accent: Color32) {
+        labelled(ui, "Video bitrate:", |ui| {
+            let before = bitrate_mbps(&self.draft);
+            let mut mbps = before;
+            NumberField { step, ..BITRATE }.show(ui, &mut mbps, accent);
+            if mbps != before {
+                self.draft.record_bitrate_kbps = mbps * 1000;
+                self.draft.replay_bitrate_kbps = mbps * 1000;
+            }
+        });
+    }
+
+    /// What files are written as, from the codecs chosen.
+    fn output_label(&self) -> String {
+        format!(
+            "MP4, {} video, {} audio",
+            video_codec_label(&self.draft.video_codec),
+            if self.draft.audio_codec == "aac" { "AAC" } else { "Opus" }
+        )
     }
 }

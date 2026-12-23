@@ -1290,6 +1290,11 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                                         let _ = m.finalize();
                                     }
                                     let _ = stream_sender.take();
+                                    // The restarted daemon does not know which keys
+                                    // this one had bound.
+                                    if hotkeys_changed(&config, &new_config) {
+                                        crate::hyprland_binds::unregister_hyprland_binds(&config);
+                                    }
                                     #[cfg(unix)]
                                     {
                                         if let Ok(status) = std::process::Command::new("systemctl")
@@ -1312,7 +1317,12 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                                     std::thread::sleep(std::time::Duration::from_millis(150));
                                     std::process::exit(0);
                                 }
-                                let rebind_needed = hotkeys_changed(&config, &new_config);
+                                if hotkeys_changed(&config, &new_config) {
+                                    // Dozens of hyprctl calls; off the recorder thread so
+                                    // encoding does not stall while they run.
+                                    let (old, new) = (config.clone(), new_config.clone());
+                                    std::thread::spawn(move || crate::hyprland_binds::rebind_hyprland(&old, &new));
+                                }
                                 config = new_config;
                                 replay_effective = effective_replay_active(&config);
                                 replay_state_clone.store(replay_effective, Ordering::SeqCst);
@@ -1328,11 +1338,6 @@ async fn run_daemon_async() -> Result<(), Box<dyn std::error::Error + Send + Syn
                                     println!("Replay buffer resized to {} packets.", new_capacity);
                                     #[cfg(target_os = "linux")]
                                     unsafe { libc::malloc_trim(0); }
-                                }
-                                if rebind_needed {
-                                    // About 32 hyprctl calls; off the recorder thread so
-                                    // encoding does not stall while they run.
-                                    crate::hyprland_binds::register_hyprland_binds_async(&config);
                                 }
                                 audio_capture = match crate::capture::audio::AudioCapture::new_with_device_mode_volumes_and_levels(
                                     audio_tx_clone.clone(),

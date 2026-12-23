@@ -1,57 +1,49 @@
 //! The window offering, running and finishing an update.
 
 use super::*;
+use crate::updater::UpdateStatus;
+
+/// Whether an update status is worth a window. Dismissing hides an offer
+/// and a finished update, never one that is being installed.
+pub(crate) fn update_needs_popup(status: &UpdateStatus, dismissed: bool, do_not_ask: bool) -> bool {
+    match status {
+        UpdateStatus::Available(_) => !dismissed && !do_not_ask,
+        UpdateStatus::Updating { .. } => true,
+        UpdateStatus::Updated { .. } => !dismissed,
+        _ => false,
+    }
+}
 
 impl ScytheOverlayApp {
-    pub(crate) fn render_update_popup(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let cur = self.update_status.lock().ok().map(|g| g.clone()).unwrap_or_default();
-        let (should_render, title, version_badge, body_lines, show_do_not_ask) = match &cur {
-            crate::updater::UpdateStatus::Available(info) => {
-                if self.update_dismissed || self.config.do_not_ask_updates {
-                    (false, "", "", vec![], false)
-                } else {
-                    (
-                        true,
-                        "Update Available",
-                        info.version.as_str(),
-                        vec![
-                            format!("A new version of Scythe is available (v{}). Installed: v{}.", info.version, self.app_version),
-                            "Would you like to download and install the update locally?".to_string(),
-                        ],
-                        true,
-                    )
-                }
-            }
-            crate::updater::UpdateStatus::Updating { version, progress } => {
-                (
-                    true,
-                    "Updating Scythe...",
-                    version.as_str(),
-                    vec![
-                        format!("Downloading and applying update v{}...", version),
-                        progress.clone(),
-                    ],
-                    false,
-                )
-            }
-            crate::updater::UpdateStatus::Updated { version, message } => {
-                (
-                    true,
-                    "Update Complete!",
-                    version.as_str(),
-                    vec![
-                        format!("Scythe has been updated to v{}.", version),
-                        message.clone(),
-                    ],
-                    false,
-                )
-            }
-            _ => (false, "", "", vec![], false),
-        };
+    /// The update status, when its window is showing.
+    pub(crate) fn update_popup(&self) -> Option<UpdateStatus> {
+        let status = self.update_status.lock().ok()?.clone();
+        update_needs_popup(&status, self.update_dismissed, self.config.do_not_ask_updates).then_some(status)
+    }
 
-        if !should_render {
-            return;
-        }
+    pub(crate) fn render_update_popup(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let Some(status) = self.update_popup() else { return };
+        let (title, version, body_lines) = match &status {
+            UpdateStatus::Available(info) => (
+                "Update Available",
+                info.version.as_str(),
+                [
+                    format!("A new version of Scythe is available (v{}). Installed: v{}.", info.version, self.app_version),
+                    "Would you like to download and install the update locally?".to_string(),
+                ],
+            ),
+            UpdateStatus::Updating { version, progress } => (
+                "Updating Scythe...",
+                version.as_str(),
+                [format!("Downloading and applying update v{}...", version), progress.clone()],
+            ),
+            UpdateStatus::Updated { version, message } => (
+                "Update Complete!",
+                version.as_str(),
+                [format!("Scythe has been updated to v{}.", version), message.clone()],
+            ),
+            _ => return,
+        };
 
         let screen_rect = ctx.screen_rect();
         let modal_w = 480.0_f32;
@@ -96,9 +88,9 @@ impl ScytheOverlayApp {
                     .strong()
                     .color(Color32::WHITE),
             );
-            if !version_badge.is_empty() {
+            if !version.is_empty() {
                 ui.add_space(8.0);
-                let badge_text = format!("v{}", version_badge);
+                let badge_text = format!("v{}", version);
                 let badge_bg = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 35);
                 let badge_stroke = Stroke::new(1.0_f32, accent);
                 let galley = ui.painter().layout_no_wrap(
@@ -124,25 +116,21 @@ impl ScytheOverlayApp {
         child_ui.add_space(14.0);
 
         // Body lines
-        if let Some(first) = body_lines.first() {
-            child_ui.label(
-                egui::RichText::new(first)
-                    .size(12.0)
-                    .color(Color32::from_rgb(220, 225, 235)),
-            );
-        }
-        if let Some(second) = body_lines.get(1) {
-            child_ui.add_space(2.0);
-            child_ui.label(
-                egui::RichText::new(second)
-                    .size(11.5)
-                    .color(Color32::from_rgb(155, 160, 170)),
-            );
-        }
+        child_ui.label(
+            egui::RichText::new(&body_lines[0])
+                .size(12.0)
+                .color(Color32::from_rgb(220, 225, 235)),
+        );
+        child_ui.add_space(2.0);
+        child_ui.label(
+            egui::RichText::new(&body_lines[1])
+                .size(11.5)
+                .color(Color32::from_rgb(155, 160, 170)),
+        );
 
         child_ui.add_space(12.0);
 
-        if show_do_not_ask {
+        if matches!(status, UpdateStatus::Available(_)) {
             child_ui.checkbox(
                 &mut self.popup_do_not_ask,
                 egui::RichText::new("Do not ask next time")
@@ -155,37 +143,32 @@ impl ScytheOverlayApp {
         // Action buttons based on current state
         child_ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                match &cur {
-                    crate::updater::UpdateStatus::Available(info) => {
-                        if squared_button_sized(ui, "Update Now", true, accent, Some(egui::vec2(100.0, 28.0))) {
-                            if self.popup_do_not_ask {
-                                self.config.do_not_ask_updates = true;
-                                let _ = self.config.save();
-                            }
-                            crate::updater::spawn_auto_update(info.clone(), self.update_status.clone());
-                            self.show_hud_notification("UPDATER", "Downloading and applying update locally...", crate::overlay::ToastIcon::Info);
-                        }
-
+                match &status {
+                    UpdateStatus::Available(info) => {
+                        let update = squared_button_sized(ui, "Update Now", true, accent, Some(egui::vec2(100.0, 28.0)));
                         ui.add_space(10.0);
-
-                        if squared_button_sized(ui, "Later", false, accent, Some(egui::vec2(70.0, 28.0))) {
-                            if self.popup_do_not_ask {
-                                self.config.do_not_ask_updates = true;
-                                let _ = self.config.save();
-                            }
+                        let later = squared_button_sized(ui, "Later", false, accent, Some(egui::vec2(70.0, 28.0)));
+                        if (update || later) && self.popup_do_not_ask {
+                            self.change_config(|config| config.do_not_ask_updates = true);
+                        }
+                        if update {
+                            self.effects.run(Effect::InstallUpdate(Box::new(info.clone())));
+                            self.show_hud_notification("UPDATER", "Downloading and applying update locally...", ToastIcon::Info);
+                        }
+                        if later {
                             self.update_dismissed = true;
                         }
                     }
-                    crate::updater::UpdateStatus::Updating { .. } => {
+                    UpdateStatus::Updating { .. } => {
                         ui.label(
                             egui::RichText::new("Please wait while update completes...")
                                 .size(11.5)
                                 .color(Color32::from_rgb(96, 165, 250)),
                         );
                     }
-                    crate::updater::UpdateStatus::Updated { .. } => {
+                    UpdateStatus::Updated { .. } => {
                         if squared_button_sized(ui, "Restart Now", true, accent, Some(egui::vec2(110.0, 28.0))) {
-                            crate::updater::restart_application();
+                            self.effects.run(Effect::Restart);
                         }
                         ui.add_space(10.0);
                         if squared_button_sized(ui, "Close", false, accent, Some(egui::vec2(70.0, 28.0))) {

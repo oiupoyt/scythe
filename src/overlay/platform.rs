@@ -2,7 +2,7 @@
 
 use super::*;
 
-// Cross-platform helper to reveal or open directories
+/// Opens a folder, or the folder a file is in with the file selected.
 pub(crate) fn open_folder(path: &std::path::Path) {
     let p = path.to_path_buf();
     std::thread::spawn(move || {
@@ -44,124 +44,118 @@ pub enum FolderTarget {
     Screenshot,
 }
 
-/// The folder settings a picker can change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PickedDirs {
-    pub(crate) output: String,
-    pub(crate) screenshot: String,
+impl FolderTarget {
+    /// The setting that holds this folder.
+    pub(crate) fn setting(self, config: &mut ScytheConfig) -> &mut String {
+        match self {
+            Self::Recording => &mut config.output_directory,
+            Self::Screenshot => &mut config.screenshot_directory,
+        }
+    }
 }
 
-/// Applies a folder picker result. Returns true if anything changed.
-pub(crate) fn apply_folder_pick(dirs: &mut PickedDirs, target: FolderTarget, picked: String) -> bool {
-    if picked.is_empty() {
-        return false;
+const PICKER_TITLE: &str = "Select a folder for Scythe";
+
+/// Shows the system's folder dialog and waits for it. None if it was
+/// cancelled.
+#[cfg(target_os = "windows")]
+pub(crate) fn pick_folder(current: &str) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if let Ok(dialog) = unsafe { CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) } {
+        unsafe {
+            let _ = dialog.SetTitle(&windows::core::HSTRING::from(PICKER_TITLE));
+            if dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).is_ok()
+                && dialog.Show(None).is_ok()
+                && let Ok(item) = dialog.GetResult()
+                && let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH)
+            {
+                let folder = name.to_string().unwrap_or_default();
+                if !folder.is_empty() {
+                    return Some(folder);
+                }
+            }
+        }
     }
-    match target {
-        FolderTarget::Recording => dirs.output = picked,
-        FolderTarget::Screenshot => dirs.screenshot = picked,
-    }
-    true
+
+    // Fallback to PowerShell if the COM dialog is unavailable.
+    let start = current.replace('/', "\\").replace('\'', "''");
+    let script = format!(
+        "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; \
+         $f = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $f.Description = '{}'; \
+         $f.UseDescriptionForTitle = $true; \
+         if (Test-Path '{}') {{ $f.SelectedPath = '{}' }}; \
+         if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $f.SelectedPath }}",
+        PICKER_TITLE, start, start
+    );
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-STA", "-Command", &script]);
+    picked_folder(crate::platform::no_window(&mut cmd))
 }
 
-/// Opens the system's folder dialog and sends back what was picked.
-pub(crate) fn pick_folder(current_dir: &str, target: FolderTarget, tx: Sender<(FolderTarget, String)>, is_active: Arc<AtomicBool>) {
-    is_active.store(true, Ordering::SeqCst);
-    let cur = current_dir.to_string();
-    let flag = is_active.clone();
-    std::thread::spawn(move || {
+/// Shows the system's folder dialog and waits for it. None if it was
+/// cancelled.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn pick_folder(current: &str) -> Option<String> {
+    // Hyprland would tile the dialog behind the overlay.
+    for window in [format!("title = \"{}\"", PICKER_TITLE), "class = \"org.kde.kdialog\"".into(), "class = \"kdialog\"".into()] {
+        let rule = format!("hl.window_rule({{ match = {{ {} }}, float = true, pin = true, stay_focused = true, center = true }})", window);
+        let _ = std::process::Command::new("hyprctl").args(["eval", &rule]).output();
+    }
+
+    let mut kdialog = std::process::Command::new("kdialog");
+    kdialog.args(["--title", PICKER_TITLE, "--getexistingdirectory", current]);
+    let mut zenity = std::process::Command::new("zenity");
+    zenity.args(["--title", PICKER_TITLE, "--file-selection", "--directory", &format!("--filename={}", current)]);
+    for dialog in [&mut kdialog, &mut zenity] {
+        // Only a dialog that could not open falls through to the next.
+        // Cancelling, which both report as 1, must not open another.
+        if let Ok(out) = dialog.output()
+            && matches!(out.status.code(), Some(0 | 1))
+        {
+            return non_empty(&out.stdout);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn picked_folder(dialog: &mut std::process::Command) -> Option<String> {
+    dialog.output().ok().and_then(|out| non_empty(&out.stdout))
+}
+
+fn non_empty(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Plays a short sound, to check that system audio is picked up.
+pub(crate) fn play_chime() {
+    std::thread::spawn(|| {
+        #[cfg(target_os = "linux")]
+        {
+            let sounds = ["audio-channel-front-center.oga", "complete.oga", "bell.oga"];
+            let sound = sounds
+                .iter()
+                .map(|name| std::path::Path::new("/usr/share/sounds/freedesktop/stereo").join(name))
+                .find(|path| path.exists());
+            if let Some(path) = sound {
+                let _ = std::process::Command::new("paplay").arg(path).status();
+            }
+        }
         #[cfg(target_os = "windows")]
         {
-            use windows::Win32::System::Com::{CoInitializeEx, CoCreateInstance, COINIT_APARTMENTTHREADED, CLSCTX_INPROC_SERVER};
-            use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
-
-            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            let mut picked = None;
-
-            if let Ok(dialog) = unsafe { CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) } {
-                unsafe {
-                    let _ = dialog.SetTitle(windows::core::w!("Select Recordings Directory"));
-                    if dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).is_ok()
-                        && dialog.Show(None).is_ok()
-                        && let Ok(item) = dialog.GetResult()
-                        && let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) {
-                            let s = name.to_string().unwrap_or_default();
-                            if !s.is_empty() {
-                                picked = Some(s);
-                            }
-                        }
-                }
-            }
-
-            if let Some(sel) = picked {
-                let _ = tx.send((target, sel));
-                flag.store(false, Ordering::SeqCst);
-                return;
-            }
-
-            // Fallback to PowerShell if COM dialog is unavailable
-            let clean_cur = cur.replace('/', "\\").replace('\'', "''");
-            let script = format!(
-                "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; \
-                 $f = New-Object System.Windows.Forms.FolderBrowserDialog; \
-                 $f.Description = 'Select Recordings Directory'; \
-                 $f.UseDescriptionForTitle = $true; \
-                 if (Test-Path '{}') {{ $f.SelectedPath = '{}' }}; \
-                 if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $f.SelectedPath }}",
-                clean_cur, clean_cur
-            );
-            let mut cmd = std::process::Command::new("powershell.exe");
-            cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-STA", "-Command", &script]);
-            crate::platform::no_window(&mut cmd);
-            if let Ok(out) = cmd.output() {
-                let sel = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !sel.is_empty() {
-                    let _ = tx.send((target, sel));
-                }
-            }
-            flag.store(false, Ordering::SeqCst);
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", "[console]::beep(880, 250)"]);
+            let _ = crate::platform::no_window(&mut cmd).status();
         }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            // Dynamically ensure Hyprland floats, pins, and focuses the folder picker dialog on top
-            let _ = std::process::Command::new("hyprctl")
-                .args(["eval", r#"hl.window_rule({ match = { title = "Select Recordings Directory" }, float = true, pin = true, stay_focused = true, center = true })"#])
-                .output();
-            let _ = std::process::Command::new("hyprctl")
-                .args(["eval", r#"hl.window_rule({ match = { class = "org.kde.kdialog" }, float = true, pin = true, stay_focused = true, center = true })"#])
-                .output();
-            let _ = std::process::Command::new("hyprctl")
-                .args(["eval", r#"hl.window_rule({ match = { class = "kdialog" }, float = true, pin = true, stay_focused = true, center = true })"#])
-                .output();
-
-            if let Ok(out) = std::process::Command::new("kdialog")
-                .args(["--title", "Select Recordings Directory", "--getexistingdirectory", &cur])
-                .output()
-            {
-                let sel = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !sel.is_empty() {
-                    let _ = tx.send((target, sel));
-                    flag.store(false, Ordering::SeqCst);
-                    return;
-                }
-            }
-            if let Ok(out) = std::process::Command::new("zenity")
-                .args(["--title=Select Recordings Directory", "--file-selection", "--directory", &format!("--filename={}", cur)])
-                .output()
-            {
-                let sel = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !sel.is_empty() {
-                    let _ = tx.send((target, sel));
-                    flag.store(false, Ordering::SeqCst);
-                    return;
-                }
-            }
-        }
-
-        flag.store(false, Ordering::SeqCst);
     });
 }
 
+/// Starts the recorder. A second one exits by itself.
 pub(crate) fn spawn_daemon_process() {
     let mut cmd = crate::platform::self_command();
     cmd.arg("daemon");
@@ -171,13 +165,6 @@ pub(crate) fn spawn_daemon_process() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-}
-
-// Asynchronous daemon command dispatcher to avoid blocking the egui render loop
-pub(crate) fn async_send_command(cmd: Command) {
-    std::thread::spawn(move || {
-        let _ = ipc::send_command(cmd);
-    });
 }
 
 #[cfg(target_os = "windows")]

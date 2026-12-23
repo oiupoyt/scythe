@@ -121,7 +121,7 @@ pub fn register_hyprland_binds(config: &ScytheConfig) {
             .args(["eval", r#"hl.window_rule({ match = { class = "^(scythe-toast)$" }, float = true, pin = true, move = {"(monitor_w-340)", "16"}, no_anim = true, border = false, shadow = false, rounding = 0 })"#])
             .output();
         let _ = Command::new("hyprctl")
-            .args(["eval", r#"hl.window_rule({ match = { title = "Select Recordings Directory" }, float = true, pin = true, stay_focused = true, center = true })"#])
+            .args(["eval", r#"hl.window_rule({ match = { title = "Select a folder for Scythe" }, float = true, pin = true, stay_focused = true, center = true })"#])
             .output();
         let _ = Command::new("hyprctl")
             .args(["eval", r#"hl.window_rule({ match = { class = "kdialog" }, float = true, pin = true, stay_focused = true, center = true })"#])
@@ -140,10 +140,10 @@ pub fn register_hyprland_binds(config: &ScytheConfig) {
         "noshadow, class:^(scythe-overlay)$",
         "rounding 0, class:^(scythe-overlay)$",
         "stayfocused, class:^(scythe-overlay)$",
-        "float, title:^(Select Recordings Directory)$",
-        "pin, title:^(Select Recordings Directory)$",
-        "stayfocused, title:^(Select Recordings Directory)$",
-        "center, title:^(Select Recordings Directory)$",
+        "float, title:^(Select a folder for Scythe)$",
+        "pin, title:^(Select a folder for Scythe)$",
+        "stayfocused, title:^(Select a folder for Scythe)$",
+        "center, title:^(Select a folder for Scythe)$",
         "float, class:^(kdialog)$",
         "pin, class:^(kdialog)$",
         "stayfocused, class:^(kdialog)$",
@@ -209,28 +209,21 @@ pub fn register_hyprland_binds(config: &ScytheConfig) {
     }
 }
 
+/// Unbinds the hotkeys `new` no longer uses, then binds the ones it does.
+/// The daemon alone does this: with the overlay binding too, a key could
+/// end up unbound, or bound twice.
 #[cfg(unix)]
-pub fn register_hyprland_binds_async(config: &ScytheConfig) {
-    let cfg = config.clone();
-    std::thread::spawn(move || {
-        register_hyprland_binds(&cfg);
-    });
-}
-
-#[cfg(unix)]
-pub fn unbind_hotkey_async(hotkey: &str) {
-    let hk = hotkey.to_string();
-    std::thread::spawn(move || {
-        unbind_hotkey(&hk);
-    });
+pub fn rebind_hyprland(old: &ScytheConfig, new: &ScytheConfig) {
+    for hotkey in stale_hotkeys(old, new) {
+        unbind_hotkey(hotkey);
+    }
+    register_hyprland_binds(new);
 }
 
 #[cfg(not(unix))]
 pub fn register_hyprland_binds(_config: &ScytheConfig) {}
 #[cfg(not(unix))]
-pub fn register_hyprland_binds_async(_config: &ScytheConfig) {}
-#[cfg(not(unix))]
-pub fn unbind_hotkey_async(_hotkey: &str) {}
+pub fn rebind_hyprland(_old: &ScytheConfig, _new: &ScytheConfig) {}
 
 #[cfg(unix)]
 /// Unbind a specific hotkey combo from running Hyprland
@@ -277,8 +270,9 @@ pub fn unregister_hyprland_binds(config: &ScytheConfig) {
 
 /// Hotkeys bound for `old` that `new` no longer uses.
 #[cfg(unix)]
-fn stale_hotkeys<'a>(_old: &'a ScytheConfig, _new: &ScytheConfig) -> Vec<&'a String> {
-    Vec::new()
+fn stale_hotkeys<'a>(old: &'a ScytheConfig, new: &ScytheConfig) -> Vec<&'a String> {
+    let still_used = bound_hotkeys(new);
+    bound_hotkeys(old).into_iter().filter(|hotkey| !still_used.contains(hotkey)).collect()
 }
 
 /// The hotkeys register_hyprland_binds binds.
@@ -349,10 +343,6 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
-    /// Every hotkey that register_hyprland_binds binds must be unbound on
-    /// shutdown. Pause, screenshot, mute-mic and mute-sys were left bound,
-    /// so after `scythe --quit` pressing the pause key respawned the daemon
-    /// and started a recording.
     /// The daemon bound the new keys and left the old ones, so both opened
     /// the overlay until the overlay's own unbinding won the race.
     #[test]
@@ -364,6 +354,11 @@ mod tests {
         assert!(stale_hotkeys(&old, &old.clone()).is_empty());
     }
 
+    #[cfg(unix)]
+    /// Every hotkey that register_hyprland_binds binds must be unbound on
+    /// shutdown. Pause, screenshot, mute-mic and mute-sys were left bound,
+    /// so after `scythe --quit` pressing the pause key respawned the daemon
+    /// and started a recording.
     #[test]
     fn test_shutdown_unbinds_every_registered_hotkey() {
         let cfg = ScytheConfig::default();

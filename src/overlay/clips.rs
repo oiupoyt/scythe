@@ -38,6 +38,8 @@ pub(crate) fn trim_clip(
 
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args([
+        "-v", "error",
+        "-nostdin",
         "-y",
         "-ss", &format!("{:.2}", start_sec),
         "-to", &format!("{:.2}", end_sec),
@@ -131,7 +133,7 @@ pub(crate) fn scan_recordings(dir_str: &str) -> Vec<VideoClipInfo> {
 }
 
 impl ScytheOverlayApp {
-    pub(crate) fn render_gallery_view(&mut self, _ctx: &egui::Context, ui: &mut egui::Ui) {
+    pub(crate) fn render_gallery_view(&mut self, ui: &mut egui::Ui) {
         let accent = self.accent_color();
         let modal = modal_rect_for(Vec2::new(ui.available_width(), ui.available_height()));
         self.panel_rect = modal;
@@ -148,17 +150,17 @@ impl ScytheOverlayApp {
                 ui.label(egui::RichText::new("Clips").size(15.0).strong().color(Color32::WHITE));
                 ui.add_space(8.0);
                 ui.label(
-                    egui::RichText::new(format!("{} in {}", self.clips.len(), folder_label(&self.output_dir)))
+                    egui::RichText::new(format!("{} in {}", self.clips.len(), folder_label(&self.config.output_directory)))
                         .size(11.5)
                         .color(theme::TEXT_FAINT),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button(ui, "Refresh", false, accent) {
-                        self.refresh_clips();
+                        self.list_clips();
                     }
                     ui.add_space(4.0);
                     if squared_button(ui, "Open folder", false, accent) {
-                        open_folder(&ScytheConfig::expand_tilde(&self.output_dir));
+                        self.effects.run(Effect::OpenFolder(ScytheConfig::expand_tilde(&self.config.output_directory)));
                     }
                 });
             });
@@ -166,7 +168,7 @@ impl ScytheOverlayApp {
 
         // What the last trim or delete did.
         let mut body_top = header.bottom() + 10.0;
-        if let Some((msg, at)) = &self.trim_status_msg
+        if let Some((msg, at)) = &self.clips_notice
             && at.elapsed() < Duration::from_secs(4) {
                 let line = egui::Rect::from_min_size(egui::pos2(inner.left(), body_top), egui::vec2(inner.width(), 28.0));
                 let painter = ui.painter();
@@ -188,7 +190,7 @@ impl ScytheOverlayApp {
         let detail_rect = egui::Rect::from_min_max(egui::pos2(list_rect.right() + 16.0, body_top), inner.max);
 
         // Left: every clip in the folder, newest first.
-        let mut clicked_clip: Option<usize> = None;
+        let mut clicked_clip: Option<PathBuf> = None;
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list_rect), |ui| {
             if self.clips.is_empty() {
                 ui.add_space(8.0);
@@ -211,13 +213,14 @@ impl ScytheOverlayApp {
                 .id_salt("gallery_clips_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (idx, clip) in self.clips.iter().enumerate() {
+                    for clip in &self.clips {
                         let (row, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::click());
-                        let selected = self.selected_clip_idx == Some(idx);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::SelectableLabel, true, &clip.filename));
+                        let selected = self.selected_clip.as_ref() == Some(&clip.path);
                         let painter = ui.painter();
                         let fill = if selected {
                             Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 40)
-                        } else if resp.hovered() {
+                        } else if is_highlighted(&resp) {
                             theme::ROW_HOVER
                         } else {
                             theme::ROW
@@ -249,23 +252,24 @@ impl ScytheOverlayApp {
                             Color32::WHITE,
                         );
                         if resp.clicked() {
-                            clicked_clip = Some(idx);
+                            clicked_clip = Some(clip.path.clone());
                         }
                         ui.add_space(4.0);
                     }
                 });
         });
-        if let Some(idx) = clicked_clip {
-            self.selected_clip_idx = Some(idx);
+        if let Some(path) = clicked_clip {
             self.delete_armed = false;
-            let dur = probe_duration_sec(&self.clips[idx].path);
-            self.clip_duration_sec = dur;
+            // Until ffprobe answers, the trimmer offers the first 30 s.
+            self.clip_duration_sec = 0.0;
             self.trim_start_sec = 0.0;
-            self.trim_end_sec = if dur > 0.0 { dur } else { 30.0 };
+            self.trim_end_sec = 30.0;
+            self.selected_clip = Some(path.clone());
+            self.effects.run(Effect::ProbeClip(path));
         }
 
         // Right: the selected clip.
-        let selected = self.selected_clip_idx.and_then(|i| self.clips.get(i).cloned());
+        let selected = self.clips.iter().find(|clip| self.selected_clip.as_ref() == Some(&clip.path)).cloned();
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(detail_rect), |ui| {
             ui.set_width(detail_rect.width());
             let Some(clip) = selected else {
@@ -290,10 +294,10 @@ impl ScytheOverlayApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if squared_button_sized(ui, "Play", true, accent, Some(egui::vec2(84.0, 28.0))) {
-                        play_clip(&clip.path);
+                        self.effects.run(Effect::PlayClip(clip.path.clone()));
                     }
                     if squared_button_sized(ui, "Show in folder", false, accent, Some(egui::vec2(120.0, 28.0))) {
-                        open_folder(&clip.path);
+                        self.effects.run(Effect::OpenFolder(clip.path.clone()));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Deleting takes two presses of the same button.
@@ -306,11 +310,9 @@ impl ScytheOverlayApp {
                             .min_size(egui::vec2(if self.delete_armed { 130.0 } else { 84.0 }, 28.0));
                         if ui.add(delete).clicked() {
                             if self.delete_armed {
-                                let _ = std::fs::remove_file(&clip.path);
-                                self.trim_status_msg = Some((format!("Deleted {}", clip.filename), Instant::now()));
-                                self.selected_clip_idx = None;
+                                self.effects.run(Effect::DeleteClip(clip.path.clone()));
+                                self.selected_clip = None;
                                 self.delete_armed = false;
-                                self.refresh_clips();
                             } else {
                                 self.delete_armed = true;
                             }
@@ -354,21 +356,18 @@ impl ScytheOverlayApp {
                 );
                 ui.add_space(8.0);
                 let full_width = ui.available_width();
-                let save = egui::Button::new(egui::RichText::new("Save trimmed copy").size(11.5).strong().color(text_on(accent)))
+                let label = if self.trimming { "Saving..." } else { "Save trimmed copy" };
+                let save = egui::Button::new(egui::RichText::new(label).size(11.5).strong().color(text_on(accent)))
                     .fill(accent)
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::ZERO);
-                if ui.add_sized([full_width, 30.0], save).clicked() {
-                    match trim_clip(&clip.path, self.trim_start_sec, self.trim_end_sec) {
-                        Ok(out) => {
-                            let fname = out.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            self.trim_status_msg = Some((format!("Saved {}", fname), Instant::now()));
-                            self.refresh_clips();
-                        }
-                        Err(e) => {
-                            self.trim_status_msg = Some((format!("Trim failed: {}", e), Instant::now()));
-                        }
-                    }
+                if ui.add_sized([full_width, 30.0], save).clicked() && !self.trimming {
+                    self.trimming = true;
+                    self.effects.run(Effect::TrimClip {
+                        path: clip.path.clone(),
+                        start: self.trim_start_sec,
+                        end: self.trim_end_sec,
+                    });
                 }
             });
         });

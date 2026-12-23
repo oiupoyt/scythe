@@ -199,8 +199,11 @@ impl Default for ScytheConfig {
 pub struct ConfigPatch(serde_json::Map<String, serde_json::Value>);
 
 impl ConfigPatch {
-    pub fn between(_old: &ScytheConfig, _new: &ScytheConfig) -> Self {
-        Self::default()
+    pub fn between(old: &ScytheConfig, new: &ScytheConfig) -> Self {
+        let (Some(old), Some(new)) = (as_fields(old), as_fields(new)) else {
+            return Self::default();
+        };
+        Self(new.into_iter().filter(|(name, value)| old.get(name) != Some(value)).collect())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -213,7 +216,18 @@ impl ConfigPatch {
     }
 
     pub fn apply_to(&self, config: &ScytheConfig) -> ScytheConfig {
-        config.clone()
+        let Some(mut fields) = as_fields(config) else {
+            return config.clone();
+        };
+        fields.extend(self.0.clone());
+        serde_json::from_value(serde_json::Value::Object(fields)).unwrap_or_else(|_| config.clone())
+    }
+}
+
+fn as_fields(config: &ScytheConfig) -> Option<serde_json::Map<String, serde_json::Value>> {
+    match serde_json::to_value(config) {
+        Ok(serde_json::Value::Object(fields)) => Some(fields),
+        _ => None,
     }
 }
 
@@ -324,7 +338,17 @@ impl ScytheConfig {
     }
 
     fn update_file(path: &std::path::Path, patch: &ConfigPatch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let config = patch.apply_to(&Self::read_primary(path).unwrap_or_default());
+        let current = match Self::read_primary(path) {
+            Some(config) => config,
+            None if path.exists() => {
+                return Err(format!("{} has an error in it. Fix or delete it first.", path.display()).into());
+            }
+            None => Self::default(),
+        };
+        let config = patch.apply_to(&current);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
         write_config_file(path, &serde_json::to_string_pretty(&config)?)?;
         Ok(config)
     }

@@ -14,6 +14,55 @@ pub enum KeybindAction {
     MuteSystem,
 }
 
+impl KeybindAction {
+    /// Every action, in the order Settings lists them.
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Menu,
+        Self::SaveReplay,
+        Self::ToggleRecord,
+        Self::PauseRecord,
+        Self::Screenshot,
+        Self::ToggleCursor,
+        Self::MuteMic,
+        Self::MuteSystem,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Menu => "Menu Overlay",
+            Self::SaveReplay => "Save Instant Replay",
+            Self::ToggleRecord => "Start / Stop Record",
+            Self::PauseRecord => "Start / Stop Record (second key)",
+            Self::Screenshot => "Take Screenshot",
+            Self::ToggleCursor => "Toggle Mouse Cursor",
+            Self::MuteMic => "Mute / Unmute Microphone",
+            Self::MuteSystem => "Mute / Unmute System Audio",
+        }
+    }
+
+    /// The setting that holds this action's hotkey.
+    pub(crate) fn hotkey(self, config: &mut ScytheConfig) -> &mut String {
+        match self {
+            Self::Menu => &mut config.menu_hotkey,
+            Self::SaveReplay => &mut config.save_hotkey,
+            Self::ToggleRecord => &mut config.record_hotkey,
+            Self::PauseRecord => &mut config.pause_hotkey,
+            Self::Screenshot => &mut config.screenshot_hotkey,
+            Self::ToggleCursor => &mut config.cursor_hotkey,
+            Self::MuteMic => &mut config.mute_mic_hotkey,
+            Self::MuteSystem => &mut config.mute_sys_hotkey,
+        }
+    }
+}
+
+/// Puts every hotkey back to its default.
+pub(crate) fn reset_hotkeys(config: &mut ScytheConfig) {
+    let mut defaults = ScytheConfig::default();
+    for action in KeybindAction::ALL {
+        *action.hotkey(config) = std::mem::take(action.hotkey(&mut defaults));
+    }
+}
+
 pub(crate) fn format_egui_key(key: egui::Key) -> Option<String> {
     match key {
         egui::Key::Escape => None,

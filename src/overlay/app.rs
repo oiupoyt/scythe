@@ -1,6 +1,8 @@
 //! The overlay's state, its settings and its main loop.
 
 use super::*;
+use crate::config::ConfigPatch;
+use crate::updater::UpdateStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShadowPlayView {
@@ -9,460 +11,383 @@ pub enum ShadowPlayView {
     Gallery,
 }
 
+impl ShadowPlayView {
+    pub(crate) fn is_settings(self) -> bool {
+        matches!(self, Self::Settings(_))
+    }
+}
+
 pub struct ScytheOverlayApp {
+    /// The settings as they are in the config file.
     pub(crate) config: ScytheConfig,
+    /// What Settings shows and edits. Leaving Settings applies it.
+    pub(crate) draft: ScytheConfig,
     pub(crate) status: DaemonStatus,
     /// The version shown in Settings and the update popup.
     pub(crate) app_version: &'static str,
     /// When the recorder last answered, in seconds since the overlay opened.
     pub(crate) last_status_time: Option<f64>,
-    /// The Delete button in the clips window has been pressed once.
-    pub(crate) delete_armed: bool,
+    pub(crate) on_ac_power: bool,
+
     pub(crate) current_view: ShadowPlayView,
-    pub(crate) replay_dropdown_open: bool,
-    pub(crate) record_dropdown_open: bool,
-    pub(crate) stream_dropdown_open: bool,
-    pub(crate) stream_service_idx: usize,
-    pub(crate) stream_key: String,
-    pub(crate) stream_url: String,
+    /// The HUD card whose menu is open.
+    pub(crate) open_menu: Option<HudCard>,
+    /// The window or cards on screen; a click outside goes back.
+    pub(crate) panel_rect: egui::Rect,
     pub(crate) textures: Option<OverlayTextures>,
-    pub(crate) output_dir: String,
-    pub(crate) replay_sec: u32,
-    pub(crate) bitrate_mbps: u32,
-    pub(crate) target_fps: u32,
-    pub(crate) video_codec: String,
-    pub(crate) audio_mode_idx: usize,
-    pub(crate) show_cursor: bool,
-    pub(crate) mic_volume_pct: u32,
-    pub(crate) system_volume_pct: u32,
+    /// Whether the fonts in use are the monospace ones.
+    pub(crate) monospace_shown: bool,
+    pub(crate) window_prepared: bool,
+
     pub(crate) mic_vu: f32,
     pub(crate) sys_vu: f32,
-    pub(crate) selected_clip_idx: Option<usize>,
+    pub(crate) mic_test_active: bool,
+    pub(crate) sys_test_active: bool,
+    pub(crate) listening_keybind: Option<KeybindAction>,
+    pub(crate) folder_dialog_open: bool,
+
+    pub(crate) clips: Vec<VideoClipInfo>,
+    pub(crate) selected_clip: Option<PathBuf>,
+    /// 0 until ffprobe has answered.
+    pub(crate) clip_duration_sec: f32,
     pub(crate) trim_start_sec: f32,
     pub(crate) trim_end_sec: f32,
-    pub(crate) trim_status_msg: Option<(String, Instant)>,
-    pub(crate) clip_duration_sec: f32,
-    pub(crate) status_rx: Receiver<DaemonStatus>,
-    pub(crate) folder_tx: Sender<(FolderTarget, String)>,
-    pub(crate) folder_rx: Receiver<(FolderTarget, String)>,
-    pub(crate) folder_picking_active: Arc<AtomicBool>,
-    pub(crate) clips: Vec<VideoClipInfo>,
-    pub(crate) initial_pos_set: bool,
-    pub(crate) listening_keybind: Option<KeybindAction>,
-    pub(crate) fps_input_str: String,
-    pub(crate) bitrate_input_str: String,
-    pub(crate) replay_sec_input_str: String,
-    pub(crate) panel_rect: egui::Rect,
-    pub(crate) update_status: Arc<std::sync::Mutex<crate::updater::UpdateStatus>>,
+    pub(crate) trimming: bool,
+    /// What the last trim or delete did.
+    pub(crate) clips_notice: Option<(String, Instant)>,
+    /// The Delete button in the clips window has been pressed once.
+    pub(crate) delete_armed: bool,
+
+    pub(crate) update_status: Arc<std::sync::Mutex<UpdateStatus>>,
     pub(crate) update_dismissed: bool,
     pub(crate) popup_do_not_ask: bool,
-    pub(crate) auto_check_updates: bool,
-    pub(crate) autostart_replay: bool,
-    pub(crate) autostart_overlay: bool,
     pub(crate) hud_notification: Option<HudNotification>,
-    pub active_settings_tab: SettingsTab,
-    pub screenshot_dir: String,
-    pub screenshot_format: String,
-    pub screenshot_cursor: bool,
-    pub video_quality_mode: String,
-    pub color_range: String,
-    pub record_low_power: bool,
-    pub show_replay_notifications: bool,
-    pub restart_replay_on_save: bool,
-    pub autostart_power_only: bool,
-    pub screenshot_quality: u32,
-    pub screenshot_preset: String,
-    pub screenshot_resolution: String,
-    pub use_monospace_font: bool,
-    pub mic_test_active: bool,
-    pub sys_test_active: bool,
-}
 
-impl Default for ScytheOverlayApp {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub(crate) events: Receiver<Event>,
+    pub(crate) effects: Box<dyn Effects>,
 }
 
 impl ScytheOverlayApp {
+    /// The overlay as the user runs it, with its background threads.
     pub fn new() -> Self {
         let config = ScytheConfig::load();
-
-        let (status_tx, status_rx) = channel::<DaemonStatus>();
-        std::thread::spawn(move || {
-            loop {
-                if let Ok(s) = ipc::query_status() {
-                    let _ = status_tx.send(s);
-                }
-                std::thread::sleep(STATUS_POLL_INTERVAL);
-            }
-        });
-
-        let clips = scan_recordings(&config.output_directory);
-        let app = Self::from_config(config, status_rx, clips);
-        if app.auto_check_updates {
-            crate::updater::spawn_update_check(app.update_status.clone());
+        let (events_tx, events) = channel();
+        let update_status = Arc::new(std::sync::Mutex::new(UpdateStatus::Idle));
+        let mut effects = SystemEffects::new(events_tx.clone(), update_status.clone());
+        effects.run(Effect::ListClips(config.output_directory.clone()));
+        if config.auto_check_updates {
+            effects.run(Effect::CheckForUpdate);
         }
-        app
+        spawn_status_poller(events_tx);
+        Self::with(config, events, Box::new(effects), update_status)
     }
 
-    /// Builds the overlay state from a config, with no I/O: no config file
-    /// read, no status poller, no directory scan, no update check.
-    pub(crate) fn from_config(config: ScytheConfig, status_rx: Receiver<DaemonStatus>, clips: Vec<VideoClipInfo>) -> Self {
-        let replay_sec = config.replay_duration_sec;
-        let bitrate_mbps = (config.record_bitrate_kbps / 1000).max(1);
-        let target_fps = config.fps;
-        let output_dir = config.output_directory.clone();
-        let show_cursor = config.show_cursor;
-        let video_codec = config.video_codec.clone();
-        let mic_volume_pct = (config.mic_volume * 100.0).round().clamp(0.0, 200.0) as u32;
-        let system_volume_pct = (config.system_volume * 100.0).round().clamp(0.0, 200.0) as u32;
-        let audio_mode_idx = match config.audio_mode.as_str() {
-            "mic" => 1,
-            "both" => 2,
-            "muted" => 3,
-            _ => 0,
-        };
-
-        let stream_service_idx = match config.stream_service.as_str() {
-            "youtube" => 1,
-            "custom" => 2,
-            _ => 0,
-        };
-        let stream_key = config.stream_key.clone();
-        let stream_url = if config.stream_url.is_empty() {
-            "rtmp://live.twitch.tv/app/".to_string()
-        } else {
-            config.stream_url.clone()
-        };
-
-        let (folder_tx, folder_rx) = channel::<(FolderTarget, String)>();
-        let folder_picking_active = Arc::new(AtomicBool::new(false));
-        let fps_input_str = target_fps.to_string();
-        let bitrate_input_str = bitrate_mbps.to_string();
-        let replay_sec_input_str = replay_sec.to_string();
-
-        let auto_check_updates = config.auto_check_updates;
-        let autostart_replay = config.autostart_replay;
-        let autostart_overlay = config.autostart_overlay;
-        let screenshot_dir = config.screenshot_directory.clone();
-        let screenshot_format = config.screenshot_format.clone();
-        let screenshot_cursor = config.screenshot_cursor;
-        let video_quality_mode = config.video_quality_mode.clone();
-        let color_range = config.color_range.clone();
-        let record_low_power = config.record_low_power;
-        let show_replay_notifications = config.show_replay_notifications;
-
-        let restart_replay_on_save = config.restart_replay_on_save;
-        let autostart_power_only = config.autostart_power_only;
-        let screenshot_quality = config.screenshot_quality;
-        let screenshot_preset = config.screenshot_preset.clone();
-        let screenshot_resolution = config.screenshot_resolution.clone();
-        let use_monospace_font = config.use_monospace_font;
-
-        let update_status = Arc::new(std::sync::Mutex::new(crate::updater::UpdateStatus::Idle));
-
+    /// The overlay's state for a config. Does nothing outside its own state
+    /// except through `effects`.
+    pub(crate) fn with(
+        config: ScytheConfig,
+        events: Receiver<Event>,
+        effects: Box<dyn Effects>,
+        update_status: Arc<std::sync::Mutex<UpdateStatus>>,
+    ) -> Self {
         Self {
+            draft: config.clone(),
+            monospace_shown: config.use_monospace_font,
             config,
             status: DaemonStatus::default(),
             app_version: crate::updater::CURRENT_VERSION,
             last_status_time: None,
-            delete_armed: false,
+            on_ac_power: true,
             current_view: ShadowPlayView::MainHud,
-            replay_dropdown_open: false,
-            record_dropdown_open: false,
-            stream_dropdown_open: false,
-            stream_service_idx,
-            stream_key,
-            stream_url,
+            open_menu: None,
+            panel_rect: egui::Rect::NOTHING,
             textures: None,
-            output_dir,
-            replay_sec,
-            bitrate_mbps,
-            target_fps,
-            video_codec,
-            audio_mode_idx,
-            show_cursor,
-            mic_volume_pct,
-            system_volume_pct,
+            window_prepared: false,
             mic_vu: 0.0,
             sys_vu: 0.0,
-            selected_clip_idx: None,
+            mic_test_active: false,
+            sys_test_active: false,
+            listening_keybind: None,
+            folder_dialog_open: false,
+            clips: Vec::new(),
+            selected_clip: None,
+            clip_duration_sec: 0.0,
             trim_start_sec: 0.0,
             trim_end_sec: 30.0,
-            trim_status_msg: None,
-            clip_duration_sec: 0.0,
-            status_rx,
-            folder_tx,
-            folder_rx,
-            folder_picking_active,
-            clips,
-            initial_pos_set: false,
-            listening_keybind: None,
-            fps_input_str,
-            bitrate_input_str,
-            replay_sec_input_str,
-            panel_rect: egui::Rect::NOTHING,
+            trimming: false,
+            clips_notice: None,
+            delete_armed: false,
             update_status,
             update_dismissed: false,
             popup_do_not_ask: false,
-            auto_check_updates,
-            autostart_replay,
-            autostart_overlay,
             hud_notification: None,
-            active_settings_tab: SettingsTab::Replay,
-            screenshot_dir,
-            screenshot_format,
-            screenshot_cursor,
-            video_quality_mode,
-            color_range,
-            record_low_power,
-            show_replay_notifications,
-            restart_replay_on_save,
-            autostart_power_only,
-            screenshot_quality,
-            screenshot_preset,
-            screenshot_resolution,
-            use_monospace_font,
-            mic_test_active: false,
-            sys_test_active: false,
+            events,
+            effects,
         }
     }
 
-    pub fn save_and_apply_settings(&mut self) {
-        self.sync_settings_into_config();
-        let _ = self.config.save();
-        // The daemon re-registers Hyprland binds while handling this reload
-        // when a hotkey changed; running hyprctl here froze the overlay.
-        crate::config::ScytheConfig::notify_daemon_reload();
-    }
-
-    /// Copies the settings panel's buffered fields into `self.config`.
-    /// No I/O: saving and notifying the daemon is the caller's job.
-    pub(crate) fn sync_settings_into_config(&mut self) {
-        self.config.show_cursor = self.show_cursor;
-        self.config.fps = self.target_fps;
-        self.config.record_bitrate_kbps = self.bitrate_mbps * 1000;
-        self.config.replay_bitrate_kbps = self.bitrate_mbps * 1000;
-        self.config.video_codec = self.video_codec.clone();
-        self.config.replay_duration_sec = self.replay_sec;
-        self.config.output_directory = self.output_dir.clone();
-        self.config.mic_volume = self.mic_volume_pct as f32 / 100.0;
-        self.config.system_volume = self.system_volume_pct as f32 / 100.0;
-        self.config.audio_mode = match self.audio_mode_idx {
-            1 => "mic".to_string(),
-            2 => "both".to_string(),
-            3 => "muted".to_string(),
-            _ => "system".to_string(),
-        };
-        self.config.stream_service = match self.stream_service_idx {
-            1 => "youtube".to_string(),
-            2 => "custom".to_string(),
-            _ => "twitch".to_string(),
-        };
-        self.config.stream_url = self.stream_url.clone();
-        self.config.stream_key = self.stream_key.clone();
-        self.config.auto_check_updates = self.auto_check_updates;
-        self.config.autostart_replay = self.autostart_replay;
-        self.config.autostart_overlay = self.autostart_overlay;
-        self.config.autostart = self.autostart_replay;
-        self.config.screenshot_directory = self.screenshot_dir.clone();
-        self.config.screenshot_format = self.screenshot_format.clone();
-        self.config.screenshot_cursor = self.screenshot_cursor;
-        self.config.video_quality_mode = self.video_quality_mode.clone();
-        self.config.color_range = self.color_range.clone();
-        self.config.record_low_power = self.record_low_power;
-        self.config.show_replay_notifications = self.show_replay_notifications;
-        self.config.restart_replay_on_save = self.restart_replay_on_save;
-        self.config.autostart_power_only = self.autostart_power_only;
-        self.config.screenshot_quality = self.screenshot_quality;
-        self.config.screenshot_preset = self.screenshot_preset.clone();
-        self.config.screenshot_resolution = self.screenshot_resolution.clone();
-        self.config.use_monospace_font = self.use_monospace_font;
-    }
-
-    pub fn reset_settings_to_defaults(&mut self) {
-        let def = ScytheConfig::default();
-        self.target_fps = def.fps;
-        self.fps_input_str = def.fps.to_string();
-        self.bitrate_mbps = def.record_bitrate_kbps / 1000;
-        self.bitrate_input_str = self.bitrate_mbps.to_string();
-        self.replay_sec = def.replay_duration_sec;
-        self.replay_sec_input_str = def.replay_duration_sec.to_string();
-        self.video_codec = def.video_codec;
-        self.show_cursor = def.show_cursor;
-        self.mic_volume_pct = (def.mic_volume * 100.0) as u32;
-        self.system_volume_pct = (def.system_volume * 100.0) as u32;
-        self.autostart_replay = def.autostart_replay;
-        self.autostart_overlay = def.autostart_overlay;
-        self.stream_service_idx = 0;
-        self.stream_url = "rtmp://live.twitch.tv/app/".to_string();
-        self.stream_key.clear();
-        self.screenshot_dir = def.screenshot_directory;
-        self.screenshot_format = def.screenshot_format;
-        self.screenshot_cursor = def.screenshot_cursor;
-        self.video_quality_mode = def.video_quality_mode;
-        self.color_range = def.color_range;
-        self.record_low_power = def.record_low_power;
-        self.show_replay_notifications = def.show_replay_notifications;
-        self.restart_replay_on_save = def.restart_replay_on_save;
-        self.autostart_power_only = def.autostart_power_only;
-        self.screenshot_quality = def.screenshot_quality;
-        self.screenshot_preset = def.screenshot_preset;
-        self.screenshot_resolution = def.screenshot_resolution;
-        self.use_monospace_font = def.use_monospace_font;
-        self.show_hud_notification("DEFAULTS", "Settings restored to defaults", crate::overlay::ToastIcon::Info);
-    }
-
-    pub fn take_screenshot(&mut self) {
-        let dir = ScytheConfig::expand_tilde(&self.screenshot_dir);
-        let _ = std::fs::create_dir_all(&dir);
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
-        let ext = if self.screenshot_format.to_lowercase() == "jpg" || self.screenshot_format.to_lowercase() == "jpeg" { "jpg" } else { "png" };
-        let fname = format!("Screenshot_{}.{}", now, ext);
-        let out_path = dir.join(&fname);
-
-        #[cfg(target_os = "linux")]
-        {
-            let mut grim = std::process::Command::new("grim");
-            if self.screenshot_cursor {
-                grim.arg("-c");
-            }
-            if ext == "jpg" {
-                grim.args(["-t", "jpeg", "-q", "90"]);
-            }
-            grim.arg(&out_path);
-            let res = grim.status();
-            if res.is_err() || !out_path.exists() {
-                let _ = std::process::Command::new("import").args(["-window", "root"]).arg(&out_path).status();
-            }
+    /// Writes what was edited in Settings, if anything was.
+    pub(crate) fn apply_draft(&mut self) {
+        let patch = ConfigPatch::between(&self.config, &self.draft);
+        if patch.is_empty() {
+            return;
         }
+        self.config = self.draft.clone();
+        self.effects.run(Effect::UpdateConfig(patch));
+        self.show_hud_notification("SETTINGS", "Settings saved", ToastIcon::Info);
+    }
 
-        #[cfg(target_os = "windows")]
-        {
-            let ps_cmd = format!(
-                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-                 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
-                 $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; \
-                 $g = [System.Drawing.Graphics]::FromImage($bmp); \
-                 $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); \
-                 $bmp.Save('{}'); $g.Dispose(); $bmp.Dispose()",
-                out_path.to_string_lossy().replace('/', "\\")
-            );
-            let _ = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
-                .status();
-        }
+    /// Changes a setting outside the Settings window and writes it at once.
+    pub(crate) fn change_config(&mut self, change: impl FnOnce(&mut ScytheConfig)) {
+        let before = self.config.clone();
+        change(&mut self.config);
+        let patch = ConfigPatch::between(&before, &self.config);
+        self.draft = patch.apply_to(&self.draft);
+        self.effects.run(Effect::UpdateConfig(patch));
+    }
 
-        let scale_dims = match self.screenshot_resolution.as_str() {
-            "720p" => Some("1280:720"),
-            "1080p" => Some("1920:1080"),
-            "1440p" => Some("2560:1440"),
-            "2160p" => Some("3840:2160"),
-            _ => None,
-        };
-        if let Some(scale) = scale_dims
-            && out_path.exists() {
-                let tmp_path = dir.join(format!("tmp_{}", fname));
-                if std::fs::rename(&out_path, &tmp_path).is_ok() {
-                    let _ = std::process::Command::new("ffmpeg")
-                        .args(["-v", "error", "-y", "-i", &tmp_path.to_string_lossy(), "-vf", &format!("scale={}:flags=lanczos", scale), &out_path.to_string_lossy()])
-                        .status();
-                    let _ = std::fs::remove_file(&tmp_path);
+    /// Puts every setting in the draft back to its default. Whether replay
+    /// is on is not a setting: the HUD switches it.
+    pub(crate) fn reset_draft(&mut self) {
+        self.draft = ScytheConfig { replay_enabled: self.draft.replay_enabled, ..ScytheConfig::default() };
+        self.show_hud_notification("DEFAULTS", "Settings restored to defaults", ToastIcon::Info);
+    }
+
+    /// The accent on screen. Settings previews the one being chosen.
+    pub(crate) fn accent_color(&self) -> Color32 {
+        let shown = if self.current_view.is_settings() { &self.draft } else { &self.config };
+        resolve_accent_color(&shown.accent_color)
+    }
+
+    pub(crate) fn list_clips(&mut self) {
+        self.effects.run(Effect::ListClips(self.config.output_directory.clone()));
+    }
+
+    /// Takes in what background work reported. `now` is the time in seconds
+    /// since the overlay opened.
+    fn handle_events(&mut self, now: f64) {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                Event::Status(status) => {
+                    self.last_status_time = Some(now);
+                    self.mic_vu = follow_level(self.mic_vu, status.mic_level_peak);
+                    self.sys_vu = follow_level(self.sys_vu, status.system_level_peak);
+                    self.status = status;
                 }
-        }
-
-        self.show_hud_notification("SCREENSHOT", &format!("Saved to {}", fname), crate::overlay::ToastIcon::Screenshot);
-    }
-
-    pub fn accent_color(&self) -> Color32 {
-        resolve_accent_color(&self.config.accent_color)
-    }
-
-    pub fn refresh_clips(&mut self) {
-        self.clips = scan_recordings(&self.output_dir);
-    }
-
-    /// `now` is the time in seconds since the overlay opened.
-    pub(crate) fn poll_async_events(&mut self, now: f64) {
-        while let Ok(s) = self.status_rx.try_recv() {
-            self.last_status_time = Some(now);
-            let target_mic = s.mic_level_peak;
-            let target_sys = s.system_level_peak;
-            self.mic_vu = if target_mic > self.mic_vu {
-                target_mic
-            } else {
-                self.mic_vu * 0.85 + target_mic * 0.15
-            };
-            self.sys_vu = if target_sys > self.sys_vu {
-                target_sys
-            } else {
-                self.sys_vu * 0.85 + target_sys * 0.15
-            };
-            self.status = s;
-        }
-
-        while let Ok((target, picked)) = self.folder_rx.try_recv() {
-            let mut dirs = PickedDirs { output: self.output_dir.clone(), screenshot: self.screenshot_dir.clone() };
-            if !apply_folder_pick(&mut dirs, target, picked) {
-                continue;
-            }
-            self.output_dir = dirs.output;
-            self.screenshot_dir = dirs.screenshot;
-            match target {
-                FolderTarget::Recording => {
-                    self.config.output_directory = self.output_dir.clone();
-                    let _ = self.config.save();
-                    // The daemon writes recordings, so it needs the new path.
-                    async_send_command(Command::ReloadConfig);
-                    self.refresh_clips();
+                Event::AcPower(connected) => self.on_ac_power = connected,
+                Event::ConfigRead(config) => {
+                    // Edits made while the file was being read stay on top.
+                    let edits = ConfigPatch::between(&self.config, &self.draft);
+                    self.draft = edits.apply_to(&config);
+                    self.config = *config;
                 }
-                FolderTarget::Screenshot => {
-                    // Only the screenshot command reads this; no daemon reload.
-                    self.config.screenshot_directory = self.screenshot_dir.clone();
-                    let _ = self.config.save();
+                Event::ConfigNotSaved(why) => {
+                    self.show_hud_notification("SETTINGS", &format!("Not saved: {}", why), ToastIcon::Error);
+                }
+                Event::ScreenshotTaken(Ok(name)) => {
+                    self.show_hud_notification("SCREENSHOT", &format!("Saved to {}", name), ToastIcon::Screenshot);
+                }
+                Event::ScreenshotTaken(Err(why)) => {
+                    self.show_hud_notification("SCREENSHOT", &format!("Not saved: {}", why), ToastIcon::Error);
+                }
+                Event::ClipsListed(clips) => self.clips = clips,
+                Event::ClipProbed { path, seconds } => {
+                    if self.selected_clip.as_ref() == Some(&path) && seconds > 0.0 {
+                        self.clip_duration_sec = seconds;
+                        self.trim_end_sec = seconds;
+                    }
+                }
+                Event::ClipTrimmed(result) => {
+                    self.trimming = false;
+                    self.clips_notice = Some((
+                        match result {
+                            Ok(name) => format!("Saved {}", name),
+                            Err(why) => format!("Trim failed: {}", why),
+                        },
+                        Instant::now(),
+                    ));
+                    self.list_clips();
+                }
+                Event::ClipDeleted(result) => {
+                    self.clips_notice = Some((
+                        match result {
+                            Ok(name) => format!("Deleted {}", name),
+                            Err(why) => format!("Not deleted: {}", why),
+                        },
+                        Instant::now(),
+                    ));
+                    self.list_clips();
+                }
+                Event::FolderPicked(target, picked) => {
+                    self.folder_dialog_open = false;
+                    if let Some(folder) = picked {
+                        *target.setting(&mut self.draft) = folder;
+                    }
                 }
             }
         }
     }
 
-    pub fn switch_view(&mut self, view: ShadowPlayView, _ctx: &egui::Context) {
-        // Every way out of Settings (Back, Escape, click outside, Save &
-        // Close) passes through here, so the panel's edits are applied once,
-        // here, instead of being dropped by all exits but one.
-        if leaving_settings_needs_apply(self.current_view, view) {
-            self.save_and_apply_settings();
-        }
-        match view {
-            ShadowPlayView::Settings(tab) => {
-                self.active_settings_tab = tab;
-                self.current_view = ShadowPlayView::Settings(tab);
+    pub(crate) fn switch_view(&mut self, view: ShadowPlayView) {
+        match (self.current_view.is_settings(), view.is_settings()) {
+            // Every way out of Settings passes through here or close().
+            (true, false) => self.apply_draft(),
+            (false, true) => {
+                // Start from the file: a hotkey may have changed it.
+                self.draft = self.config.clone();
+                self.effects.run(Effect::ReadConfig);
             }
-            other => {
-                self.current_view = other;
-            }
+            _ => {}
         }
+        self.current_view = view;
         self.listening_keybind = None;
-        self.replay_dropdown_open = false;
-        self.record_dropdown_open = false;
-        self.stream_dropdown_open = false;
+        self.open_menu = None;
+    }
+
+    /// Closes the overlay. Edits in Settings are applied first.
+    pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        if self.current_view.is_settings() {
+            self.apply_draft();
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        self.effects.run(Effect::Exit);
+    }
+
+    /// One step back: closes a menu, then a window, then the overlay.
+    fn go_back(&mut self, ctx: &egui::Context) {
+        if self.open_menu.is_some() {
+            self.open_menu = None;
+        } else if self.current_view != ShadowPlayView::MainHud {
+            self.switch_view(ShadowPlayView::MainHud);
+        } else {
+            self.close(ctx);
+        }
+    }
+
+    /// Escape and clicks beside the window or cards.
+    fn handle_dismissal(&mut self, ctx: &egui::Context) {
+        if self.folder_dialog_open {
+            return;
+        }
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if let Some(popup) = self.update_popup() {
+            // An update being installed cannot be called off.
+            if escape && !matches!(popup, UpdateStatus::Updating { .. }) {
+                self.update_dismissed = true;
+            }
+            return;
+        }
+        let clicked_outside = ctx.input(|i| i.pointer.primary_clicked())
+            && self.panel_rect.width() > 10.0
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|pos| !self.panel_rect.expand(6.0).contains(pos));
+        if escape || clicked_outside {
+            self.go_back(ctx);
+        }
+    }
+
+    /// Reads key presses for the hotkey being changed.
+    fn capture_hotkey(&mut self, ctx: &egui::Context, action: KeybindAction) {
+        let pressed: Vec<KeybindCapture> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some(capture_keybind(*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        match pressed.iter().find(|press| **press != KeybindCapture::NeedsModifier) {
+            Some(KeybindCapture::Bound(combo)) => {
+                *action.hotkey(&mut self.draft) = combo.clone();
+                self.show_hud_notification("KEYBIND", &format!("{}: {}", action.label(), combo), ToastIcon::Info);
+                self.listening_keybind = None;
+            }
+            Some(_) => self.listening_keybind = None,
+            None if !pressed.is_empty() => self.show_hud_notification(
+                "HOTKEY",
+                "Hold Ctrl, Alt or Shift with the key (F-keys work alone)",
+                ToastIcon::Error,
+            ),
+            None => {}
+        }
+    }
+
+    /// One frame of the overlay. Needs no window, so tests can run it.
+    pub(crate) fn frame(&mut self, ctx: &egui::Context) {
+        self.ensure_textures(ctx);
+        self.handle_events(ctx.input(|i| i.time));
+        self.mic_vu = (self.mic_vu * 0.94).max(0.0);
+        self.sys_vu = (self.sys_vu * 0.94).max(0.0);
+        if self.monospace_shown != self.draft.use_monospace_font {
+            self.monospace_shown = self.draft.use_monospace_font;
+            setup_custom_fonts(ctx, self.monospace_shown);
+        }
+
+        let needs = RepaintNeeds {
+            animating: self.hud_notification.is_some(),
+            capturing_keybind: self.listening_keybind.is_some(),
+            live_meters_visible: matches!(self.current_view, ShadowPlayView::Settings(SettingsTab::Replay | SettingsTab::Record)),
+            timer_running: self.status.is_recording || self.status.is_streaming,
+        };
+        if let Some(wait) = repaint_interval(&needs) {
+            ctx.request_repaint_after(wait);
+        }
+
+        if !self.window_prepared {
+            #[cfg(target_os = "windows")]
+            apply_windows_transparency("Scythe");
+            ctx.set_visuals(overlay_visuals());
+            self.window_prepared = true;
+        }
+
+        match self.listening_keybind {
+            Some(action) => self.capture_hotkey(ctx, action),
+            None => self.handle_dismissal(ctx),
+        }
+
+        let accent = self.accent_color();
+        if ctx.style().visuals.selection.bg_fill != accent {
+            ctx.style_mut(|style| style.visuals.selection.bg_fill = accent);
+        }
+
+        // Darken the desktop behind the overlay. On Windows the window has
+        // to stay clear for DWM to show through.
+        let backdrop = if cfg!(target_os = "windows") {
+            Color32::TRANSPARENT
+        } else {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(backdrop).inner_margin(egui::Margin::ZERO))
+            .show(ctx, |ui| {
+                self.render_top_bar(ctx, ui);
+                match self.current_view {
+                    ShadowPlayView::MainHud => self.render_main_hud(ctx, ui),
+                    ShadowPlayView::Settings(tab) => self.render_settings_view(ui, tab),
+                    ShadowPlayView::Gallery => self.render_gallery_view(ui),
+                }
+                self.render_slide_notification(ctx, ui);
+                self.render_update_popup(ctx, ui);
+            });
     }
 }
 
-/// Whether switching from `from` to `to` leaves the settings panel, so its
-/// buffered edits must be applied first.
-pub(crate) fn leaving_settings_needs_apply(from: ShadowPlayView, to: ShadowPlayView) -> bool {
-    matches!(from, ShadowPlayView::Settings(_)) && !matches!(to, ShadowPlayView::Settings(_))
+/// A level meter that jumps up with the sound and falls back slowly.
+fn follow_level(shown: f32, measured: f32) -> f32 {
+    if measured > shown { measured } else { shown * 0.85 + measured * 0.15 }
 }
 
-/// Whether a slider interaction should be saved and pushed to the daemon.
-///
-/// A commit saves the config and makes the daemon rebuild audio capture, so
-/// it happens once when a drag ends, or right away for a change that is not
-/// part of a drag (arrow keys, a click on the track). The slider still shows
-/// the live value while dragging; only the commit waits.
-pub(crate) fn slider_should_commit(changed: bool, dragging: bool, drag_stopped: bool) -> bool {
-    drag_stopped || (changed && !dragging)
+fn overlay_visuals() -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::TRANSPARENT;
+    visuals.window_fill = Color32::TRANSPARENT;
+    let widgets = &mut visuals.widgets;
+    for state in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+        state.corner_radius = CornerRadius::ZERO;
+    }
+    visuals
 }
 
 /// What on screen currently needs regular redraws.
@@ -473,9 +398,6 @@ pub(crate) struct RepaintNeeds {
     pub(crate) live_meters_visible: bool,
     pub(crate) timer_running: bool,
 }
-
-/// How often the status poller thread asks the daemon for its state.
-pub(crate) const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 /// How long to wait before the next redraw, given what is on screen.
 ///
@@ -506,195 +428,6 @@ impl eframe::App for ScytheOverlayApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame(ctx);
-    }
-}
-
-impl ScytheOverlayApp {
-    /// One frame of the overlay. Needs no window, so tests can run it.
-    pub(crate) fn frame(&mut self, ctx: &egui::Context) {
-        self.ensure_textures(ctx);
-        self.poll_async_events(ctx.input(|i| i.time));
-        self.mic_vu = (self.mic_vu * 0.94).max(0.0);
-        self.sys_vu = (self.sys_vu * 0.94).max(0.0);
-        let meters_tab_open = matches!(self.current_view, ShadowPlayView::Settings(_))
-            && matches!(self.active_settings_tab, SettingsTab::Replay | SettingsTab::Record);
-        let needs = RepaintNeeds {
-            animating: self.hud_notification.is_some(),
-            capturing_keybind: self.listening_keybind.is_some(),
-            live_meters_visible: meters_tab_open,
-            timer_running: self.status.is_recording || self.status.is_streaming,
-        };
-        if let Some(wait) = repaint_interval(&needs) {
-            ctx.request_repaint_after(wait);
-        }
-
-        // Apply transparency smoothly on first frame
-        if !self.initial_pos_set {
-            #[cfg(target_os = "windows")]
-            apply_windows_transparency("Scythe");
-            self.initial_pos_set = true;
-        }
-
-        // Handle interactive keybind recording mode
-        if let Some(action) = self.listening_keybind {
-            let mut captured_combo: Option<String> = None;
-            let mut rejected_bare_key = false;
-            ctx.input(|i| {
-                for event in &i.events {
-                    if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
-                        match capture_keybind(*key, *modifiers) {
-                            KeybindCapture::Cancel => {
-                                captured_combo = Some("CANCEL".to_string());
-                                break;
-                            }
-                            KeybindCapture::Bound(combo) => {
-                                captured_combo = Some(combo);
-                                break;
-                            }
-                            KeybindCapture::NeedsModifier => rejected_bare_key = true,
-                        }
-                    }
-                }
-            });
-            if captured_combo.is_none() && rejected_bare_key {
-                self.show_hud_notification(
-                    "HOTKEY",
-                    "Hold Ctrl, Alt or Shift with the key (F-keys work alone)",
-                    crate::overlay::ToastIcon::Error,
-                );
-            }
-
-            if let Some(combo) = captured_combo {
-                if combo == "CANCEL" {
-                    self.listening_keybind = None;
-                } else {
-                    let (action_name, old_key) = match action {
-                        KeybindAction::Menu => {
-                            let old = self.config.menu_hotkey.clone();
-                            self.config.menu_hotkey = combo.clone();
-                            ("Menu Overlay", old)
-                        }
-                        KeybindAction::SaveReplay => {
-                            let old = self.config.save_hotkey.clone();
-                            self.config.save_hotkey = combo.clone();
-                            ("Instant Replay", old)
-                        }
-                        KeybindAction::ToggleRecord => {
-                            let old = self.config.record_hotkey.clone();
-                            self.config.record_hotkey = combo.clone();
-                            ("Record Toggle", old)
-                        }
-                        KeybindAction::ToggleCursor => {
-                            let old = self.config.cursor_hotkey.clone();
-                            self.config.cursor_hotkey = combo.clone();
-                            ("Cursor Toggle", old)
-                        }
-                        KeybindAction::PauseRecord => {
-                            let old = self.config.pause_hotkey.clone();
-                            self.config.pause_hotkey = combo.clone();
-                            ("Pause Toggle", old)
-                        }
-                        KeybindAction::Screenshot => {
-                            let old = self.config.screenshot_hotkey.clone();
-                            self.config.screenshot_hotkey = combo.clone();
-                            ("Screenshot", old)
-                        }
-                        KeybindAction::MuteMic => {
-                            let old = self.config.mute_mic_hotkey.clone();
-                            self.config.mute_mic_hotkey = combo.clone();
-                            ("Mute Microphone", old)
-                        }
-                        KeybindAction::MuteSystem => {
-                            let old = self.config.mute_sys_hotkey.clone();
-                            self.config.mute_sys_hotkey = combo.clone();
-                            ("Mute System", old)
-                        }
-                    };
-                    crate::hyprland_binds::unbind_hotkey_async(&old_key);
-                    let _ = self.config.save();
-                    crate::hyprland_binds::register_hyprland_binds_async(&self.config);
-                    crate::config::ScytheConfig::notify_daemon_reload();
-                    self.show_hud_notification("KEYBIND", &format!("Bound {}: {}", action_name, combo), crate::overlay::ToastIcon::Info);
-                    self.listening_keybind = None;
-                }
-            }
-        } else {
-            let modal_active = {
-                let cur = self.update_status.lock().ok().map(|g| g.clone()).unwrap_or_default();
-                matches!(
-                    cur,
-                    crate::updater::UpdateStatus::Available(_)
-                        | crate::updater::UpdateStatus::Updating { .. }
-                        | crate::updater::UpdateStatus::Updated { .. }
-                ) && !self.update_dismissed
-                    && !self.config.do_not_ask_updates
-            };
-
-            // Normal Escape handling
-            if !self.folder_picking_active.load(Ordering::SeqCst) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                if modal_active {
-                    self.update_dismissed = true;
-                } else if self.replay_dropdown_open || self.record_dropdown_open || self.stream_dropdown_open {
-                    self.replay_dropdown_open = false;
-                    self.record_dropdown_open = false;
-                    self.stream_dropdown_open = false;
-                } else if self.current_view != ShadowPlayView::MainHud {
-                    self.switch_view(ShadowPlayView::MainHud, ctx);
-                } else {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    crate::ipc::clean_overlay_pid();
-                    std::process::exit(0);
-                }
-            }
-
-            // Click outside active panel on darkened background to dismiss
-            if !modal_active && !self.folder_picking_active.load(Ordering::SeqCst) && ctx.input(|i| i.pointer.primary_clicked())
-                && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
-                    && self.panel_rect.width() > 10.0 && !self.panel_rect.expand(6.0).contains(pos) {
-                        if self.replay_dropdown_open || self.record_dropdown_open || self.stream_dropdown_open {
-                            self.replay_dropdown_open = false;
-                            self.record_dropdown_open = false;
-                            self.stream_dropdown_open = false;
-                        } else if self.current_view != ShadowPlayView::MainHud {
-                            self.switch_view(ShadowPlayView::MainHud, ctx);
-                        } else {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            crate::ipc::clean_overlay_pid();
-                            std::process::exit(0);
-                        }
-                    }
-        }
-
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::TRANSPARENT;
-        visuals.window_fill = Color32::TRANSPARENT;
-        visuals.widgets.noninteractive.corner_radius = CornerRadius::ZERO;
-        visuals.widgets.inactive.corner_radius = CornerRadius::ZERO;
-        visuals.widgets.hovered.corner_radius = CornerRadius::ZERO;
-        visuals.widgets.active.corner_radius = CornerRadius::ZERO;
-        visuals.widgets.open.corner_radius = CornerRadius::ZERO;
-        visuals.selection.bg_fill = self.accent_color();
-        ctx.set_visuals(visuals);
-
-        // Background screen darkening scrim: on Windows use Color32::TRANSPARENT so DWM displays true per-pixel glass transparency without black screen
-        let bg_fill = if cfg!(target_os = "windows") {
-            Color32::TRANSPARENT
-        } else {
-            Color32::from_rgba_unmultiplied(0, 0, 0, 120)
-        };
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(bg_fill).inner_margin(egui::Margin::ZERO))
-            .show(ctx, |ui| {
-                self.render_top_bar(ctx, ui);
-                match self.current_view {
-                    ShadowPlayView::MainHud => self.render_main_hud(ctx, ui),
-                    ShadowPlayView::Settings(_) => self.render_settings_view(ctx, ui),
-                    ShadowPlayView::Gallery => self.render_gallery_view(ctx, ui),
-                }
-                self.render_slide_notification(ctx, ui);
-                self.render_update_popup(ctx, ui);
-            });
     }
 }
 
