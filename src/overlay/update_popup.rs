@@ -56,7 +56,7 @@ impl ScytheOverlayApp {
 
         let actions = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - 38.0 * s), inner.max);
         let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(actions));
-        child_ui.horizontal(|ui| {
+        button_line(&mut child_ui, |ui| {
             if matches!(status, UpdateStatus::Available(_)) {
                 toggle_switch(ui, &mut self.popup_do_not_ask, "Do not ask again");
                 ui.label(egui::RichText::new("Do not ask again").font(body_font(ui.ctx())).color(theme::TEXT_DIM));

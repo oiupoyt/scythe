@@ -19,6 +19,15 @@ const NOTE: f32 = 13.5;
 const ROW_H: f32 = 62.0;
 const CONTROL_H: f32 = 38.0;
 
+/// A line of things as tall as a button, centred on each other.
+pub(crate) fn button_line(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let size = Vec2::new(ui.available_width(), CONTROL_H * scale(ui.ctx()));
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size);
+        add_contents(ui);
+    });
+}
+
 pub(crate) fn body_font(ctx: &egui::Context) -> FontId {
     FontId::proportional(text_size(ctx, BODY))
 }
@@ -270,14 +279,13 @@ pub(crate) fn volume_slider(ui: &mut egui::Ui, name: &str, volume: &mut f32) {
     spacing.interact_size.y = 26.0 * s;
     let slider = egui::Slider::new(&mut percent, 0..=150)
         .show_value(false)
-        .trailing_fill(true)
-        .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.5 });
+        .trailing_fill(true);
     let resp = ui.add(slider);
     if resp.changed() {
         *volume = percent as f32 / 100.0;
     }
     resp.widget_info(|| egui::WidgetInfo::slider(true, percent as f64, name));
-    let text = format!("{} %", percent);
+    let text = format!("{}%", percent);
     ui.painter().text(label.right_center(), egui::Align2::RIGHT_CENTER, text, body_font(ui.ctx()), theme::TEXT);
 }
 

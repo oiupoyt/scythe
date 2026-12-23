@@ -263,23 +263,22 @@ Implemented in [`src/muxer.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/s
 
 Implemented in [`src/overlay/`](src/overlay/).
 
-### Design System: KAT Square Minimalist:
-- Strictly adheres to `DESIGN.md`:
-  - **`border-radius: 0 !important;`**: Zero rounded corners or pill badges anywhere in the interface.
-  - **Obsidian Dark Palette**: `#0b0b0b` root background, `#111111` surface panels, `#222222` hairline borders.
-  - **Restrained Accents**: Functional emerald (`#10b981`), red (`#ef4444`), cyan (`#38bdf8`), and vendor themes (AMD, NVIDIA, Intel).
-  - **Monospace Typography**: Full support for `Adwaita Mono` / `JetBrains Mono` with an interface toggle.
+### Look:
+- In the style of ShadowPlay and GPU Screen Recorder: dark, square corners, one accent colour the user picks, red for recording.
+- Every colour is named in [`theme.rs`](src/overlay/theme.rs). CI refuses colour values anywhere else in the overlay. Tests hold text at 4.5:1 and control outlines at 3:1.
+- Sizes are for a 1080p screen and multiplied by `scale()`, from 0.75 at 720p to 2 at 4K.
+- Controls live in [`widgets.rs`](src/overlay/widgets.rs) and show hover and keyboard focus.
 
 ### Views:
-- **Main HUD**:
-  - Rolldown / swipe animated dropdown menus (`ui.ctx().animate_bool(...)` over 180ms) for Replay, Record, and Broadcast.
-  - Quick actions with drop shadow framing.
-- **Settings View**:
-  - File Information: Output directory with native folder pickers.
-  - Video Parameters: Resolution scaling, FPS (20 to 144, the range the encoders run at), bitrate (5 to 150 Mbps), codec (H.264, HEVC, AV1), color range (Full vs Limited), low-power recording mode.
-  - Audio: Mode routing, volume sliders (0-150%), Opus/AAC codec choice, and live verification test suite.
-  - Screenshot: Resolution presets (`Native`, `1080p`, `1440p`, `2160p`, `720p`), format (`PNG` vs `JPEG`), and cursor capture toggle.
-  - General: Theme accents, 8 global keybinds with interactive recording listener, compact `Reset Hotkeys` button, and typography toggle.
+- **Main HUD**: three cards with a menu each, and buttons for a screenshot, Clips and Settings.
+- **Settings**: a list of seven topics and a page for each, made of `setting_row`s: the name on the left, the control on the right. A setting appears in one place only, and every page fits its window without scrolling (tested from 1024x600 to 4K).
+  - Video: frame rate, bitrate, codec, color range, cursor, low-power encoding. Recordings, replays and streams share them.
+  - Audio: source, volumes with live levels, a test chime, codec.
+  - Instant Replay: length, start on login, only when plugged in.
+  - Files: folders, screenshot format and size.
+  - Livestream: service, server, stream key.
+  - Hotkeys, and Scythe for the accent, font, updates and reset.
+- **Clips**: the saved videos, with play, trim and delete.
 - **Notification Toasts (`ShadowPlayToastApp`)**:
   - Rebuilt from scratch replicating the 1:1 visual architecture of `gpu-screen-recorder-ui` (`gsr-notify`).
   - Borderless, shadowless pitch-black (`#000000`) background card with zero rounding (`border-radius: 0`).
@@ -293,14 +292,13 @@ Implemented in [`src/overlay/`](src/overlay/).
 Implemented in [`src/hotkey.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/hotkey.rs) and [`src/hyprland_binds.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/hyprland_binds.rs).
 
 ### Keybind Registry:
-1. Menu Overlay: `Alt+Z`
-2. Save Instant Replay: `Ctrl+Shift+R`
-3. Start / Stop Recording: `Ctrl+Shift+F9`
-4. Pause / Resume Recording: `Ctrl+Shift+F8`
-5. Take Screenshot: `Ctrl+Shift+S`
-6. Toggle Mouse Cursor: `Ctrl+Shift+F10`
-7. Mute / Unmute Microphone: `Ctrl+Shift+M`
-8. Mute / Unmute System Audio: `Ctrl+Shift+N`
+1. Open or close the overlay: `Alt+Z`
+2. Save the replay: `Ctrl+Shift+R`
+3. Start or stop recording: `Ctrl+Shift+F9`, or `Ctrl+Shift+F8`
+4. Take a screenshot: `Ctrl+Shift+S`
+5. Show or hide the cursor: `Ctrl+Shift+F10`
+6. Mute the microphone: `Ctrl+Shift+M`
+7. Mute system sound: `Ctrl+Shift+N`
 
 ### Dispatch Strategies:
 1. **Hyprland Direct IPC**: Registers binds dynamically using `hyprctl keyword bind` to bypass Wayland global hotkey restrictions. Watches `hyprland.conf` modifications and auto-reapplies.

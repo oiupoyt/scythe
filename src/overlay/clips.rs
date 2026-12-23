@@ -148,7 +148,7 @@ impl ScytheOverlayApp {
         let inner = modal.shrink2(egui::vec2(32.0 * s, 24.0 * s));
         let header = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 38.0 * s));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header), |ui| {
-            ui.horizontal(|ui| {
+            button_line(ui, |ui| {
                 ui.label(egui::RichText::new("Clips").size(22.0 * s).strong().color(theme::TEXT));
                 ui.add_space(8.0);
                 ui.label(

@@ -1,4 +1,7 @@
 ### Changed
+- New Settings window: seven short pages with one row per setting, larger, and scaled with the screen. Each setting is in one place now. The size and frame rate of streams are on the Video page, and the "Take Screenshot" button is on the first screen only.
+- The overlay's colours are consistent and easier to read. The clips and update windows match.
+- Buttons and switches show which one has the keyboard.
 - Settings apply together when you leave them, by Done, Back, Escape or the close button. "Reset to defaults" covers every setting, hotkeys and accent included, and nothing is written if nothing changed.
 - `scythe --status` says when the recorder is not running, instead of starting it.
 - An empty hotkey in the config file is left unbound.
@@ -23,7 +26,7 @@
 - Recording keeps working after the screen resolution changes.
 - Sound comes back by itself after the sound server restarts.
 - A replay that is still being written is finished before Scythe restarts or quits.
-- "Restart Now" after an update really starts the new version, and a failed update says why.
+- "Restart now" after an update really starts the new version, and a failed update says why.
 - On Windows, the installer no longer ends itself during an update from inside Scythe.
 - "Saved" and "Recording started" are only said once they are true. If saving fails, the notification says why.
 - Changing a setting that has nothing to do with sound no longer leaves a gap in a running recording.

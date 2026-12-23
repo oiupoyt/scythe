@@ -488,7 +488,8 @@ Two reviews by fresh readers followed the last phase; what they found is fixed a
 - [x] **A screen faster than the recording froze the picture** (review): a frame was taken for the last one encoded if it had the same address, which freed memory gets again. New on Wayland in phase 5, older on X11 and Windows. A test with 100 frames a second at 50 fps shows it.
 - [x] **Back closed the whole overlay when clicked with the mouse** (review, older).
 - [x] **Settings were lost** on closing with the menu key, and when a slow command was running (review).
-- [ ] **81 colour literals are still outside `src/overlay/theme.rs`**. Left for the redesign, which replaces them.
+- [x] **81 colour literals were outside `src/overlay/theme.rs`**. Replaced by 20 named colours; CI refuses new ones.
+- [x] **Settings redesigned** (layout A of three): seven pages of plain rows instead of five long tabs of cards, larger text and controls, scaled with the screen.
 - [ ] **Windows is only compiled in CI, never run.** The in-app update needs a try on a real machine: the installer used to end itself through `taskkill /T`.
 
 ## 5. Verification Commands

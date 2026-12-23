@@ -162,6 +162,7 @@ pub(crate) fn overlay_visuals() -> egui::Visuals {
     visuals.window_fill = WINDOW;
     visuals.window_stroke = Stroke::new(1.0_f32, LINE);
     visuals.extreme_bg_color = FIELD;
+    visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
     visuals.override_text_color = Some(TEXT);
     let widgets = &mut visuals.widgets;
     for state in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {

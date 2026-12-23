@@ -64,7 +64,7 @@ impl ScytheOverlayApp {
 
         let page = egui::Rect::from_min_max(topics.right_top(), window.max).shrink2(egui::vec2(32.0 * s, 24.0 * s));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(page), |ui| {
-            ui.horizontal(|ui| {
+            button_line(ui, |ui| {
                 ui.label(egui::RichText::new(tab.title()).size(22.0 * s).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if squared_button_sized(ui, "Done", true, self.accent_color(), 110.0) {
