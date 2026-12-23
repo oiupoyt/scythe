@@ -389,7 +389,7 @@ bash install.sh
 bash tests/e2e_mock.sh path/to/scythe
 ```
 
-`tests/e2e_mock.sh` never touches a running daemon. It starts the binary it is given with a private `HOME` and `XDG_RUNTIME_DIR`, so the test daemon has its own socket, lock and config, and checks afterwards that the real config file is unchanged. It records, saves a replay, reloads with a new bitrate and sends SIGTERM during a recording, and checks each file with `ffprobe` (length, keyframe first, no decode errors, and audio within 150 ms of video when a sound server is reachable).
+`tests/e2e_mock.sh` never touches a running daemon. It starts the binary it is given with a private `HOME` and `XDG_RUNTIME_DIR`, so the test daemon has its own socket, lock and config, and checks afterwards that the real config file is unchanged. It records, saves a replay, reloads with a new bitrate and sends SIGTERM during a recording, and checks each file with `ffprobe` (length, keyframe first, no decode errors, and audio within 250 ms of video when a sound server is reachable).
 
 ### Windows Cross-Compilation (from Linux Host):
 ```bash
