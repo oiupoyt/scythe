@@ -23,155 +23,68 @@ impl ScytheOverlayApp {
 
     pub(crate) fn render_update_popup(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let Some(status) = self.update_popup() else { return };
-        let (title, version, body_lines) = match &status {
+        let (title, first_line, second_line) = match &status {
             UpdateStatus::Available(info) => (
-                "Update Available",
-                info.version.as_str(),
-                [
-                    format!("A new version of Scythe is available (v{}). Installed: v{}.", info.version, self.app_version),
-                    "Would you like to download and install the update locally?".to_string(),
-                ],
+                "Update available",
+                format!("Scythe {} is out. You have {}.", info.version, self.app_version),
+                "Download and install it now?".to_string(),
             ),
-            UpdateStatus::Updating { version, progress } => (
-                "Updating Scythe...",
-                version.as_str(),
-                [format!("Downloading and applying update v{}...", version), progress.clone()],
-            ),
-            UpdateStatus::Updated { version, message } => (
-                "Update Complete!",
-                version.as_str(),
-                [format!("Scythe has been updated to v{}.", version), message.clone()],
-            ),
+            UpdateStatus::Updating { version, progress } => ("Updating Scythe", format!("Installing version {}.", version), progress.clone()),
+            UpdateStatus::Updated { version, message } => ("Update complete", format!("Scythe {} is installed.", version), message.clone()),
             _ => return,
         };
 
-        let screen_rect = ctx.screen_rect();
-        let modal_w = 480.0_f32;
-        let modal_h = 220.0_f32;
-        let modal_x = ((screen_rect.width() - modal_w) * 0.5).floor();
-        let modal_y = ((screen_rect.height() - modal_h) * 0.40).floor();
-        let modal_rect = egui::Rect::from_min_size(egui::pos2(modal_x, modal_y), Vec2::new(modal_w, modal_h));
-
+        let s = scale(ctx);
+        let screen = ctx.screen_rect();
+        let size = Vec2::new(560.0 * s, 236.0 * s).min(screen.size());
+        let left_top = egui::pos2((screen.width() - size.x) * 0.5, (screen.height() - size.y) * 0.4).floor();
+        let window = egui::Rect::from_min_size(left_top, size);
         let accent = self.accent_color();
 
-        // 1. Semi-translucent backdrop scrim to focus attention
-        ui.painter().rect_filled(
-            screen_rect,
-            CornerRadius::ZERO,
-            theme::DIALOG_BACKDROP,
-        );
+        // Darkens the rest, and takes the clicks meant for it.
+        ui.painter().rect_filled(screen, CornerRadius::ZERO, theme::DIALOG_BACKDROP);
+        let _ = ui.allocate_rect(screen, egui::Sense::click());
+        draw_window_shadow(ui.painter(), window, 1.0);
+        ui.painter().rect_filled(window, CornerRadius::ZERO, theme::WINDOW);
 
-        // Block interaction outside modal
-        let _ = ui.allocate_rect(screen_rect, egui::Sense::click());
+        let inner = window.shrink(28.0 * s);
+        let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        child_ui.label(egui::RichText::new(title).size(22.0 * s).strong());
+        child_ui.add_space(10.0 * s);
+        child_ui.label(egui::RichText::new(first_line).font(body_font(ctx)));
+        child_ui.label(egui::RichText::new(second_line).font(body_font(ctx)).color(theme::TEXT_DIM));
 
-        // 2. Obsidian card container (1:1 GPU Screen Recorder theme)
-        let painter = ui.painter();
-        painter.rect_filled(modal_rect, CornerRadius::ZERO, theme::WINDOW);
-        painter.rect_stroke(modal_rect, CornerRadius::ZERO, Stroke::new(1.5_f32, accent), egui::StrokeKind::Inside);
-
-        // Top accent laser stripe
-        let stripe_rect = egui::Rect::from_min_size(modal_rect.min, Vec2::new(modal_w, 3.0));
-        painter.rect_filled(stripe_rect, CornerRadius::ZERO, accent);
-
-        // 3. Inner contents
-        let inner_rect = modal_rect.shrink(18.0);
-        let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
-
-        // Header: Scythe Icon + Title + version badge
+        let actions = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - 38.0 * s), inner.max);
+        let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(actions));
         child_ui.horizontal(|ui| {
-            let icon_center = egui::pos2(ui.cursor().min.x + 14.0, ui.cursor().min.y + 12.0);
-            draw_scythe_icon(ui.painter(), icon_center, 18.0, accent);
-            ui.add_space(32.0);
-            ui.label(
-                egui::RichText::new(title)
-                    .size(15.0)
-                    .strong()
-                    .color(theme::TEXT),
-            );
-            if !version.is_empty() {
-                ui.add_space(8.0);
-                let badge_text = format!("v{}", version);
-                let badge_bg = tinted(accent);
-                let badge_stroke = Stroke::new(1.0_f32, accent);
-                let galley = ui.painter().layout_no_wrap(
-                    badge_text.clone(),
-                    FontId::proportional(11.0),
-                    accent,
-                );
-                let badge_rect = egui::Rect::from_min_size(
-                    ui.cursor().min + egui::vec2(0.0, 3.0),
-                    galley.size() + egui::vec2(12.0, 6.0),
-                );
-                ui.painter().rect(badge_rect, CornerRadius::ZERO, badge_bg, badge_stroke, egui::StrokeKind::Inside);
-                ui.painter().text(
-                    badge_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    badge_text,
-                    FontId::proportional(11.0),
-                    accent,
-                );
+            if matches!(status, UpdateStatus::Available(_)) {
+                toggle_switch(ui, &mut self.popup_do_not_ask, "Do not ask again");
+                ui.label(egui::RichText::new("Do not ask again").font(body_font(ui.ctx())).color(theme::TEXT_DIM));
             }
-        });
-
-        child_ui.add_space(14.0);
-
-        // Body lines
-        child_ui.label(
-            egui::RichText::new(&body_lines[0])
-                .size(12.0)
-                .color(theme::TEXT),
-        );
-        child_ui.add_space(2.0);
-        child_ui.label(
-            egui::RichText::new(&body_lines[1])
-                .size(11.5)
-                .color(theme::TEXT_DIM),
-        );
-
-        child_ui.add_space(12.0);
-
-        if matches!(status, UpdateStatus::Available(_)) {
-            child_ui.checkbox(
-                &mut self.popup_do_not_ask,
-                egui::RichText::new("Do not ask next time")
-                    .size(10.5)
-                    .color(theme::TEXT_DIM),
-            );
-            child_ui.add_space(12.0);
-        }
-
-        // Action buttons based on current state
-        child_ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match &status {
                     UpdateStatus::Available(info) => {
-                        let update = squared_button_sized(ui, "Update Now", true, accent, Some(egui::vec2(100.0, 28.0)));
-                        ui.add_space(10.0);
-                        let later = squared_button_sized(ui, "Later", false, accent, Some(egui::vec2(70.0, 28.0)));
+                        let update = squared_button_sized(ui, "Update now", true, accent, 0.0);
+                        let later = squared_button_sized(ui, "Later", false, accent, 0.0);
                         if (update || later) && self.popup_do_not_ask {
                             self.change_config(|config| config.do_not_ask_updates = true);
                         }
                         if update {
                             self.effects.run(Effect::InstallUpdate(Box::new(info.clone())));
-                            self.show_hud_notification("UPDATER", "Downloading and applying update locally...", ToastIcon::Info);
+                            self.show_hud_notification("UPDATER", "Downloading the update...", ToastIcon::Info);
                         }
                         if later {
                             self.update_dismissed = true;
                         }
                     }
                     UpdateStatus::Updating { .. } => {
-                        ui.label(
-                            egui::RichText::new("Please wait while update completes...")
-                                .size(11.5)
-                                .color(theme::TEXT_DIM),
-                        );
+                        ui.label(egui::RichText::new("This takes a moment").font(body_font(ui.ctx())).color(theme::TEXT_DIM));
                     }
                     UpdateStatus::Updated { .. } => {
-                        if squared_button_sized(ui, "Restart Now", true, accent, Some(egui::vec2(110.0, 28.0))) {
+                        if squared_button_sized(ui, "Restart now", true, accent, 0.0) {
                             self.effects.run(Effect::Restart);
                         }
-                        ui.add_space(10.0);
-                        if squared_button_sized(ui, "Close", false, accent, Some(egui::vec2(70.0, 28.0))) {
+                        if squared_button_sized(ui, "Close", false, accent, 0.0) {
                             self.update_dismissed = true;
                         }
                     }

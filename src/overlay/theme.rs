@@ -106,16 +106,20 @@ pub(crate) fn readable_accent(accent: Color32) -> Color32 {
     colour
 }
 
-/// Where the settings and clips windows sit: centred under the top bar, as
-/// large as the screen comfortably allows.
-pub(crate) fn modal_rect_for(screen: Vec2) -> egui::Rect {
-    let top_bar = 48.0_f32;
-    let below_bar = (screen.y - top_bar).max(0.0);
-    let w = (screen.x * 0.5).clamp(700.0, 980.0).min((screen.x - 24.0).max(0.0));
-    let h = (below_bar * 0.84).clamp(440.0, 880.0).min((below_bar - 16.0).max(0.0));
-    let x = ((screen.x - w) * 0.5).floor();
-    let y = (top_bar + (below_bar - h) * 0.5).floor();
-    egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+/// What to multiply sizes meant for a 1080p screen by.
+pub(crate) fn scale_for(screen_height: f32) -> f32 {
+    (screen_height / 1080.0).clamp(0.75, 2.0)
+}
+
+/// Where the settings and clips windows sit: centred under the top bar, and
+/// tall enough for the longest settings page.
+pub(crate) fn window_rect_for(screen: Vec2) -> egui::Rect {
+    let s = scale_for(screen.y);
+    let below_bar = (screen.y - TOP_BAR_H).max(0.0);
+    let size = Vec2::new((1080.0 * s).min(screen.x - 24.0), (700.0 * s).min(below_bar - 16.0)).max(Vec2::ZERO);
+    let left = ((screen.x - size.x) * 0.5).floor();
+    let top = (TOP_BAR_H + (below_bar - size.y) * 0.5).floor();
+    egui::Rect::from_min_size(egui::pos2(left, top), size.floor())
 }
 
 pub fn resolve_accent_color(accent: &str) -> Color32 {

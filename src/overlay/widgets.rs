@@ -2,31 +2,160 @@
 
 use super::*;
 
+/// Sizes below are for a 1080p screen. This is what to multiply them by.
+pub(crate) fn scale(ctx: &egui::Context) -> f32 {
+    scale_for(ctx.screen_rect().height())
+}
+
+/// The size to draw text in. Small screens do not go below what can be read.
+pub(crate) fn text_size(ctx: &egui::Context, at_1080p: f32) -> f32 {
+    (at_1080p * scale(ctx)).max(12.0)
+}
+
+/// The size of setting names and of what is in controls.
+const BODY: f32 = 16.0;
+/// The size of notes under setting names.
+const NOTE: f32 = 13.5;
+const ROW_H: f32 = 62.0;
+const CONTROL_H: f32 = 38.0;
+
+pub(crate) fn body_font(ctx: &egui::Context) -> FontId {
+    FontId::proportional(text_size(ctx, BODY))
+}
+
+fn text_width(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), font.clone(), theme::TEXT).size().x
+}
+
+/// The accent, as the overlay has set it.
+fn accent_of(ui: &egui::Ui) -> Color32 {
+    ui.visuals().selection.bg_fill
+}
+
 pub(crate) fn draw_window_shadow(painter: &egui::Painter, rect: egui::Rect, spread: f32) {
-    let shadow_steps = [
-        (2.0, 60),
-        (5.0, 38),
-        (10.0, 22),
-        (16.0, 12),
-        (24.0, 5),
-    ];
-    for (expand, alpha) in shadow_steps {
-        let s_rect = rect.expand(expand * spread).translate(Vec2::new(0.0, expand * 0.4 * spread));
-        painter.rect_filled(s_rect, CornerRadius::ZERO, theme::black(alpha));
+    for (expand, alpha) in [(2.0, 60), (5.0, 38), (10.0, 22), (16.0, 12), (24.0, 5)] {
+        let shadow = rect.expand(expand * spread).translate(Vec2::new(0.0, expand * 0.4 * spread));
+        painter.rect_filled(shadow, CornerRadius::ZERO, theme::black(alpha));
     }
 }
 
-/// A square + or - button beside a number.
-fn step_button(ui: &mut egui::Ui, sign: &str, accessible_name: String) -> bool {
-    let resp = ui.add(
-        egui::Button::new(egui::RichText::new(sign).size(13.0).strong().color(theme::TEXT))
-            .fill(theme::BUTTON)
-            .stroke(Stroke::new(1.0_f32, theme::CONTROL_STROKE))
-            .corner_radius(CornerRadius::ZERO)
-            .min_size(Vec2::new(26.0, 26.0)),
+/// Whether a custom widget should draw its highlight: when the pointer is
+/// over it, or when it holds keyboard focus. Widgets that sense clicks are
+/// focusable and activate with Space or Enter, so a hover-only highlight
+/// leaves keyboard users with no visible position.
+pub(crate) fn is_highlighted(resp: &egui::Response) -> bool {
+    resp.hovered() || resp.has_focus()
+}
+
+/// Shows which control has the keyboard: a ring with a gap, so it can be
+/// seen beside any fill.
+fn focus_ring(painter: &egui::Painter, control: egui::Rect) {
+    painter.rect_stroke(control.expand(1.0), CornerRadius::ZERO, Stroke::new(2.0_f32, theme::TEXT), egui::StrokeKind::Outside);
+}
+
+/// One setting: its name on the left, with a note under it, and its control
+/// on the right. `control` adds from right to left.
+pub(crate) fn setting_row(ui: &mut egui::Ui, name: &str, note: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+    const NAME_SHARE: f32 = 0.42;
+    let s = scale(ui.ctx());
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (ROW_H * s).round()), egui::Sense::hover());
+    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0_f32, theme::LINE));
+
+    let (name_size, note_size, gap) = (text_size(ui.ctx(), BODY), text_size(ui.ctx(), NOTE), 2.0 * s);
+    let height = (name_size + if note.is_some() { note_size + gap } else { 0.0 }) * 1.25;
+    let names = egui::Rect::from_min_size(
+        egui::pos2(row.left(), row.center().y - height * 0.5),
+        Vec2::new(row.width() * NAME_SHARE - 12.0 * s, height),
     );
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &accessible_name));
-    resp.clicked()
+    let mut names = ui.new_child(egui::UiBuilder::new().max_rect(names).layout(egui::Layout::top_down(egui::Align::LEFT)));
+    names.spacing_mut().item_spacing.y = gap;
+    let mut line = |text: &str, size: f32, colour: Color32| {
+        names.add(egui::Label::new(egui::RichText::new(text).size(size).color(colour)).selectable(false).truncate());
+    };
+    line(name, name_size, theme::TEXT);
+    if let Some(note) = note {
+        line(note, note_size, theme::TEXT_DIM);
+    }
+
+    let controls = egui::Rect::from_min_max(egui::pos2(row.left() + row.width() * NAME_SHARE, row.top()), row.max);
+    let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(controls).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    controls.spacing_mut().item_spacing.x = 8.0 * s;
+    control(&mut controls);
+}
+
+/// A setting that is on or off.
+pub(crate) fn switch_row(ui: &mut egui::Ui, name: &str, note: Option<&str>, on: &mut bool) {
+    setting_row(ui, name, note, |ui| {
+        toggle_switch(ui, on, name);
+    });
+}
+
+/// A setting that is one of several values: `(value, label)` each.
+pub(crate) fn choice_row(ui: &mut egui::Ui, name: &str, note: Option<&str>, value: &mut String, options: &[(&str, &str)]) {
+    setting_row(ui, name, note, |ui| segments(ui, value, options));
+}
+
+/// Text on the control side of a row.
+pub(crate) fn row_value(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).font(body_font(ui.ctx())).color(theme::TEXT_DIM)).selectable(false));
+}
+
+/// Joined buttons to pick one of several values.
+pub(crate) fn segments(ui: &mut egui::Ui, value: &mut String, options: &[(&str, &str)]) {
+    let s = scale(ui.ctx());
+    let font = body_font(ui.ctx());
+    let widths: Vec<f32> = options.iter().map(|(_, label)| (text_width(ui, label, &font) + 28.0 * s).round()).collect();
+    let (rect, group) = ui.allocate_exact_size(Vec2::new(widths.iter().sum(), CONTROL_H * s), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::FIELD);
+
+    let mut left = rect.left();
+    let mut focused = None;
+    for (i, ((option, label), width)) in options.iter().zip(widths).enumerate() {
+        let cell = egui::Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height()));
+        left += width;
+        let resp = ui.interact(cell, group.id.with(i), egui::Sense::click());
+        if resp.clicked() {
+            *value = option.to_string();
+        }
+        let selected = value.eq_ignore_ascii_case(option);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, *label));
+        let (fill, text) = match (selected, resp.hovered()) {
+            (true, _) => (theme::TEXT, theme::TEXT_DARK),
+            (false, true) => (theme::RAISED, theme::TEXT),
+            (false, false) => (Color32::TRANSPARENT, theme::TEXT),
+        };
+        ui.painter().rect_filled(cell, CornerRadius::ZERO, fill);
+        ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, label, font.clone(), text);
+        if resp.has_focus() {
+            focused = Some(cell);
+        }
+    }
+    ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::CONTROL_STROKE), egui::StrokeKind::Inside);
+    if let Some(cell) = focused {
+        focus_ring(ui.painter(), cell);
+    }
+}
+
+pub(crate) fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, name: &str) {
+    let s = scale(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0 * s, 26.0 * s), egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, name));
+
+    let accent = accent_of(ui);
+    let how_on = ui.ctx().animate_bool(resp.id, *on);
+    let (fill, stroke, knob) = if *on { (accent, accent, text_on(accent)) } else { (theme::FIELD, theme::CONTROL_STROKE, theme::TEXT_DIM) };
+    let stroke = if resp.hovered() { theme::TEXT } else { stroke };
+    ui.painter().rect(rect, CornerRadius::ZERO, fill, Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
+    let track = rect.shrink(4.0 * s);
+    let left = egui::lerp(track.left()..=(track.right() - track.height()), how_on);
+    let knob_rect = egui::Rect::from_min_size(egui::pos2(left, track.top()), Vec2::splat(track.height()));
+    ui.painter().rect_filled(knob_rect, CornerRadius::ZERO, knob);
+    if resp.has_focus() {
+        focus_ring(ui.painter(), rect);
+    }
 }
 
 /// What a number setting accepts and how it is shown.
@@ -42,257 +171,195 @@ pub(crate) struct NumberField {
 impl NumberField {
     /// A number with - and + buttons. Typing is brought into range at once,
     /// but the text stays as typed until the field is left.
-    pub(crate) fn show(self, ui: &mut egui::Ui, value: &mut u32, accent: Color32) {
-        ui.horizontal(|ui| {
-            let typed = ui.make_persistent_id(("number typed", self.name));
-            if step_button(ui, "-", format!("Decrease {}", self.name)) {
-                *value = value.saturating_sub(self.step).max(self.min);
-                ui.data_mut(|d| d.remove::<String>(typed));
-            }
+    pub(crate) fn show(self, ui: &mut egui::Ui, value: &mut u32) {
+        let s = scale(ui.ctx());
+        let font = body_font(ui.ctx());
+        let (height, pad) = (CONTROL_H * s, 10.0 * s);
+        let unit_w = text_width(ui, self.unit, &font);
+        let number_w = text_width(ui, "00000", &font);
+        let field_w = (pad + number_w + pad * 0.5 + unit_w + pad).round();
+        let (rect, group) = ui.allocate_exact_size(Vec2::new(field_w + height * 2.0, height), egui::Sense::hover());
+        let minus = egui::Rect::from_min_size(rect.min, Vec2::splat(height));
+        let plus = egui::Rect::from_min_size(egui::pos2(rect.right() - height, rect.top()), Vec2::splat(height));
+        let field = egui::Rect::from_min_max(minus.right_top(), plus.left_bottom());
+        ui.painter().rect_filled(field, CornerRadius::ZERO, theme::FIELD);
 
-            let mut text = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or_else(|| value.to_string());
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .desired_width(70.0)
-                    .font(FontId::monospace(13.0))
-                    .text_color(theme::TEXT),
-            );
-            if edit.changed()
-                && let Ok(number) = text.trim().parse::<u32>()
-            {
-                *value = number.clamp(self.min, self.max);
-            }
-            if edit.has_focus() {
-                ui.data_mut(|d| d.insert_temp(typed, text));
-            } else {
-                ui.data_mut(|d| d.remove::<String>(typed));
-            }
-
-            if step_button(ui, "+", format!("Increase {}", self.name)) {
-                *value = value.saturating_add(self.step).min(self.max);
-                ui.data_mut(|d| d.remove::<String>(typed));
-            }
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(self.unit).size(12.0).color(readable_accent(accent)));
-        });
-    }
-}
-
-/// The dim text that names a control.
-pub(crate) fn field_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(11.5).color(theme::TEXT_DIM));
-}
-
-/// The name of a control, above it.
-pub(crate) fn labelled(ui: &mut egui::Ui, label: &str, control: impl FnOnce(&mut egui::Ui)) {
-    ui.vertical(|ui| {
-        field_label(ui, label);
-        ui.add_space(2.0);
-        control(ui);
-    });
-}
-
-/// A switch with its label to the right.
-pub(crate) fn toggle_row(ui: &mut egui::Ui, on: &mut bool, label: &str, accent: Color32) {
-    ui.horizontal(|ui| {
-        toggle_switch(ui, on, label, accent);
-        ui.label(egui::RichText::new(label).size(11.5).color(theme::TEXT));
-    });
-}
-
-/// Buttons to pick one of several values: `(value, label)` each.
-pub(crate) fn choice(ui: &mut egui::Ui, value: &mut String, options: &[(&str, &str)], accent: Color32) {
-    for (option, label) in options {
-        if squared_button(ui, label, value.eq_ignore_ascii_case(option), accent) {
-            *value = option.to_string();
+        let typed = group.id.with("typed");
+        if self.step_button(ui, minus, "-", "Decrease") {
+            *value = value.saturating_sub(self.step).max(self.min);
+            ui.data_mut(|d| d.remove::<String>(typed));
         }
-    }
-}
-
-/// What was pressed in a folder row.
-pub(crate) enum FolderRow {
-    Browse,
-    Open,
-}
-
-/// A folder path to type into, with Browse and Open beside it.
-pub(crate) fn folder_row(ui: &mut egui::Ui, folder: &mut String, accent: Color32) -> Option<FolderRow> {
-    const BROWSE_W: f32 = 76.0;
-    const OPEN_W: f32 = 56.0;
-    ui.horizontal(|ui| {
-        // The buttons end up 4 px wider than asked for.
-        let buttons = BROWSE_W + OPEN_W + 8.0 + ui.spacing().item_spacing.x * 2.0;
-        ui.add(egui::TextEdit::singleline(folder).desired_width((ui.available_width() - buttons).max(60.0)));
-        let browse = squared_button_sized(ui, "Browse", false, accent, Some(egui::vec2(BROWSE_W, 26.0)));
-        let open = squared_button_sized(ui, "Open", false, accent, Some(egui::vec2(OPEN_W, 26.0)));
-        match (browse, open) {
-            (true, _) => Some(FolderRow::Browse),
-            (_, true) => Some(FolderRow::Open),
-            _ => None,
+        if self.step_button(ui, plus, "+", "Increase") {
+            *value = value.saturating_add(self.step).min(self.max);
+            ui.data_mut(|d| d.remove::<String>(typed));
         }
-    })
-    .inner
-}
 
-pub(crate) fn render_vu_meter(ui: &mut egui::Ui, level: f32, width: f32, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
-    let clamped = level.clamp(0.0, 1.0);
-
-    let bg_color = theme::FIELD;
-    let border_stroke = Stroke::new(1.0_f32, theme::CONTROL_STROKE);
-    ui.painter().rect(rect, CornerRadius::ZERO, bg_color, border_stroke, egui::StrokeKind::Inside);
-
-    let fill_w = (rect.width() * clamped).max(0.0);
-    if fill_w > 0.5 {
-        let fill_rect = egui::Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
-        let fill_color = if clamped > 0.85 {
-            theme::RECORD
-        } else if clamped > 0.65 {
-            theme::LEVEL_HIGH
+        let mut text = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or_else(|| value.to_string());
+        let number = egui::Rect::from_min_size(egui::pos2(field.left() + pad, field.top()), Vec2::new(number_w, height));
+        let edit = place(ui, number, bare_text_edit(&mut text, &font).id(group.id.with("text")).horizontal_align(egui::Align::RIGHT));
+        if edit.changed()
+            && let Ok(number) = text.trim().parse::<u32>()
+        {
+            *value = number.clamp(self.min, self.max);
+        }
+        if edit.has_focus() {
+            ui.data_mut(|d| d.insert_temp(typed, text));
         } else {
-            theme::LEVEL_GOOD
-        };
-        ui.painter().rect_filled(fill_rect, CornerRadius::ZERO, fill_color);
+            ui.data_mut(|d| d.remove::<String>(typed));
+        }
+
+        let painter = ui.painter();
+        painter.text(egui::pos2(field.right() - pad, field.center().y), egui::Align2::RIGHT_CENTER, self.unit, font, theme::TEXT_DIM);
+        painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::CONTROL_STROKE), egui::StrokeKind::Inside);
+        if edit.has_focus() {
+            focus_ring(painter, field);
+        }
     }
 
-    if clamped > 0.05 {
-        let tick_x = rect.left() + rect.width() * clamped;
-        ui.painter().line_segment(
-            [egui::pos2(tick_x, rect.top()), egui::pos2(tick_x, rect.bottom())],
-            Stroke::new(1.5_f32, theme::TEXT),
-        );
+    fn step_button(self, ui: &egui::Ui, rect: egui::Rect, sign: &str, verb: &str) -> bool {
+        let resp = ui.interact(rect, ui.id().with((self.name, verb)), egui::Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}", verb, self.name)));
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::ZERO, if resp.hovered() { theme::RAISED } else { theme::BUTTON });
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, sign, body_font(ui.ctx()), theme::TEXT);
+        if resp.has_focus() {
+            focus_ring(painter, rect);
+        }
+        resp.clicked()
     }
 }
 
-// Clickable keycap button for interactive rebinding
-pub(crate) fn render_keycap_button(
-    ui: &mut egui::Ui,
-    text: &str,
-    listening: bool,
-    accent: Color32,
-) -> bool {
-    let (fill, stroke, text_color, label_text) = if listening {
-        (
-            tinted(accent),
-            Stroke::new(1.5_f32, accent),
-            accent,
-            "PRESS KEYS...".to_string(),
-        )
-    } else {
-        (
-            theme::BUTTON,
-            Stroke::new(1.0_f32, theme::CONTROL_STROKE),
-            theme::TEXT,
-            text.to_string(),
-        )
+/// Adds a widget at `rect`, inside space that has been taken already.
+fn place(ui: &mut egui::Ui, rect: egui::Rect, widget: impl egui::Widget) -> egui::Response {
+    let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout)).add(widget)
+}
+
+/// A text field without a frame of its own.
+fn bare_text_edit<'a>(text: &'a mut String, font: &FontId) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(text)
+        .frame(false)
+        .margin(Margin::ZERO)
+        .font(font.clone())
+        .text_color(theme::TEXT)
+        .vertical_align(egui::Align::Center)
+}
+
+/// A field to type text into. `secret` text is shown as dots.
+pub(crate) fn text_field(ui: &mut egui::Ui, text: &mut String, width: f32, secret: bool) {
+    let s = scale(ui.ctx());
+    let font = body_font(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, CONTROL_H * s), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::FIELD);
+    let edit = place(ui, rect.shrink2(Vec2::new(10.0 * s, 0.0)), bare_text_edit(text, &font).password(secret));
+    ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::CONTROL_STROKE), egui::StrokeKind::Inside);
+    if edit.has_focus() {
+        focus_ring(ui.painter(), rect);
+    }
+}
+
+/// A volume from 0 to 150 %, stored as a factor.
+pub(crate) fn volume_slider(ui: &mut egui::Ui, name: &str, volume: &mut f32) {
+    let s = scale(ui.ctx());
+    let mut percent = (*volume * 100.0).round().clamp(0.0, 200.0) as u32;
+    let (label, _) = ui.allocate_exact_size(Vec2::new(58.0 * s, CONTROL_H * s), egui::Sense::hover());
+
+    let spacing = ui.spacing_mut();
+    spacing.slider_width = 280.0 * s;
+    spacing.slider_rail_height = 6.0 * s;
+    spacing.interact_size.y = 26.0 * s;
+    let slider = egui::Slider::new(&mut percent, 0..=150)
+        .show_value(false)
+        .trailing_fill(true)
+        .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.5 });
+    let resp = ui.add(slider);
+    if resp.changed() {
+        *volume = percent as f32 / 100.0;
+    }
+    resp.widget_info(|| egui::WidgetInfo::slider(true, percent as f64, name));
+    let text = format!("{} %", percent);
+    ui.painter().text(label.right_center(), egui::Align2::RIGHT_CENTER, text, body_font(ui.ctx()), theme::TEXT);
+}
+
+/// How loud a source is right now.
+pub(crate) fn level_meter(ui: &mut egui::Ui, name: &str, level: f32) {
+    let s = scale(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(346.0 * s, 14.0 * s), egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, name));
+    let level = level.clamp(0.0, 1.0);
+    let colour = match level {
+        l if l > 0.85 => theme::RECORD,
+        l if l > 0.65 => theme::LEVEL_HIGH,
+        _ => theme::LEVEL_GOOD,
     };
-
-    let btn = egui::Button::new(
-        egui::RichText::new(label_text)
-            .font(FontId::monospace(10.5))
-            .strong()
-            .color(text_color),
-    )
-    .fill(fill)
-    .stroke(stroke)
-    .corner_radius(CornerRadius::ZERO)
-    .min_size(Vec2::new(130.0, 26.0));
-
-    ui.add(btn).clicked()
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::FIELD);
+    painter.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * level, rect.height())), CornerRadius::ZERO, colour);
+    painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::CONTROL_STROKE), egui::StrokeKind::Inside);
 }
 
+/// A button showing the hotkey of `action`, to press for changing it.
+pub(crate) fn hotkey_button(ui: &mut egui::Ui, action: &str, keys: &str, listening: bool) -> bool {
+    let s = scale(ui.ctx());
+    let accent = accent_of(ui);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(230.0 * s, CONTROL_H * s), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Change {}: {}", action, keys)));
+    let (text, colour, fill, stroke) = if listening {
+        ("Press the keys", theme::TEXT, tinted(accent), accent)
+    } else if keys.trim().is_empty() {
+        ("Not set", theme::TEXT_DIM, theme::BUTTON, theme::CONTROL_STROKE)
+    } else {
+        (keys, theme::TEXT, theme::BUTTON, theme::CONTROL_STROKE)
+    };
+    let fill = if resp.hovered() && !listening { theme::RAISED } else { fill };
+    let painter = ui.painter();
+    painter.rect(rect, CornerRadius::ZERO, fill, Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, body_font(ui.ctx()), colour);
+    if resp.has_focus() {
+        focus_ring(painter, rect);
+    }
+    resp.clicked()
+}
+
+/// A button. `active` fills it with the accent, for the main action.
 pub(crate) fn squared_button(ui: &mut egui::Ui, text: &str, active: bool, accent: Color32) -> bool {
-    squared_button_sized(ui, text, active, accent, None)
+    squared_button_sized(ui, text, active, accent, 0.0)
 }
 
-pub(crate) fn squared_button_sized(ui: &mut egui::Ui, text: &str, active: bool, accent: Color32, min_size: Option<Vec2>) -> bool {
-    let fill = if active {
-        accent
+/// A button at least `min_width` wide on a 1080p screen.
+pub(crate) fn squared_button_sized(ui: &mut egui::Ui, text: &str, active: bool, accent: Color32, min_width: f32) -> bool {
+    if active {
+        filled_button(ui, text, accent, text_on(accent), accent, min_width)
     } else {
-        theme::BUTTON
-    };
-    let stroke = if active {
-        Stroke::new(1.0_f32, accent)
-    } else {
-        Stroke::new(1.0_f32, theme::CONTROL_STROKE)
-    };
-    let text_color = if active { text_on(accent) } else { theme::TEXT };
-    let sz = min_size.unwrap_or(Vec2::new(36.0, 26.0));
-    let btn = egui::Button::new(egui::RichText::new(text).size(11.5).strong().color(text_color))
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::ZERO)
-        .min_size(sz);
-    ui.add(btn).clicked()
-}
-
-/// Whether a custom widget should draw its highlight: when the pointer is
-/// over it, or when it holds keyboard focus. Widgets that sense clicks are
-/// focusable and activate with Space or Enter, so a hover-only highlight
-/// leaves keyboard users with no visible position.
-pub(crate) fn is_highlighted(resp: &egui::Response) -> bool {
-    resp.hovered() || resp.has_focus()
-}
-
-pub(crate) fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, name: &str, accent: Color32) -> egui::Response {
-    let desired_size = egui::vec2(38.0, 20.0);
-    let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
+        filled_button(ui, text, theme::BUTTON, theme::TEXT, theme::CONTROL_STROKE, min_width)
     }
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, name));
-
-    if ui.is_rect_visible(rect) {
-        let how_on = ui.ctx().animate_bool(response.id, *on);
-        let bg_color = if *on {
-            accent
-        } else {
-            theme::FIELD
-        };
-        let stroke = Stroke::new(1.0_f32, theme::CONTROL_STROKE);
-        ui.painter().rect(rect, CornerRadius::ZERO, bg_color, stroke, egui::StrokeKind::Inside);
-        // Hover or keyboard focus draws a ring outside the switch, against
-        // the dark panel, so it stays visible whatever the accent fill is.
-        if is_highlighted(&response) {
-            ui.painter().rect_stroke(
-                rect.expand(2.0),
-                CornerRadius::ZERO,
-                Stroke::new(1.5_f32, theme::TEXT),
-                egui::StrokeKind::Outside,
-            );
-        }
-        let knob_w = rect.height() - 4.0;
-        let knob_x = egui::lerp((rect.left() + 2.0)..=(rect.right() - knob_w - 2.0), how_on);
-        let knob_rect = egui::Rect::from_min_size(egui::pos2(knob_x, rect.top() + 2.0), egui::vec2(knob_w, knob_w));
-        ui.painter().rect_filled(knob_rect, CornerRadius::ZERO, theme::TEXT);
-    }
-    response
 }
 
-// Section card helper matching GPU Screen Recorder Subsection design (bg_color: #191E22, bold white title)
+pub(crate) fn filled_button(ui: &mut egui::Ui, text: &str, fill: Color32, text_colour: Color32, stroke: Color32, min_width: f32) -> bool {
+    let s = scale(ui.ctx());
+    let font = body_font(ui.ctx());
+    let width = (text_width(ui, text, &font) + 32.0 * s).max(min_width * s).round();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, CONTROL_H * s), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text));
+    let stroke = if resp.hovered() { Stroke::new(2.0_f32, theme::TEXT) } else { Stroke::new(1.0_f32, stroke) };
+    let painter = ui.painter();
+    painter.rect(rect, CornerRadius::ZERO, fill, stroke, egui::StrokeKind::Inside);
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, font, text_colour);
+    if resp.has_focus() {
+        focus_ring(painter, rect);
+    }
+    resp.clicked()
+}
+
+/// A group of things inside the clips window, with a title.
 pub(crate) fn render_section_card(ui: &mut egui::Ui, header: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let screen_h = ui.ctx().screen_rect().height();
-    let pad_y = if screen_h < 850.0 { 8_i8 } else { 12_i8 };
-    let pad_x = if screen_h < 850.0 { 12_i8 } else { 16_i8 };
-    let header_spacing = if screen_h < 850.0 { 5.0 } else { 8.0 };
-
-    egui::Frame::NONE
-        .fill(theme::ROW)
-        .stroke(Stroke::new(1.0_f32, theme::LINE))
-        .corner_radius(CornerRadius::ZERO)
-        .inner_margin(Margin::symmetric(pad_x, pad_y))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if !header.is_empty() {
-                ui.label(
-                    egui::RichText::new(header)
-                        .size(12.5)
-                        .strong()
-                        .color(theme::TEXT),
-                );
-                ui.add_space(header_spacing);
-            }
-            add_contents(ui);
-        });
+    let s = scale(ui.ctx());
+    egui::Frame::NONE.fill(theme::ROW).inner_margin(Margin::same((20.0 * s) as i8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if !header.is_empty() {
+            ui.label(egui::RichText::new(header).font(body_font(ui.ctx())).strong());
+            ui.add_space(8.0 * s);
+        }
+        add_contents(ui);
+    });
 }

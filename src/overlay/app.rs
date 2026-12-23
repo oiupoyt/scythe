@@ -41,8 +41,6 @@ pub struct ScytheOverlayApp {
 
     pub(crate) mic_vu: f32,
     pub(crate) sys_vu: f32,
-    pub(crate) mic_test_active: bool,
-    pub(crate) sys_test_active: bool,
     pub(crate) listening_keybind: Option<HotkeyAction>,
     pub(crate) folder_dialog_open: bool,
 
@@ -114,8 +112,6 @@ impl ScytheOverlayApp {
             window_prepared: false,
             mic_vu: 0.0,
             sys_vu: 0.0,
-            mic_test_active: false,
-            sys_test_active: false,
             listening_keybind: None,
             folder_dialog_open: false,
             clips: Vec::new(),
@@ -382,7 +378,7 @@ impl ScytheOverlayApp {
         let needs = RepaintNeeds {
             animating: self.hud_notification.is_some(),
             capturing_keybind: self.listening_keybind.is_some(),
-            live_meters_visible: matches!(self.current_view, ShadowPlayView::Settings(SettingsTab::Replay | SettingsTab::Record)),
+            live_meters_visible: matches!(self.current_view, ShadowPlayView::Settings(SettingsTab::Audio)),
             timer_running: self.status.is_recording || self.status.is_streaming,
         };
         if let Some(wait) = repaint_interval(&needs) {

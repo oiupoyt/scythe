@@ -31,14 +31,14 @@ impl HotkeyAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Menu => "Menu Overlay",
-            Self::SaveReplay => "Save Instant Replay",
-            Self::ToggleRecord => "Start / Stop Record",
-            Self::PauseRecord => "Start / Stop Record (second key)",
-            Self::Screenshot => "Take Screenshot",
-            Self::ToggleCursor => "Toggle Mouse Cursor",
-            Self::MuteMic => "Mute / Unmute Microphone",
-            Self::MuteSystem => "Mute / Unmute System Audio",
+            Self::Menu => "Open or close the overlay",
+            Self::SaveReplay => "Save the replay",
+            Self::ToggleRecord => "Start or stop recording",
+            Self::PauseRecord => "Start or stop recording, second key",
+            Self::Screenshot => "Take a screenshot",
+            Self::ToggleCursor => "Show or hide the cursor",
+            Self::MuteMic => "Mute the microphone",
+            Self::MuteSystem => "Mute system sound",
         }
     }
 

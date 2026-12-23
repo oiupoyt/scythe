@@ -260,7 +260,7 @@ impl ScytheOverlayApp {
                 }
             }
             _ => {
-                let back_rect = egui::Rect::from_min_size(egui::pos2(top_left.x + 12.0, top_left.y + 10.0), Vec2::new(88.0, 28.0));
+                let back_rect = egui::Rect::from_min_size(egui::pos2(top_left.x + 12.0, top_left.y + 8.0), Vec2::new(88.0, 32.0));
                 let back_resp = ui.allocate_rect(back_rect, egui::Sense::click());
                 back_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back"));
                 let back_hov = is_highlighted(&back_resp);
@@ -280,8 +280,8 @@ impl ScytheOverlayApp {
                 painter.text(
                     back_rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    "< BACK",
-                    FontId::proportional(11.5),
+                    "Back",
+                    FontId::proportional(14.0),
                     if back_hov { readable_accent(accent) } else { theme::TEXT },
                 );
 
@@ -482,7 +482,7 @@ impl ScytheOverlayApp {
             self.switch_view(ShadowPlayView::Gallery);
         }
         if settings_clicked {
-            self.switch_view(ShadowPlayView::Settings(SettingsTab::General));
+            self.switch_view(ShadowPlayView::Settings(SettingsTab::Video));
         }
 
         // Nothing on the HUD works without the recorder, so say so.
@@ -575,7 +575,7 @@ impl ScytheOverlayApp {
         );
         match clicked {
             Some(0) => self.toggle_recording(),
-            Some(_) => self.switch_view(ShadowPlayView::Settings(SettingsTab::Record)),
+            Some(_) => self.switch_view(ShadowPlayView::Settings(SettingsTab::Video)),
             None => {}
         }
 
