@@ -40,6 +40,8 @@ khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 glow = "0.17.0"
 egui_glow = "0.38.1"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+# libX11 and its extensions, loaded at run time: a Wayland-only system has none.
+x11-dl = "2.21.0"
 
 [profile.release]
 opt-level = 3

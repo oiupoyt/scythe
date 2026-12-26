@@ -11,7 +11,6 @@ type Egl = egl::DynamicInstance<egl::EGL1_5>;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Platform {
     Wayland = 0x31D8,
-    #[allow(dead_code)] // For the X11 window, which is being written.
     X11 = 0x31D5,
 }
 

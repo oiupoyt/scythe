@@ -44,13 +44,39 @@ pub(super) fn run(overlay: Overlay, wakes: Channel<Wake>) -> Result<(), String> 
 /// Picks by what the session offers. `forced` is SCYTHE_OVERLAY, for tests
 /// and for working around a compositor that offers something broken.
 fn choose(forced: Option<&str>, layer_shell: impl FnOnce() -> bool, x11: impl FnOnce() -> bool) -> Result<Backend, String> {
-    let _ = (forced, layer_shell, x11);
-    todo!("choose a backend")
+    match forced.map(str::trim).filter(|name| !name.is_empty()) {
+        Some("wayland") => Ok(Backend::Wayland),
+        Some("x11") => Ok(Backend::X11),
+        Some(other) => Err(format!("SCYTHE_OVERLAY is {:?}; it can be wayland or x11", other)),
+        None if layer_shell() => Ok(Backend::Wayland),
+        None if x11() => Ok(Backend::X11),
+        None => Err("the overlay needs a Wayland compositor with layer shell, or an X server".to_string()),
+    }
 }
 
-/// Whether a Wayland compositor is there and offers layer surfaces.
+/// Whether a Wayland compositor is there and offers layer surfaces. One
+/// round trip on a connection of its own.
 fn wayland_has_layer_shell() -> bool {
-    false
+    use smithay_client_toolkit::reexports::client::globals::{GlobalListContents, registry_queue_init};
+    use smithay_client_toolkit::reexports::client::protocol::wl_registry;
+    use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle};
+
+    struct Probe;
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Probe {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    let Ok(connection) = Connection::connect_to_env() else { return false };
+    let Ok((globals, _)) = registry_queue_init::<Probe>(&connection) else { return false };
+    globals.contents().with_list(|list| list.iter().any(|global| global.interface == "zwlr_layer_shell_v1"))
 }
 
 #[cfg(test)]
