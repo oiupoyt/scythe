@@ -40,7 +40,9 @@ jobs:
             libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev \
             libasound2-dev libwayland-dev libxkbcommon-dev \
             mesa-vulkan-drivers libvulkan1 \
-            ffmpeg xvfb dbus python3-dbus python3-gi
+            ffmpeg xvfb dbus python3-dbus python3-gi \
+            libegl1 libegl-mesa0 libgl1-mesa-dri libx11-6 libxext6 libxtst6 libxi6 \
+            libxrandr2 libxfixes3 libxcursor1 x11-xkb-utils xkb-data
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -99,6 +101,10 @@ jobs:
 
       - name: Start in every kind of session
         run: bash tests/launch.sh target/release/scythe
+
+      - name: Overlay on X11
+        # On a private Xvfb, with Mesa's software renderer.
+        run: timeout 600 bash tests/overlay_x11.sh target/release/scythe
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
