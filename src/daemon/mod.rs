@@ -106,7 +106,7 @@ async fn record(
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
         let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, audio_running, Instant::now())?;
         let _ = frames_tx.send(first);
-        capture::spawn(source, frames_tx, Box::new(ScreenWatcher::new(Arc::clone(&state), shutdown)), capture_wanted);
+        capture::spawn(source, (frames_tx, inputs.frames.clone()), Box::new(ScreenWatcher::new(Arc::clone(&state), shutdown)), capture_wanted);
         state.set_problem(None);
         state.set_phase(Phase::Ready);
         recorder.run(&inputs);

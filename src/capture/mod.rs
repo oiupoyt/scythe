@@ -66,9 +66,14 @@ pub trait FrameSource: Send {
     fn reopen(&mut self) {}
 }
 
-/// Puts a frame into a queue that may be full.
-pub fn offer(queue: &crossbeam_channel::Sender<Frame>, _taker: &crossbeam_channel::Receiver<Frame>, frame: Frame) {
-    let _ = queue.try_send(frame);
+/// Puts a frame into a queue. If it is full the oldest one goes: a screen that
+/// stops changing sends nothing after its last frame.
+pub fn offer(queue: &crossbeam_channel::Sender<Frame>, taker: &crossbeam_channel::Receiver<Frame>, frame: Frame) {
+    let mut frame = frame;
+    while let Err(crossbeam_channel::TrySendError::Full(back)) = queue.try_send(frame) {
+        let _ = taker.try_recv();
+        frame = back;
+    }
 }
 
 /// A source waited and no frame came. Not a failure: a screencast sends

@@ -2,7 +2,7 @@
 //! of its own.
 
 use crate::capture::{DmaBuf, Error, Frame};
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use pipewire as pw;
 use pw::spa;
 use spa::buffer::{ChunkFlags, DataType};
@@ -41,8 +41,9 @@ impl PipeWireStream {
         let (connected_tx, connected) = bounded(1);
         let size = Size::default();
         let agreed = Arc::clone(&size);
+        let taker = frames.clone();
         let thread = std::thread::spawn(move || {
-            if let Err(e) = run(node, remote, frames_tx, agreed, requests, &connected_tx) {
+            if let Err(e) = run(node, remote, (frames_tx, taker), agreed, requests, &connected_tx) {
                 // Nobody listens any more if the error came later.
                 let _ = connected_tx.try_send(Err(e.to_string()));
             }
@@ -96,7 +97,7 @@ impl Drop for PipeWireStream {
 fn run(
     node: u32,
     remote: OwnedFd,
-    frames: Sender<Frame>,
+    (frames, taker): (Sender<Frame>, Receiver<Frame>),
     size: Size,
     requests: pw::channel::Receiver<Control>,
     connected: &Sender<Result<(), String>>,
@@ -138,15 +139,10 @@ fn run(
         })
         .process(move |stream, format| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
-            // Copying a frame nobody has room for would be a waste.
-            if frames.is_full() {
-                return;
-            }
             if let Some(data) = buffer.datas_mut().first_mut()
                 && let Some(frame) = to_frame(data, format)
-                && let Err(TrySendError::Disconnected(_)) = frames.try_send(frame)
             {
-                eprintln!("Nobody takes the frames of the screencast");
+                crate::capture::offer(&frames, &taker, frame);
             }
         })
         .register()?;

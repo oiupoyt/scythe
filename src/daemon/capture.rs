@@ -3,7 +3,7 @@
 use crate::capture::{Frame, FrameSource, is_no_frame_yet};
 use super::state::{DaemonState, Failure, Retry};
 use crate::config::ScytheConfig;
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -125,6 +125,7 @@ pub(super) trait Watcher: Send {
 struct CaptureLoop {
     source: Box<dyn FrameSource>,
     frames: Sender<Frame>,
+    taker: Receiver<Frame>,
     watcher: Box<dyn Watcher>,
     active: bool,
     errors: u32,
@@ -133,8 +134,8 @@ struct CaptureLoop {
 
 /// Starts the capture thread. While `wanted` is false it takes no frames and
 /// the source is paused.
-pub(super) fn spawn(source: Box<dyn FrameSource>, frames: Sender<Frame>, watcher: Box<dyn Watcher>, wanted: Arc<AtomicBool>) {
-    let mut capture = CaptureLoop { source, frames, watcher, active: true, errors: 0, pauses: 0 };
+pub(super) fn spawn(source: Box<dyn FrameSource>, (frames, taker): (Sender<Frame>, Receiver<Frame>), watcher: Box<dyn Watcher>, wanted: Arc<AtomicBool>) {
+    let mut capture = CaptureLoop { source, frames, taker, watcher, active: true, errors: 0, pauses: 0 };
     std::thread::spawn(move || {
         loop {
             capture.step(wanted.load(Ordering::Relaxed));
@@ -171,7 +172,7 @@ impl CaptureLoop {
                     self.watcher.screen_lost(None);
                 }
                 self.errors = 0;
-                let _ = self.frames.try_send(frame);
+                crate::capture::offer(&self.frames, &self.taker, frame);
             }
             Err(e) if is_no_frame_yet(e.as_ref()) => {}
             Err(e) => {
@@ -217,8 +218,8 @@ mod tests {
     #[test]
     fn test_capture_pauses_and_resumes_on_a_static_screen() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let (frames, _queue) = crossbeam_channel::bounded(1);
-        let mut capture = CaptureLoop { source: Box::new(StaticScreen(calls.clone())), frames, watcher: Box::new(Told(Arc::default())), active: true, errors: 0, pauses: 0 };
+        let (frames, taker) = crossbeam_channel::bounded(1);
+        let mut capture = CaptureLoop { source: Box::new(StaticScreen(calls.clone())), frames, taker, watcher: Box::new(Told(Arc::default())), active: true, errors: 0, pauses: 0 };
         for wanted in [true, false, false, true] {
             capture.step(wanted);
         }
@@ -255,8 +256,8 @@ mod tests {
     fn test_a_lost_screen_is_reported_once_and_again_when_it_is_back() {
         for (failures, expected) in [(3, vec![]), (LOST_AFTER * 2, vec!["the screencast ended", "back"])] {
             let told = Arc::new(Mutex::new(Vec::new()));
-            let (frames, _queue) = crossbeam_channel::bounded(1);
-            let mut capture = CaptureLoop { source: Box::new(Flaky(failures + 1)), frames, watcher: Box::new(Told(told.clone())), active: true, errors: 0, pauses: 0 };
+            let (frames, taker) = crossbeam_channel::bounded(1);
+            let mut capture = CaptureLoop { source: Box::new(Flaky(failures + 1)), frames, taker, watcher: Box::new(Told(told.clone())), active: true, errors: 0, pauses: 0 };
             for _ in 0..=failures {
                 capture.step(true);
             }
