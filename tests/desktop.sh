@@ -52,6 +52,18 @@ expect "it records X11" "[ '$(echo "$FOUND" | head -1)' = 1280,720 ]"
 kill $X; systemctl --user unset-environment DISPLAY
 expect "it notices the logout" "wait_for 'status | grep -q \"no desktop\"'"
 
+echo "== X11 with nothing to record"
+mkdir -p ~/.config/scythe
+echo '{"replay_enabled": false}' > ~/.config/scythe/config.json
+"$HOME/.local/bin/scythe" --reload
+setsid Xvfb :98 -screen 0 1280x720x24 >/dev/null 2>&1 & X=$!
+wait_for "[ -S /tmp/.X11-unix/X98 ]"
+DISPLAY=:98 systemctl --user import-environment DISPLAY
+expect "the service finds the next session" "wait_for ready"
+kill $X; systemctl --user unset-environment DISPLAY
+expect "it notices the logout while it only waits" "wait_for 'status | grep -q \"no desktop\"'"
+rm ~/.config/scythe/config.json
+
 echo "== Sway"
 mkdir -p ~/.config/sway ~/.config/xdg-desktop-portal ~/.config/xdg-desktop-portal-wlr
 cat > ~/.config/sway/config <<C

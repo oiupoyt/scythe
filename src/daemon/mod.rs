@@ -106,7 +106,7 @@ async fn record(
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
         let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, audio_running, Instant::now())?;
         let _ = frames_tx.send(first);
-        capture::spawn(source, frames_tx, Box::new(ScreenWatcher { state: Arc::clone(&state), shutdown }), capture_wanted);
+        capture::spawn(source, frames_tx, Box::new(ScreenWatcher::new(Arc::clone(&state), shutdown)), capture_wanted);
         state.set_problem(None);
         state.set_phase(Phase::Ready);
         recorder.run(&inputs);
@@ -117,19 +117,36 @@ async fn record(
 }
 
 /// Passes on what the capture thread notices.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct ScreenWatcher {
     state: Arc<DaemonState>,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     shutdown: lifecycle::ShutdownSender,
+    /// The mock needs no desktop, and must not wait for one.
+    in_session: bool,
+}
+
+impl ScreenWatcher {
+    fn new(state: Arc<DaemonState>, shutdown: lifecycle::ShutdownSender) -> Self {
+        #[cfg(target_os = "linux")]
+        let in_session = crate::session::current().is_some();
+        #[cfg(not(target_os = "linux"))]
+        let in_session = false;
+        Self { state, shutdown, in_session }
+    }
+
+    /// Starts over if the desktop is gone.
+    fn check_session(&self) {
+        #[cfg(target_os = "linux")]
+        if self.in_session && crate::session::current().is_none() {
+            lifecycle::start_over(&self.state, &self.shutdown);
+        }
+    }
 }
 
 impl capture::Watcher for ScreenWatcher {
     fn screen_lost(&mut self, why: Option<String>) {
         if let Some(why) = &why {
-            #[cfg(target_os = "linux")]
-            if crate::session::current().is_none() {
-                lifecycle::start_over(&self.state, &self.shutdown);
-            }
+            self.check_session();
             eprintln!("The screen is lost: {}", why);
             crate::overlay::show_shadowplay_toast("RECORDER", why, crate::ipc::ToastIcon::Error);
         }
@@ -138,6 +155,10 @@ impl capture::Watcher for ScreenWatcher {
 
     fn asked_again(&mut self) -> bool {
         self.state.take_reopen()
+    }
+
+    fn while_paused(&mut self) {
+        self.check_session();
     }
 }
 

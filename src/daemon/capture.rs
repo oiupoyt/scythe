@@ -19,6 +19,9 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(3);
 /// How often a paused capture thread checks whether to resume.
 const CAPTURE_PAUSED_POLL: Duration = Duration::from_millis(20);
 
+/// Every five seconds.
+const PAUSES_PER_CHECK: u32 = 250;
+
 /// Opens the capture for this session.
 pub(super) async fn open_source(config: &ScytheConfig, state: &DaemonState) -> Result<Box<dyn FrameSource>, Failure> {
     if std::env::args().any(|arg| arg == "--mock") {
@@ -113,6 +116,9 @@ pub(super) trait Watcher: Send {
     fn screen_lost(&mut self, why: Option<String>);
     /// Whether the user asked for the screen since the last time.
     fn asked_again(&mut self) -> bool;
+    /// Called now and then while no frames are wanted, when a desktop that
+    /// ends would go unnoticed.
+    fn while_paused(&mut self);
 }
 
 /// Fetches frames for as long as they are wanted.
@@ -122,12 +128,13 @@ struct CaptureLoop {
     watcher: Box<dyn Watcher>,
     active: bool,
     errors: u32,
+    pauses: u32,
 }
 
 /// Starts the capture thread. While `wanted` is false it takes no frames and
 /// the source is paused.
 pub(super) fn spawn(source: Box<dyn FrameSource>, frames: Sender<Frame>, watcher: Box<dyn Watcher>, wanted: Arc<AtomicBool>) {
-    let mut capture = CaptureLoop { source, frames, watcher, active: true, errors: 0 };
+    let mut capture = CaptureLoop { source, frames, watcher, active: true, errors: 0, pauses: 0 };
     std::thread::spawn(move || {
         loop {
             capture.step(wanted.load(Ordering::Relaxed));
@@ -149,6 +156,10 @@ impl CaptureLoop {
         }
         if !self.active {
             std::thread::sleep(CAPTURE_PAUSED_POLL);
+            self.pauses += 1;
+            if self.pauses.is_multiple_of(PAUSES_PER_CHECK) {
+                self.watcher.while_paused();
+            }
             return;
         }
         if self.watcher.asked_again() {
@@ -207,7 +218,7 @@ mod tests {
     fn test_capture_pauses_and_resumes_on_a_static_screen() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let (frames, _queue) = crossbeam_channel::bounded(1);
-        let mut capture = CaptureLoop { source: Box::new(StaticScreen(calls.clone())), frames, watcher: Box::new(Told(Arc::default())), active: true, errors: 0 };
+        let mut capture = CaptureLoop { source: Box::new(StaticScreen(calls.clone())), frames, watcher: Box::new(Told(Arc::default())), active: true, errors: 0, pauses: 0 };
         for wanted in [true, false, false, true] {
             capture.step(wanted);
         }
@@ -225,6 +236,8 @@ mod tests {
         fn asked_again(&mut self) -> bool {
             false
         }
+
+        fn while_paused(&mut self) {}
     }
 
     /// Fails as often as it is told to, then has a frame.
@@ -243,7 +256,7 @@ mod tests {
         for (failures, expected) in [(3, vec![]), (LOST_AFTER * 2, vec!["the screencast ended", "back"])] {
             let told = Arc::new(Mutex::new(Vec::new()));
             let (frames, _queue) = crossbeam_channel::bounded(1);
-            let mut capture = CaptureLoop { source: Box::new(Flaky(failures + 1)), frames, watcher: Box::new(Told(told.clone())), active: true, errors: 0 };
+            let mut capture = CaptureLoop { source: Box::new(Flaky(failures + 1)), frames, watcher: Box::new(Told(told.clone())), active: true, errors: 0, pauses: 0 };
             for _ in 0..=failures {
                 capture.step(true);
             }
