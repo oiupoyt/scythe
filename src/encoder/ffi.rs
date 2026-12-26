@@ -232,13 +232,13 @@ impl Scaler {
             check(av_frame_make_writable(self.output.as_ptr()), "cannot reuse an image")?;
             let letterboxed = view.place != Rect::sized(canvas.0, canvas.1);
             let out = self.output.get();
-            if letterboxed && view.place.x < 0 {
+            if letterboxed {
                 planes.fill_black(out, self.full_range);
             }
-            let first = pixels;
+            let first = pixels.add(view.area.y as usize * stride as usize + view.area.x as usize * 4);
             let source = [first, ptr::null(), ptr::null(), ptr::null()];
             let strides = [stride, 0, 0, 0];
-            let target = planes.at(out, Rect::sized(view.place.width, view.place.height));
+            let target = planes.at(out, view.place);
             let rows = sws_scale(
                 self.context,
                 source.as_ptr(),

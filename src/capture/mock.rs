@@ -44,7 +44,7 @@ impl MockCapture {
     /// and then; a region is a crop of the screen, as on Wayland.
     pub fn for_target(target: &Target) -> Self {
         let screen = Rect::sized(SCREEN.0, SCREEN.1);
-        let (sizes, capturing): (&[(u32, u32)], Capturing) = match &(Target::Screen { output: String::new() }) {
+        let (sizes, capturing): (&[(u32, u32)], Capturing) = match target {
             Target::Screen { .. } => (&[SCREEN], Capturing { label: Label::new("Mock"), ..Capturing::default() }),
             Target::Window { .. } => {
                 (&WINDOW_SIZES, Capturing { label: Label::new("Mock window"), resizes: true, ..Capturing::default() })

@@ -40,7 +40,7 @@ impl PortalRequest {
     /// target.
     pub fn key(&self) -> String {
         match self.source {
-            PortalSource::Monitor => "window".to_string(),
+            PortalSource::Monitor => format!("screen:{}", self.screen),
             PortalSource::Window => "window".to_string(),
         }
     }
@@ -227,8 +227,8 @@ fn capturing(source: PortalSource, geometry: Option<PortalGeometry>, region: Opt
             None => ("Screen (the portal does not say where it is, so all of it)".to_string(), None),
         },
     };
-    let _ = (text, crop);
-    Capturing { label: label.clone(), crop: None, resizes: false, screen: None }
+    label.set(text);
+    Capturing { label: label.clone(), crop, resizes: source == PortalSource::Window, screen: None }
 }
 
 impl FrameSource for WaylandCapture {

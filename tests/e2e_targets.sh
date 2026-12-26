@@ -125,7 +125,7 @@ record() {  # record <label> <kind> <seconds> <extra env>
     rm -f "$OUT"/*.mp4
     if ! start_daemon "$env"; then fail "$label: daemon did not answer"; return; fi
     local pid=$DPID shown
-    shown=$(ipc GetStatus)
+    for _ in $(seq 60); do shown=$(ipc GetStatus 2>/dev/null); [ -n "$shown" ] && break; sleep 0.1; done
     ipc StartRecording; sleep "$secs"; ipc StopRecording; sleep 2
     kill -0 "$pid" 2>/dev/null || fail "$label: the daemon was replaced while recording"
     stop_daemon

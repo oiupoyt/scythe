@@ -142,7 +142,8 @@ pub(super) fn answer(to: Option<Sender<Reply>>, reply: Reply) {
 
 /// Whether a change needs a new capture session and encoder.
 fn needs_restart(old: &ScytheConfig, new: &ScytheConfig) -> bool {
-    old.show_cursor != new.show_cursor
+    target_changed(old, new)
+        || old.show_cursor != new.show_cursor
         || old.fps != new.fps
         || old.video_codec != new.video_codec
         || old.color_range != new.color_range
@@ -332,7 +333,7 @@ impl Recorder {
         // A window being resized is fitted into the picture. A screen of
         // another size had its mode changed, and is captured anew.
         let size = frame_size(&frame);
-        if self.framing.view(size).is_none() || size != self.framing.canvas() {
+        if self.framing.view(size).is_none() {
             let canvas = self.framing.canvas();
             println!("The screen is {}x{} now, not {}x{}", size.0, size.1, canvas.0, canvas.1);
             return After::Replace(Box::new(self.config.clone()), None);
@@ -672,7 +673,7 @@ impl Recorder {
             answer(reply, Ok(()));
         }
         self.stop_all(&inputs.audio, now);
-        if target_changed(&self.config, new) && recorded && !recorded {
+        if target_changed(&self.config, new) {
             let what = describe(new);
             println!("Capturing {} from now on", what);
             if recorded {

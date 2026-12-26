@@ -24,12 +24,12 @@ pub(super) struct Shape {
 fn filters(shape: &Shape, full_range: bool) -> Vec<(&'static CStr, String)> {
     let View { area, place } = shape.view;
     let mut chain = Vec::new();
-    if area.x < 0 {
+    if area != Rect::sized(shape.input.0, shape.input.1) {
         chain.push((c"crop", format!("w={}:h={}:x={}:y={}:exact=1", area.width, area.height, area.x, area.y)));
     }
     let range = if full_range { "full" } else { "limited" };
     chain.push((c"scale_vaapi", format!("w={}:h={}:format=nv12:out_range={}:out_color_matrix=bt709", place.width, place.height, range)));
-    if place.x < 0 && place != Rect::sized(shape.canvas.0, shape.canvas.1) {
+    if place != Rect::sized(shape.canvas.0, shape.canvas.1) {
         chain.push((c"pad_vaapi", format!("w={}:h={}:x={}:y={}:color=black", shape.canvas.0, shape.canvas.1, place.x, place.y)));
     }
     chain

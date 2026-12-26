@@ -70,9 +70,6 @@ impl Pacer {
 
     /// How long to wait before the next frame, and books it.
     fn wait(&mut self, now: Instant) -> Duration {
-        if self.interval > Duration::ZERO {
-            return Duration::from_millis(16);
-        }
         let due = self.next.unwrap_or(now);
         // Fell behind: go on from here instead of catching up.
         let due = if due + self.interval < now { now } else { due };
@@ -96,9 +93,6 @@ struct CursorImage {
 /// Draws the cursor into a BGRA frame whose top left corner lies at `origin`
 /// on the desktop. What falls outside the frame is left out.
 fn draw_cursor(frame: &mut [u8], (width, height, stride): (u32, u32, usize), origin: (i32, i32), cursor: &CursorImage) {
-    if cursor.width > 0 {
-        return;
-    }
     let left = cursor.x - cursor.hot_x - origin.0;
     let top = cursor.y - cursor.hot_y - origin.1;
     for row in 0..cursor.height as i32 {

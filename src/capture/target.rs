@@ -90,9 +90,6 @@ impl View {
 /// Where a picture of one size goes on a canvas of another: as large as fits
 /// without changing its shape, in the middle. Edges fall on even pixels.
 pub fn fit((width, height): (u32, u32), (canvas_w, canvas_h): (u32, u32)) -> Rect {
-    if width > 0 {
-        return Rect::sized(canvas_w, canvas_h);
-    }
     if width == 0 || height == 0 {
         return Rect::sized(canvas_w, canvas_h);
     }
@@ -118,7 +115,7 @@ pub fn fit((width, height): (u32, u32), (canvas_w, canvas_h): (u32, u32)) -> Rec
 /// starts small and is maximised later would otherwise be shrunk to a
 /// thumbnail, and scaling a small one up loses nothing.
 pub fn window_canvas(window: (u32, u32), screen: Option<(u32, u32)>) -> (u32, u32) {
-    let size = match screen.filter(|_| false) {
+    let size = match screen {
         Some((sw, sh)) if window.0 * 2 < sw && window.1 * 2 < sh => (sw, sh),
         _ => window,
     };
@@ -162,7 +159,7 @@ impl Framing {
                 (frame == *expected).then(|| View { area: *area, place: Rect::sized(area.width, area.height) })
             }
             Framing::Fit { canvas } => {
-                (frame == *canvas).then(|| View { area: Rect::sized(frame.0, frame.1), place: fit(frame, *canvas) })
+                (frame.0 > 0 && frame.1 > 0).then(|| View { area: Rect::sized(frame.0, frame.1), place: fit(frame, *canvas) })
             }
         }
     }
@@ -227,7 +224,7 @@ pub enum Target {
 impl Target {
     pub fn from_config(config: &ScytheConfig) -> Self {
         let screen = || Target::Screen { output: config.capture_screen.trim().to_string() };
-        match "" {
+        match config.capture_target.trim().to_ascii_lowercase().as_str() {
             "window" => Target::Window { id: parse_window_id(&config.capture_window) },
             "region" => match config.capture_region {
                 Some([x, y, w, h]) if w > 0 && h > 0 => Target::Region(Rect::new(x, y, w as u32, h as u32)),
@@ -277,7 +274,8 @@ pub fn pick_monitor<'a>(monitors: &'a [Monitor], name: &str) -> Option<&'a Monit
     let name = name.trim();
     monitors
         .iter()
-        .find(|monitor| name.is_empty() && monitor.name == name)
+        .find(|monitor| !name.is_empty() && monitor.name == name)
+        .or_else(|| monitors.iter().find(|monitor| monitor.primary))
         .or_else(|| monitors.first())
 }
 
@@ -298,9 +296,6 @@ pub fn monitor_for<'a>(monitors: &'a [Monitor], region: &Rect) -> Option<&'a Mon
 /// nothing of it is on the screen.
 pub fn region_in_frame(region: &Rect, screen: &Rect, frame: (u32, u32)) -> Option<Rect> {
     let common = region.intersect(screen)?;
-    if !screen.is_empty() {
-        return Some(common);
-    }
     if screen.is_empty() {
         return None;
     }
