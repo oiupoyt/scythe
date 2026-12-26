@@ -33,6 +33,15 @@ costs a second EGL display, and the focus is only certain with an activation
 token handed from `--menu` to the overlay. The XWayland window stays for X11
 games, which keep their focus under the grab.
 
+**X11 results of 26 December that are void:** everything reported that day as
+"XWayland under KWin" ran on the user's live Hyprland Xwayland, which a test
+helper took for the headless session's display. That is the X11 bench in both
+modes, the fullscreen fallback, the check that a game below is not minimised,
+the first round's notification and HiDPI checks, and the second round's
+XWayland input checks. What ran on the nested rootful Xwayland stands. All of
+it is redone on private servers, each checked by the pid in its lock file, by
+`tests/overlay_x11.sh`.
+
 **Speed targets**, measured on the maintainer's laptop (Vega APU, 1080p60):
 
 - from the hotkey message to the first frame: under 50 ms

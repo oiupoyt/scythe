@@ -213,7 +213,7 @@ impl Rows<'_> {
             .password(secret)
             .font(look.body())
             .text_color(TEXT)
-            .vertical_align(egui::Align::Center);
+            .align(Align2::LEFT_CENTER);
         let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
         let inside = egui::UiBuilder::new().max_rect(place.shrink2(vec2(look.px(12.0), 0.0))).layout(layout);
         let response = self.ui.new_child(inside).add(edit);
