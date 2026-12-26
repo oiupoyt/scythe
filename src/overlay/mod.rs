@@ -107,7 +107,7 @@ fn pressed(input: &egui::InputState, hotkey: &str) -> bool {
     let (mut wanted, mut key) = (egui::Modifiers::NONE, None);
     for part in hotkey.split('+').map(str::trim) {
         match part.to_lowercase().as_str() {
-            "ctrl" | "control" => wanted = wanted | egui::Modifiers::CTRL,
+            "ctrl" | "control" => wanted.ctrl = true,
             "alt" => wanted.alt = true,
             "shift" => wanted.shift = true,
             // The desktop keeps combinations with this one to itself.

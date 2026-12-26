@@ -19,7 +19,7 @@ pub(super) enum Job {
 }
 
 #[derive(Debug)]
-pub(super) enum Event {
+pub(crate) enum Event {
     /// What the recorder is doing. None if it does not answer.
     Status(Option<Box<DaemonStatus>>),
     /// How a job went: what to say, or why it failed.
@@ -123,7 +123,11 @@ fn feed(watched: &Watched, mut ask: impl FnMut() -> Option<DaemonStatus>, report
             watching = changed.wait(watching).unwrap_or_else(PoisonError::into_inner);
         }
         drop(watching);
-        let status = ask();
+        let mut status = ask();
+        if let Some(status) = &mut status {
+            // Sound levels change all the time, and nothing shows them here.
+            (status.mic_level_peak, status.system_level_peak) = (0.0, 0.0);
+        }
         let seen = serde_json::to_string(&status).unwrap_or_default();
         if last.as_ref() != Some(&seen) {
             last = Some(seen);
@@ -150,9 +154,12 @@ mod tests {
             let ask = || {
                 // Starts to record at the third question.
                 let recording = count.fetch_add(1, Ordering::SeqCst) >= 2;
-                Some(DaemonStatus { is_recording: recording, ..DaemonStatus::default() })
+                let level = count.load(Ordering::SeqCst) as f32;
+                Some(DaemonStatus { is_recording: recording, mic_level_peak: level, ..DaemonStatus::default() })
             };
-            feed(&watching, ask, |status| drop(tell.send(status.unwrap().is_recording)));
+            feed(&watching, ask, |status| {
+                let _ = tell.send(status.unwrap().is_recording);
+            });
         });
         std::thread::sleep(ASK_EVERY * 2);
         assert_eq!(asked.load(Ordering::SeqCst), 0, "asked while nobody was looking");
