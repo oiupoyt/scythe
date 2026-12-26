@@ -201,6 +201,8 @@ struct Atoms {
     notification: xlib::Atom,
     resources: xlib::Atom,
     compositor: xlib::Atom,
+    supporting_wm: xlib::Atom,
+    client_state: xlib::Atom,
 }
 
 /// The connection, and the libraries, all loaded at run time.
@@ -295,6 +297,8 @@ impl X {
                 "_NET_WM_WINDOW_TYPE_NOTIFICATION".to_string(),
                 "RESOURCE_MANAGER".to_string(),
                 format!("_NET_WM_CM_S{}", screen),
+                "_NET_SUPPORTING_WM_CHECK".to_string(),
+                "WM_STATE".to_string(),
             ];
             let names: Vec<CString> = names.into_iter().map(|name| CString::new(name).unwrap_or_default()).collect();
             let mut pointers: Vec<*mut c_char> = names.iter().map(|name| name.as_ptr().cast_mut()).collect();
@@ -319,6 +323,8 @@ impl X {
                 notification: found[14],
                 resources: found[15],
                 compositor: found[16],
+                supporting_wm: found[17],
+                client_state: found[18],
             };
             let input_method = open_input_method(&xlib, display);
             Ok(Self { xlib, randr, fixes, themes, input, shared, display, root, screen, atoms, xwayland, input_method })
@@ -391,6 +397,45 @@ impl X {
                 .collect();
             (input.XIFreeDeviceInfo)(list);
             devices
+        }
+    }
+
+    /// The first 32 bit value of a window property, of any type.
+    unsafe fn property(&self, window: xlib::Window, property: xlib::Atom) -> Option<c_ulong> {
+        let (mut kind, mut format, mut count, mut after) = (0, 0, 0, 0);
+        let mut data: *mut u8 = null_mut();
+        unsafe {
+            let status = (self.xlib.XGetWindowProperty)(
+                self.display,
+                window,
+                property,
+                0,
+                1,
+                xlib::False,
+                xlib::AnyPropertyType as xlib::Atom,
+                &mut kind,
+                &mut format,
+                &mut count,
+                &mut after,
+                &mut data,
+            );
+            if status != 0 || data.is_null() {
+                return None;
+            }
+            let value = (kind != 0 && format == 32 && count > 0).then(|| *(data as *const c_long) as c_ulong);
+            (self.xlib.XFree)(data.cast());
+            value
+        }
+    }
+
+    /// Whether an X11 client window has the focus, which XWayland needs to
+    /// grab.
+    unsafe fn x11_focused(&self) -> bool {
+        unsafe {
+            let window_manager = self.property(self.root, self.atoms.supporting_wm).is_some_and(|check| check != 0);
+            let active = self.property(self.root, self.atoms.active_window).unwrap_or(0);
+            let active_is_client = active > 1 && self.property(active, self.atoms.client_state).is_some();
+            x11_focused(window_manager, active_is_client, self.focus())
         }
     }
 
@@ -1206,7 +1251,7 @@ impl Shell {
         let Some(monitor) = pick_monitor(&monitors, (pointer_x, pointer_y)) else { return };
         let frame = self.monitors.iter().find(|(found, _)| *found == monitor).map_or(frame_time(0), |(_, frame)| *frame);
         let scale = xft_scale(&unsafe { x.resources() });
-        let mode = mode_for(part, x.xwayland, x11_focused(false, false, unsafe { x.focus() }));
+        let mode = mode_for(part, x.xwayland, unsafe { x.x11_focused() });
         let place = match part {
             Part::Main => Place::from(monitor),
             Part::Toast => toast_place(monitor, scale),
@@ -1605,8 +1650,7 @@ fn mode_for(part: Part, xwayland: bool, x11_focused: bool) -> Mode {
 /// window, on a window of their own while a Wayland window is focused.
 /// Without one, the input focus, 0 for none and 1 for PointerRoot.
 fn x11_focused(window_manager: bool, active_is_client: bool, focus: c_ulong) -> bool {
-    let _ = (window_manager, active_is_client, focus);
-    todo!()
+    if window_manager { active_is_client } else { focus > 1 }
 }
 
 /// `statuses` are the latest answers for the keyboard and the pointer, 0
