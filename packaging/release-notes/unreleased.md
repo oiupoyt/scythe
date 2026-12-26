@@ -18,6 +18,7 @@
 
 ### Fixed
 - Recordings and livestreams started with their sound a few frames ahead of the picture.
+- A livestream whose connection breaks says so. It used to end without a word.
 - Sound that was not ready when Scythe started at login stayed off.
 - Replays saved after a recording had their sound seconds early.
 - On Hyprland 0.57 the overlay and notifications were never floated, pinned or placed, because Hyprland refused their window rules. The rules also come back after a config reload.

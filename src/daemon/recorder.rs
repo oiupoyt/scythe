@@ -342,8 +342,12 @@ impl Recorder {
     fn tick(&mut self, now: Instant) {
         self.check_audio(now);
         self.check_replay(now);
-        if self.stream.as_ref().is_some_and(|stream| !stream.is_alive()) {
+        if let Some(stream) = self.stream.as_ref().filter(|stream| !stream.is_alive()) {
+            let lost = stream.lost();
             self.stop_stream();
+            if let Some(why) = lost {
+                self.host.notify("LIVESTREAM", &format!("The connection to the server was lost: {}", why), ToastIcon::Error);
+            }
         }
         if !self.capture_needed() {
             self.screen.fresh = false;
