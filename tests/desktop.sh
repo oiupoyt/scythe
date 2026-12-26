@@ -66,11 +66,16 @@ systemctl --user start pipewire.socket pipewire wireplumber
 # As from a console: the session type stays "tty".
 XDG_SESSION_TYPE=tty XDG_CURRENT_DESKTOP=sway WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman setsid sway > "$T/sway.log" 2>&1 & S=$!
 expect "the service finds the Sway session" "wait_for ready"
+wait_for "pgrep swaybg"; sleep 1
 FOUND=$(record)
 echo "$FOUND"
+WAYLAND_DISPLAY=$(basename "$XDG_RUNTIME_DIR"/wayland-?) grim "$T/truth.png"
+echo "What Sway shows: $(ffmpeg -v error -i "$T/truth.png" -vf "crop=2:2:iw/2:ih/2,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1)"
 expect "it records Sway" "[ '$(echo "$FOUND" | head -1)' = 1920,1080 ]"
 expect "in the right colours" "is_orange $(echo "$FOUND" | tail -1)"
 expect "it saves a replay" "'$HOME/.local/bin/scythe' --save && ls '$HOME'/Videos/Replay*.mp4"
+systemctl --user kill -s KILL xdg-desktop-portal-wlr
+expect "it notices that the portal crashed, and recovers" "wait_for 'status | grep -q Problem' && wait_for ready && record | grep -q 1920,1080"
 kill $S
 expect "it notices the logout" "wait_for 'status | grep -q \"no desktop\"'"
 expect "all that in one process, without a crash" "[ '$STARTED' = \"\$(pid)\" ]"
