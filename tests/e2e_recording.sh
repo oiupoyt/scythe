@@ -97,6 +97,12 @@ start_daemon() {
     done
     fail "the daemon did not start"; tail -20 "$T/daemon.log"; exit 1
 }
+# Another number of tracks takes a new daemon.
+reload_with_other_tracks() {
+    ipc '"ReloadConfig"' 2>/dev/null; sleep 2
+    for _ in $(seq 50); do ipc '"PauseRecording"' 2>&1 | grep -q "nothing is being" && break; sleep 0.2; done
+    DPID=$(pgrep -f "^$BIN daemon" | head -1)
+}
 newest() { ls -t "$OUT"/"$1"*.mp4 2>/dev/null | head -1; }
 
 # check <label> <file> <seconds from> <to> [track titles, with commas]
@@ -137,6 +143,24 @@ print(("FAIL  %s: %s" % (text, "; ".join(wrong))) if wrong else "PASS  " + text)
 sys.exit(bool(wrong))
 P
 check() { python3 "$T/check.py" "$@" || FAILS=$((FAILS + 1)); }
+
+cat > "$T/stream.py" <<'P'
+import json, subprocess, sys
+def run(*a): return subprocess.run(a, capture_output=True, text=True)
+def packets(kind, field):
+    return [x.split(",")[0] for x in run("ffprobe", "-v", "error", "-select_streams", kind, "-show_entries", "packet=" + field, "-of", "csv=p=0", sys.argv[1]).stdout.split()]
+kinds = [s["codec_type"] + " " + s["codec_name"] for s in json.loads(run("ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", sys.argv[1]).stdout or "{}").get("streams", [])]
+if len(kinds) < 2: sys.exit("FAIL  what the server got: %s" % kinds)
+video, sound = [sorted(float(t) for t in packets(kind, "pts_time")) for kind in ("v:0", "a:0")]
+step = lambda t: round(max(b - a for a, b in zip(t, t[1:])) * 1000)
+errors = [l for l in run("ffmpeg", "-v", "error", "-i", sys.argv[1], "-f", "null", "-").stderr.splitlines() if l.strip()]
+length = video[-1] - video[0]
+text = "the server got %s: %.2f s, sound ends %d ms from the picture, longest steps %d and %d ms, %d decode errors" % (kinds, length, (sound[-1] - video[-1]) * 1000, step(video), step(sound), len(errors))
+# 11 s or more: 2 before, 8 with the recording and its pause, and the check of its file.
+good = len(kinds) == 2 and length > 10.5 and abs(sound[-1] - video[-1]) < 0.2 and step(video) < 250 and step(sound) < 60 and "K" in packets("v:0", "flags")[0] and not errors
+print(("PASS  " if good else "FAIL  ") + text)
+sys.exit(not good)
+P
 
 # loudness of a tone in a part of a track: level <file> <track> <tone> <from> <seconds>
 level() {
@@ -180,9 +204,7 @@ ipc '{"SetReplay": false}'
 
 echo "--- two tracks, one of them an application that comes and goes"
 config false '"audio_tracks": [{"name": "Game", "sources": [{"App": "test game"}]}, {"name": "Everything", "sources": ["System"]}]'
-ipc '"ReloadConfig"'; sleep 2
-for _ in $(seq 50); do ipc '"PauseRecording"' 2>&1 | grep -q "nothing is being" && break; sleep 0.2; done
-kill -0 "$DPID" 2>/dev/null || DPID=$(pgrep -f "^$BIN daemon" | head -1)
+reload_with_other_tracks
 ipc '"StartRecording"'; sleep 3
 play "Test Game" 1000; GAME=$PLAYER; sleep 3; kill "$GAME"; sleep 3
 play "Test Game" 1000; GAME=$PLAYER; sleep 3
@@ -204,9 +226,7 @@ kill -0 "$GAME" 2>/dev/null && pass "the game plays on after the recording" || f
 
 echo "--- killed in the middle of a recording"
 config false
-ipc '"ReloadConfig"' 2>/dev/null; sleep 2
-for _ in $(seq 50); do ipc '"PauseRecording"' 2>&1 | grep -q "nothing is being" && break; sleep 0.2; done
-DPID=$(pgrep -f "^$BIN daemon" | head -1)
+reload_with_other_tracks
 ipc '"StartRecording"'; sleep 8.5
 kill -9 "$DPID"; sleep 0.5; F=$(newest Recording)
 ffprobe -v error "$F" 2>/dev/null && pass "the file can be opened as the crash left it" || fail "the file cannot be opened"
@@ -217,6 +237,37 @@ grep "which was cut off\|stays as it is" "$T/daemon.log"
 check "8.5 s recovered" "$F" 6.5 8.8 "" 1.1
 [ -z "$(ls "$T/home/.local/state/scythe/unfinished")" ] && pass "it is not repaired again next time" || fail "the note is still there"
 ls "$OUT" | grep -v "mp4$" && fail "left something in the folder"
+
+echo "--- a livestream, with a recording that is paused meanwhile"
+# serve <file>: takes one stream and writes it to a file. Sets SERVER.
+serve() {
+    setsid ffmpeg -v error -y -listen 1 -f flv -i "rtmp://127.0.0.1:$PORT/live/test" -map 0 -c copy "$1" > "$T/server.log" 2>&1 & SERVER=$!
+    GROUPS_TO_END="$GROUPS_TO_END $SERVER"
+    sleep 1
+}
+PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+config false '"audio_tracks": [{"name": "Music", "sources": ["System"]}, {"name": "Voice", "sources": ["Microphone"]}], "stream_url": "rtmp://127.0.0.1:'"$PORT"'/live/", "stream_key": "test"'
+reload_with_other_tracks
+ANSWER=$(ipc '"StartStreaming"' 2>&1) && fail "a stream without a server is said to run" || pass "without a server: $ANSWER"
+[ "$(ipc '"GetStatus"' is_streaming)" = False ] || sleep 1
+[ "$(ipc '"GetStatus"' is_streaming)" = False ] && pass "and it is not shown as running" || fail "it is shown as running"
+serve "$T/stream.mkv"
+ANSWER=$(ipc '"StartStreaming"' 2>&1) && pass "connected" || fail "did not connect: $ANSWER"
+sleep 2; ipc '"StartRecording"'; sleep 3; ipc '"PauseRecording"'; sleep 3; ipc '"ResumeRecording"'; sleep 2; ipc '"StopRecording"'
+check "the recording leaves out the pause" "$(newest Recording)" 4.6 5.7 "Music,Voice"
+sleep 1; ipc '"StopStreaming"'
+for _ in $(seq 50); do kill -0 "$SERVER" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$SERVER" 2>/dev/null && fail "the server was not told that the stream is over" || pass "the server saw the stream end"
+cat "$T/server.log"
+python3 "$T/stream.py" "$T/stream.mkv" || FAILS=$((FAILS + 1))
+
+echo "--- the server goes away"
+serve "$T/lost.mkv"
+ipc '"StartStreaming"' || fail "did not connect again"
+sleep 3; kill -9 "$SERVER"
+for i in $(seq 100); do [ "$(ipc '"GetStatus"' is_streaming)" = False ] && break; sleep 0.1; done
+[ "$(ipc '"GetStatus"' is_streaming)" = False ] && pass "noticed after $((i / 10)) s" || fail "the stream is still shown as running after 10 s"
+grep -q "LIVESTREAM: .*lost" "$T/daemon.log" && pass "the user is told: $(grep -o "LIVESTREAM: .*lost[^(]*" "$T/daemon.log" | head -1)" || fail "nobody is told"
 
 ipc '"StopDaemon"'; sleep 1
 kill "$GAME" "$MUSIC" 2>/dev/null
