@@ -70,8 +70,8 @@ pub(super) struct Segment {
     gate: Option<SegmentStartGate>,
     stretches: Vec<Stretch>,
     tracks: Vec<Track>,
-    /// Sound from after the start was asked for, which may come out before
-    /// the keyframe that decides where the start is.
+    /// The latest sound without a stretch: it may come out before the
+    /// keyframe that decides where the next one starts.
     waiting: VecDeque<(usize, Packet)>,
     /// Pictures from before the pause are still in the encoder.
     tail_missing: bool,
@@ -94,7 +94,6 @@ impl Segment {
     /// has not issued yet.
     pub(super) fn pause(&mut self, end_pts: i64) {
         self.gate = None;
-        self.waiting.clear();
         if let Some(stretch) = self.stretches.last_mut()
             && stretch.end.is_none()
         {
@@ -156,11 +155,12 @@ impl Segment {
                 }
                 Some(stretch) => break stretch,
                 None => {
-                    if self.gate.is_some() {
-                        self.waiting.push_back((track, packet.clone()));
-                        if self.waiting.len() > MAX_WAITING {
-                            self.waiting.pop_front();
-                        }
+                    // Also while paused: the clock of the picture can be a
+                    // few frames behind, so what comes in now may be from
+                    // after the resume. What is not gets sorted out then.
+                    self.waiting.push_back((track, packet.clone()));
+                    if self.waiting.len() > MAX_WAITING {
+                        self.waiting.pop_front();
                     }
                     return None;
                 }
