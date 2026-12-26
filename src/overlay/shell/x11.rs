@@ -88,6 +88,7 @@ pub(super) fn run(overlay: Overlay, wakes: Channel<Wake>) -> Result<(), String> 
         toast,
         events: handle,
         grab: Grab::default(),
+        grab_due: false,
         keys: KeysDown::default(),
         cursor: egui::CursorIcon::Default,
         cursors: Vec::new(),
@@ -922,6 +923,8 @@ struct Shell {
     toast: View,
     events: LoopHandle<'static, Self>,
     grab: Grab,
+    /// The main window is open and its grabs are to be taken.
+    grab_due: bool,
     keys: KeysDown,
     cursor: egui::CursorIcon,
     cursors: Vec<(egui::CursorIcon, xlib::Cursor)>,
@@ -986,6 +989,11 @@ impl Shell {
                     }
                     self.draw_if_needed(part);
                 }
+            }
+            if self.grab_due && self.main.window.is_some() {
+                self.grab_due = false;
+                self.grab = Grab::default();
+                self.grab_or_retry();
             }
             // Drawing talks to the server, and Xlib may have read events
             // meanwhile that the socket no longer announces. This also sends
@@ -1284,15 +1292,14 @@ impl Shell {
             self.keys = KeysDown::default();
             self.cursor = egui::CursorIcon::Default;
             self.show_cursor();
-            if mode == Mode::Over {
-                self.grab = Grab::default();
-                self.grab_or_retry();
-            }
+            // The grabs take several round trips; they follow the first frame.
+            self.grab_due = mode == Mode::Over;
         }
     }
 
     fn close(&mut self, part: Part) {
         if part == Part::Main {
+            self.grab_due = false;
             // Before the window goes: XWayland can die destroying a window
             // that still holds a grab.
             self.release();
