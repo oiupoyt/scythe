@@ -266,7 +266,23 @@ pub fn send_overlay_message(message: &OverlayMessage) -> IpcResult<()> {
 }
 
 #[cfg(unix)]
-fn send_overlay_message_to(_path: &std::path::Path, _message: &OverlayMessage, _start: impl FnOnce(), _limit: Duration) -> IpcResult<()> {
+fn send_overlay_message_to(path: &std::path::Path, message: &OverlayMessage, start: impl FnOnce(), limit: Duration) -> IpcResult<()> {
+    let mut connected = Connection::connect(path);
+    if connected.is_err() {
+        // Nothing to hide or end.
+        if matches!(message, OverlayMessage::Hide | OverlayMessage::Quit) {
+            return Ok(());
+        }
+        start();
+        let deadline = std::time::Instant::now() + limit;
+        while connected.is_err() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            connected = Connection::connect(path);
+        }
+    }
+    let mut connection = connected.map_err(|_| "the overlay did not start")?;
+    connection.set_write_timeout(Some(Duration::from_secs(1)))?;
+    write_frame(&mut connection, &serde_json::to_vec(message)?)?;
     Ok(())
 }
 
