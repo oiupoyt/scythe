@@ -3281,6 +3281,7 @@ dependencies = [
  "egui_kittest",
  "ffmpeg-next",
  "ffmpeg-sys-next",
+ "futures-util",
  "global-hotkey",
  "image",
  "libc",

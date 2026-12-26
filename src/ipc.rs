@@ -79,6 +79,22 @@ pub struct DaemonStatus {
     /// How many seconds a saved replay would hold now.
     #[serde(default)]
     pub replay_buffered_sec: u32,
+    /// Hotkeys that do not work as set.
+    #[serde(default)]
+    pub hotkey_problems: Vec<HotkeyProblem>,
+    /// Why controllers do not work, if they should.
+    #[serde(default)]
+    pub controller_problem: Option<String>,
+}
+
+/// A hotkey that could not be bound.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct HotkeyProblem {
+    /// What the hotkey is for, as Settings calls it.
+    pub action: String,
+    /// The keys, as written in the config.
+    pub hotkey: String,
+    pub reason: String,
 }
 
 fn default_true() -> bool {

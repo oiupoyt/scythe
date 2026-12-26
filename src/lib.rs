@@ -8,6 +8,8 @@ pub mod encoder;
 pub mod ring;
 pub mod muxer;
 pub mod hotkey;
+#[cfg(target_os = "linux")]
+pub mod hotkey_binding;
 pub mod hotkey_loop;
 pub mod ipc;
 pub mod overlay;

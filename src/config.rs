@@ -128,6 +128,17 @@ pub struct ScytheConfig {
     pub mute_mic_hotkey: String,
     #[serde(default = "default_mute_sys_hotkey")]
     pub mute_sys_hotkey: String,
+    #[serde(default)]
+    pub replay_toggle_hotkey: String,
+    #[serde(default)]
+    pub save_1min_hotkey: String,
+    #[serde(default)]
+    pub save_10min_hotkey: String,
+    #[serde(default)]
+    pub stream_hotkey: String,
+    /// Whether gamepads can open the overlay and save replays.
+    #[serde(default)]
+    pub controller_enabled: bool,
     #[serde(default = "default_screenshot_resolution")]
     pub screenshot_resolution: String,
     #[serde(default)]
@@ -184,6 +195,11 @@ impl Default for ScytheConfig {
             pause_hotkey: default_pause_hotkey(),
             mute_mic_hotkey: default_mute_mic_hotkey(),
             mute_sys_hotkey: default_mute_sys_hotkey(),
+            replay_toggle_hotkey: String::new(),
+            save_1min_hotkey: String::new(),
+            save_10min_hotkey: String::new(),
+            stream_hotkey: String::new(),
+            controller_enabled: false,
             screenshot_resolution: default_screenshot_resolution(),
             use_monospace_font: false,
         }

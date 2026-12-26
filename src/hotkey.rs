@@ -1,10 +1,9 @@
 //! The global hotkeys: what they do, and how they are written.
 
 use crate::config::ScytheConfig;
-use global_hotkey::hotkey::{HotKey, Modifiers, Code};
 
 /// What a global hotkey can do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyAction {
     Menu,
     SaveReplay,
@@ -14,11 +13,15 @@ pub enum HotkeyAction {
     ToggleCursor,
     MuteMic,
     MuteSystem,
+    ToggleReplay,
+    SaveLastMinute,
+    SaveLastTenMinutes,
+    ToggleStream,
 }
 
 impl HotkeyAction {
     /// Every action, in the order Settings lists them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::Menu,
         Self::SaveReplay,
         Self::ToggleRecord,
@@ -27,6 +30,10 @@ impl HotkeyAction {
         Self::ToggleCursor,
         Self::MuteMic,
         Self::MuteSystem,
+        Self::ToggleReplay,
+        Self::SaveLastMinute,
+        Self::SaveLastTenMinutes,
+        Self::ToggleStream,
     ];
 
     pub fn label(self) -> &'static str {
@@ -39,6 +46,10 @@ impl HotkeyAction {
             Self::ToggleCursor => "Show or hide the cursor",
             Self::MuteMic => "Mute the microphone",
             Self::MuteSystem => "Mute system sound",
+            Self::ToggleReplay => "Turn the replay on or off",
+            Self::SaveLastMinute => "Save the last minute",
+            Self::SaveLastTenMinutes => "Save the last 10 minutes",
+            Self::ToggleStream => "Start or stop the livestream",
         }
     }
 
@@ -53,6 +64,10 @@ impl HotkeyAction {
             Self::ToggleCursor => "--cursor",
             Self::MuteMic => "--mute-mic",
             Self::MuteSystem => "--mute-sys",
+            Self::ToggleReplay => "--replay",
+            Self::SaveLastMinute => "--save-1min",
+            Self::SaveLastTenMinutes => "--save-10min",
+            Self::ToggleStream => "--stream",
         }
     }
 
@@ -67,6 +82,10 @@ impl HotkeyAction {
             Self::ToggleCursor => &mut config.cursor_hotkey,
             Self::MuteMic => &mut config.mute_mic_hotkey,
             Self::MuteSystem => &mut config.mute_sys_hotkey,
+            Self::ToggleReplay => &mut config.replay_toggle_hotkey,
+            Self::SaveLastMinute => &mut config.save_1min_hotkey,
+            Self::SaveLastTenMinutes => &mut config.save_10min_hotkey,
+            Self::ToggleStream => &mut config.stream_hotkey,
         }
     }
 }
@@ -79,110 +98,142 @@ pub fn reset_hotkeys(config: &mut ScytheConfig) {
     }
 }
 
-/// Whether any hotkey differs between two configs.
+/// Whether two configs differ in what listens for hotkeys: the keys, or
+/// whether controllers count.
 pub fn hotkeys_changed(old: &ScytheConfig, new: &ScytheConfig) -> bool {
     let (mut old, mut new) = (old.clone(), new.clone());
     HotkeyAction::ALL.iter().any(|action| action.hotkey(&mut old) != action.hotkey(&mut new))
 }
 
-pub fn parse_hotkey(s: &str) -> Option<HotKey> {
-    let mut mods = Modifiers::empty();
-    let mut code = None;
+/// The modifiers of a hotkey. The bits are those of X11, which Hyprland uses
+/// as well.
+pub mod modifier {
+    pub const SHIFT: u16 = 1;
+    pub const CTRL: u16 = 4;
+    pub const ALT: u16 = 8;
+    pub const SUPER: u16 = 64;
+}
 
-    for part in s.split('+') {
-        let p = part.trim().to_lowercase();
-        match p.as_str() {
-            "ctrl" | "control" => mods |= Modifiers::CONTROL,
-            "shift" => mods |= Modifiers::SHIFT,
-            "alt" => mods |= Modifiers::ALT,
-            "meta" | "super" | "windows" | "cmd" => mods |= Modifiers::META,
-            _ => {
-                code = match p.as_str() {
-                    "a" => Some(Code::KeyA),
-                    "b" => Some(Code::KeyB),
-                    "c" => Some(Code::KeyC),
-                    "d" => Some(Code::KeyD),
-                    "e" => Some(Code::KeyE),
-                    "f" => Some(Code::KeyF),
-                    "g" => Some(Code::KeyG),
-                    "h" => Some(Code::KeyH),
-                    "i" => Some(Code::KeyI),
-                    "j" => Some(Code::KeyJ),
-                    "k" => Some(Code::KeyK),
-                    "l" => Some(Code::KeyL),
-                    "m" => Some(Code::KeyM),
-                    "n" => Some(Code::KeyN),
-                    "o" => Some(Code::KeyO),
-                    "p" => Some(Code::KeyP),
-                    "q" => Some(Code::KeyQ),
-                    "r" => Some(Code::KeyR),
-                    "s" => Some(Code::KeyS),
-                    "t" => Some(Code::KeyT),
-                    "u" => Some(Code::KeyU),
-                    "v" => Some(Code::KeyV),
-                    "w" => Some(Code::KeyW),
-                    "x" => Some(Code::KeyX),
-                    "y" => Some(Code::KeyY),
-                    "z" => Some(Code::KeyZ),
-                    "0" => Some(Code::Digit0),
-                    "1" => Some(Code::Digit1),
-                    "2" => Some(Code::Digit2),
-                    "3" => Some(Code::Digit3),
-                    "4" => Some(Code::Digit4),
-                    "5" => Some(Code::Digit5),
-                    "6" => Some(Code::Digit6),
-                    "7" => Some(Code::Digit7),
-                    "8" => Some(Code::Digit8),
-                    "9" => Some(Code::Digit9),
-                    "f1" => Some(Code::F1),
-                    "f2" => Some(Code::F2),
-                    "f3" => Some(Code::F3),
-                    "f4" => Some(Code::F4),
-                    "f5" => Some(Code::F5),
-                    "f6" => Some(Code::F6),
-                    "f7" => Some(Code::F7),
-                    "f8" => Some(Code::F8),
-                    "f9" => Some(Code::F9),
-                    "f10" => Some(Code::F10),
-                    "f11" => Some(Code::F11),
-                    "f12" => Some(Code::F12),
-                    "space" => Some(Code::Space),
-                    "escape" | "esc" => Some(Code::Escape),
-                    "tab" => Some(Code::Tab),
-                    "enter" | "return" => Some(Code::Enter),
-                    "backspace" => Some(Code::Backspace),
-                    "insert" => Some(Code::Insert),
-                    "delete" | "del" => Some(Code::Delete),
-                    "home" => Some(Code::Home),
-                    "end" => Some(Code::End),
-                    "pageup" | "pgup" | "page_up" => Some(Code::PageUp),
-                    "pagedown" | "pgdn" | "page_down" => Some(Code::PageDown),
-                    _ => None,
-                };
-            }
-        }
+/// A key with the modifiers held for it, read from text such as
+/// "Ctrl+Shift+R".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Combo {
+    /// A sum of the `modifier` bits.
+    pub modifiers: u16,
+    /// The key's name in X11 and xkbcommon.
+    pub key: String,
+    /// Its number there. None for a key only the compositor may know.
+    pub keysym: Option<u32>,
+}
+
+/// Names for the modifiers, in the order they are written.
+pub struct ModifierNames {
+    pub ctrl: &'static str,
+    pub alt: &'static str,
+    pub shift: &'static str,
+    pub super_: &'static str,
+}
+
+impl Combo {
+    /// Reads a hotkey. The error says what is wrong with it.
+    pub fn parse(_text: &str) -> Result<Self, String> {
+        Err("not read yet".to_string())
     }
 
-    code.map(|c| HotKey::new(Some(mods), c))
+    /// The names of the modifiers held.
+    pub fn modifier_names(&self, _names: &ModifierNames) -> Vec<&'static str> {
+        Vec::new()
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Combo {
+    /// The same hotkey for the library that listens on Windows.
+    pub fn for_windows(&self) -> Option<global_hotkey::hotkey::HotKey> {
+        None
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_parse_hotkey_combinations() {
-        assert!(parse_hotkey("Ctrl+Shift+R").is_some());
-        assert!(parse_hotkey("Alt+Z").is_some());
-        assert!(parse_hotkey("F12").is_some());
-        assert!(parse_hotkey("Ctrl+Alt+Delete").is_some());
-        assert!(parse_hotkey("super+space").is_some());
-        assert!(parse_hotkey("").is_none());
-        assert!(parse_hotkey("invalid_key_xyz").is_none());
+    fn parsed(text: &str) -> (u16, String) {
+        let combo = Combo::parse(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
+        (combo.modifiers, combo.key)
     }
 
-    /// Binding hotkeys again takes dozens of hyprctl calls, so a reload
-    /// that did not change any must not do it.
+    #[test]
+    fn test_a_hotkey_is_read_however_it_is_written() {
+        use modifier::*;
+        for text in ["Ctrl+Shift+R", "shift + control + r", "CTRL+SHIFT+r"] {
+            assert_eq!(parsed(text), (CTRL | SHIFT, "r".into()), "{}", text);
+        }
+        for name in ["Super", "Win", "windows", "Meta", "cmd", "Logo"] {
+            assert_eq!(parsed(&format!("{}+Alt+F12", name)), (SUPER | ALT, "F12".into()));
+        }
+        assert_eq!(parsed("F9"), (0, "F9".into()));
+        assert_eq!(parsed("Alt+1"), (ALT, "1".into()));
+    }
+
+    /// The overlay writes keys as egui names them. Some of those could be
+    /// saved but not read again, and the default key was used instead.
+    #[test]
+    fn test_keys_are_known_by_the_names_the_overlay_writes() {
+        let names = [
+            ("ArrowUp", "Up"),
+            ("Page_Up", "Page_Up"),
+            ("PageDown", "Page_Down"),
+            ("Return", "Return"),
+            ("BackSpace", "BackSpace"),
+            ("Minus", "minus"),
+            ("Equals", "equal"),
+            ("Comma", "comma"),
+            ("OpenBracket", "bracketleft"),
+            ("Backtick", "grave"),
+            ("Quote", "apostrophe"),
+            ("F20", "F20"),
+            ("Print", "Print"),
+            ("Esc", "Escape"),
+        ];
+        for (written, name) in names {
+            let combo = Combo::parse(&format!("Ctrl+{}", written)).unwrap();
+            assert_eq!(combo.key, name);
+            assert!(combo.keysym.is_some(), "{} has no number", written);
+        }
+    }
+
+    #[test]
+    fn test_keysyms_are_those_of_x11() {
+        let keysym = |key: &str| Combo::parse(key).unwrap().keysym;
+        assert_eq!([keysym("R"), keysym("7"), keysym("F1"), keysym("F12")], [Some(0x72), Some(0x37), Some(0xffbe), Some(0xffc9)]);
+        assert_eq!([keysym("Space"), keysym("Return"), keysym("Left")], [Some(0x20), Some(0xff0d), Some(0xff51)]);
+    }
+
+    /// Hyprland and Sway know more keys than this table, media keys for one.
+    #[test]
+    fn test_an_unknown_key_is_left_to_the_compositor() {
+        let combo = Combo::parse("Super+XF86AudioMute").unwrap();
+        assert_eq!((combo.key.as_str(), combo.keysym), ("XF86AudioMute", None));
+    }
+
+    #[test]
+    fn test_what_is_no_hotkey_is_refused() {
+        for text in ["", "Ctrl+Shift", "Ctrl+A+B", "Ctrl++", "Alt+\"); os.exit()", "Alt+Z, exec, rm"] {
+            assert!(Combo::parse(text).is_err(), "{:?} was read as a hotkey", text);
+        }
+    }
+
+    #[test]
+    fn test_modifiers_are_written_in_one_order() {
+        const NAMES: ModifierNames = ModifierNames { ctrl: "C", alt: "A", shift: "S", super_: "L" };
+        let combo = Combo::parse("Shift+Super+Alt+Ctrl+X").unwrap();
+        assert_eq!(combo.modifier_names(&NAMES), ["C", "A", "S", "L"]);
+        assert!(Combo::parse("X").unwrap().modifier_names(&NAMES).is_empty());
+    }
+
+    /// Binding hotkeys again takes dozens of requests, so a reload that did
+    /// not change any must not do it.
     #[test]
     fn test_only_a_changed_hotkey_counts_as_a_change() {
         let old = ScytheConfig::default();
@@ -192,14 +243,33 @@ mod tests {
             *action.hotkey(&mut new) = "Ctrl+F12".into();
             assert!(hotkeys_changed(&old, &new), "{} is not looked at", action.label());
         }
+        assert!(hotkeys_changed(&old, &ScytheConfig { controller_enabled: true, ..old.clone() }), "controllers are not looked at");
     }
 
     #[test]
     fn test_every_default_hotkey_can_be_registered() {
         let mut defaults = ScytheConfig::default();
         for action in HotkeyAction::ALL {
-            let combo = action.hotkey(&mut defaults).clone();
-            assert!(parse_hotkey(&combo).is_some(), "{} for {} cannot be read", combo, action.label());
+            let text = action.hotkey(&mut defaults).clone();
+            if !text.is_empty() {
+                let combo = Combo::parse(&text).unwrap_or_else(|e| panic!("{} for {}: {}", text, action.label(), e));
+                assert!(combo.for_windows().is_some(), "Windows cannot listen for {}", text);
+            }
+        }
+    }
+
+    #[test]
+    fn test_windows_gets_the_same_keys() {
+        use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+        let expected = [
+            ("Ctrl+Shift+R", Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyR),
+            ("Super+7", Modifiers::META, Code::Digit7),
+            ("Alt+F11", Modifiers::ALT, Code::F11),
+            ("Alt+Backtick", Modifiers::ALT, Code::Backquote),
+        ];
+        for (text, modifiers, code) in expected {
+            let hotkey = Combo::parse(text).unwrap().for_windows();
+            assert_eq!(hotkey.map(|h| h.id()), Some(HotKey::new(Some(modifiers), code).id()), "{}", text);
         }
     }
 }
