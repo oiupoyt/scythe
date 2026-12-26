@@ -283,7 +283,6 @@ Implemented in [`src/overlay/`](src/overlay/).
   - Rebuilt from scratch replicating the 1:1 visual architecture of `gpu-screen-recorder-ui` (`gsr-notify`).
   - Borderless, shadowless pitch-black (`#000000`) background card with zero rounding (`border-radius: 0`).
   - 4px vertical accent bar on left edge, left icon matching notification type, bold text label, and smooth 0.15s cubic ease-out sliding animation with automatic fade out.
-  - Hyprland window rules configured with `border_size = 0` and `no_shadow = true` to eliminate compositor-drawn borders.
 
 ---
 

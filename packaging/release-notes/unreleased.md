@@ -26,7 +26,6 @@
 - Recordings and livestreams started with their sound a few frames ahead of the picture.
 - Sound that was not ready when Scythe started at login stayed off.
 - Replays saved after a recording had their sound seconds early.
-- On Hyprland 0.57 the overlay and notifications were never floated, pinned or placed, because Hyprland refused their window rules. The rules also come back after a config reload.
 - Changing a hotkey could leave the old one bound, or the new one unbound.
 - Kick was saved as a custom service and Custom RTMP as Twitch.
 - The Livestream tab cut the recording bitrate to 25 Mbps.
