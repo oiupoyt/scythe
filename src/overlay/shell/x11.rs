@@ -1406,6 +1406,47 @@ fn rgba_from_ximage(data: &[u8], width: usize, height: usize, stride: usize, mas
     Some(rgba)
 }
 
+/// The XInput2 devices to grab, from (id, use) pairs: the slave pointers
+/// and the slave keyboards. Grabbing them detaches them from the master
+/// devices, so games that read raw events from the masters get nothing.
+fn slaves(devices: &[(i32, i32)]) -> (Vec<i32>, Vec<i32>) {
+    let _ = devices;
+    todo!()
+}
+
+/// Whether no mouse button is down in a core state mask. A slave grabbed
+/// with a button down never gives its master the release.
+fn buttons_up(state: c_uint) -> bool {
+    let _ = state;
+    todo!()
+}
+
+/// Whether no key is down in an XQueryKeymap bitmap. As for buttons: the
+/// key that opened the overlay is usually still held.
+fn keys_up(keymap: &[u8; 32]) -> bool {
+    let _ = keymap;
+    todo!()
+}
+
+/// A core event state from XInput2's effective modifiers and group.
+fn xi_state(modifiers: i32, group: i32) -> c_uint {
+    let _ = (modifiers, group);
+    todo!()
+}
+
+/// An XInput2 event mask with these event types set.
+fn xi_mask(events: &[i32]) -> [u8; 4] {
+    let _ = events;
+    todo!()
+}
+
+/// Like `rgba_from_ximage`, straight into egui's pixels, quickly for the
+/// usual 8 bits per channel.
+fn pixels_from_ximage(data: &[u8], width: usize, height: usize, stride: usize, masks: [c_ulong; 3]) -> Option<Vec<Color32>> {
+    let _ = (data, width, height, stride, masks);
+    todo!()
+}
+
 /// A mode's refresh rate in Hz, 0 if it cannot be told.
 fn mode_rate(dot_clock: c_ulong, h_total: c_uint, v_total: c_uint, flags: c_ulong) -> i32 {
     let mut lines = f64::from(v_total);
@@ -1562,6 +1603,59 @@ mod tests {
         assert_eq!(pace(Some(Duration::ZERO), frame), Some(frame), "an animation must not spin");
         assert_eq!(pace(Some(Duration::from_secs(2)), frame), Some(Duration::from_secs(2)));
         assert_eq!(pace(None, frame), None, "still: no redraws");
+    }
+
+    #[test]
+    fn test_the_slave_pointers_and_keyboards_are_grabbed() {
+        // Uses: 1 master pointer, 2 master keyboard, 3 slave pointer,
+        // 4 slave keyboard, 5 floating slave.
+        let devices = [(2, 1), (3, 2), (4, 3), (5, 4), (6, 3), (7, 4), (8, 5)];
+        assert_eq!(slaves(&devices), (vec![4, 6], vec![5, 7]));
+        assert_eq!(slaves(&[(2, 1), (3, 2)]), (vec![], vec![]));
+    }
+
+    #[test]
+    fn test_devices_are_taken_only_once_nothing_is_held() {
+        assert!(buttons_up(0));
+        assert!(buttons_up(0x1 | 0x4 | 0x2000), "Shift, Ctrl and the second group are no buttons");
+        assert!(!buttons_up(1 << 8), "button 1");
+        assert!(!buttons_up(1 << 12), "button 5");
+        let mut keymap = [0u8; 32];
+        assert!(keys_up(&keymap));
+        keymap[0] = 0xff;
+        assert!(keys_up(&keymap), "there are no keycodes below 8");
+        keymap[4] |= 1 << 6;
+        assert!(!keys_up(&keymap), "keycode 38, A, is down");
+        assert!(!keys_up(&{
+            let mut high = [0u8; 32];
+            high[31] = 0x80;
+            high
+        }), "keycode 255");
+    }
+
+    #[test]
+    fn test_xinput2_events_read_like_core_events() {
+        assert_eq!(xi_state(0x5, 0), 0x5, "Shift and Ctrl");
+        assert_eq!(xi_state(0x1, 1), 0x2001, "the second group: a second layout");
+        assert_eq!(xi_state(0x1ff, 7), 0xff | (3 << 13), "only the bits core events have");
+        assert_eq!(xi_mask(&[2, 3, 4, 5, 6]), [0x7c, 0, 0, 0], "keys, buttons and motion");
+        assert_eq!(xi_mask(&[]), [0; 4]);
+    }
+
+    #[test]
+    fn test_desktop_pixels_become_egui_pixels() {
+        let rgb = |r, g, b| Color32::from_rgb(r, g, b);
+        let data = [1, 2, 3, 0, 10, 20, 30, 0, 9, 9, 9, 9];
+        let usual = [0xff0000, 0xff00, 0xff];
+        assert_eq!(pixels_from_ximage(&data, 2, 1, 12, usual), Some(vec![rgb(3, 2, 1), rgb(30, 20, 10)]));
+        assert_eq!(pixels_from_ximage(&data, 2, 2, 12, usual), None, "too little data for two rows");
+        assert_eq!(pixels_from_ximage(&data, 1, 1, 4, [0xff, 0xff00, 0xff0000]), Some(vec![rgb(1, 2, 3)]), "red in the low byte");
+        let deep = 0x3ff0_0000u32.to_le_bytes();
+        assert_eq!(pixels_from_ximage(&deep, 1, 1, 4, [0x3ff0_0000, 0xffc00, 0x3ff]), Some(vec![rgb(255, 0, 0)]), "10 bits");
+        // A whole row in the usual format, every byte value.
+        let row: Vec<u8> = (0..=255u8).flat_map(|v| [v, v.wrapping_add(1), v.wrapping_add(2), 0]).collect();
+        let pixels = pixels_from_ximage(&row, 256, 1, 1024, usual).unwrap();
+        assert!(pixels.iter().enumerate().all(|(v, pixel)| *pixel == rgb((v as u8).wrapping_add(2), (v as u8).wrapping_add(1), v as u8)));
     }
 
     #[test]
