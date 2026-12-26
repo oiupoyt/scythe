@@ -1466,6 +1466,9 @@ impl Shell {
         view.stale = false;
 
         let size = Size { pixels: [place.width, place.height], scale: *scale };
+        if part == Part::Main {
+            overlay.set_desktop((place.x, place.y), *scale);
+        }
         let shown = view.canvas.draw(target, size, |ui| {
             if let Some(backdrop) = backdrop.as_mut() {
                 backdrop.paint(ui);

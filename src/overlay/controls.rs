@@ -71,6 +71,31 @@ fn named_button_at(ui: &Ui, look: Look, rect: Rect, name: &str, text: &str, fill
     response.clicked()
 }
 
+/// A slider from 0 to 1. The arrow keys move it by `step`.
+pub(super) fn slider_at(ui: &mut Ui, look: Look, place: Rect, name: &str, share: &mut f32, step: f32) {
+    let id = ui.scope_id().with(("slider", name));
+    let response = ui.interact(place, id, Sense::click_and_drag());
+    if let Some(pointer) = response.interact_pointer_pos() {
+        *share = ((pointer.x - place.left()) / place.width()).clamp(0.0, 1.0);
+    }
+    if response.has_focus() {
+        let arrows = egui::EventFilter { horizontal_arrows: true, ..Default::default() };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, arrows));
+        let count = |key| ui.input(|input| input.num_presses(key)) as f32;
+        *share = (*share + (count(egui::Key::ArrowRight) - count(egui::Key::ArrowLeft)) * step).clamp(0.0, 1.0);
+    }
+    response.widget_info(|| WidgetInfo::slider(true, *share as f64, name));
+    let rail = Rect::from_center_size(place.center(), vec2(place.width(), look.px(6.0)));
+    let x = rail.left() + rail.width() * *share;
+    let painter = ui.painter();
+    painter.rect(rail, 0.0, FIELD, Stroke::new(1.0, OUTLINE), StrokeKind::Outside);
+    painter.rect_filled(rail.with_max_x(x), 0.0, look.accent);
+    painter.rect_filled(Rect::from_center_size(pos2(x, rail.center().y), vec2(look.px(8.0), look.px(22.0))), 0.0, TEXT);
+    if response.has_focus() {
+        focus_ring(ui, look, place);
+    }
+}
+
 /// A page's settings: one below the other, the name on the left and the
 /// control on the right.
 pub(super) struct Rows<'a> {
@@ -230,36 +255,18 @@ impl Rows<'_> {
         const MOST: f32 = 1.5;
         let look = self.look;
         let place = self.row(name, &format!("{:.0} %", *volume * 100.0), look.px(360.0));
-        let id = self.ui.scope_id().with(name);
-        let response = self.ui.interact(place, id, Sense::click_and_drag());
-        if let Some(pointer) = response.interact_pointer_pos() {
-            let share = ((pointer.x - place.left()) / place.width()).clamp(0.0, 1.0);
+        let track = place.with_max_y(place.bottom() - look.px(10.0));
+        let mut share = (*volume / MOST).clamp(0.0, 1.0);
+        slider_at(self.ui, look, track, name, &mut share, 0.05 / MOST);
+        if share != (*volume / MOST).clamp(0.0, 1.0) {
             *volume = (share * MOST * 20.0).round() / 20.0;
         }
-        if response.has_focus() {
-            let arrows = egui::EventFilter { horizontal_arrows: true, ..Default::default() };
-            self.ui.memory_mut(|memory| memory.set_focus_lock_filter(id, arrows));
-            let count = |key| self.ui.input(|input| input.num_presses(key)) as f32;
-            let moved = count(egui::Key::ArrowRight) - count(egui::Key::ArrowLeft);
-            if moved != 0.0 {
-                *volume = ((*volume * 20.0).round() / 20.0 + moved * 0.05).clamp(0.0, MOST);
-            }
-        }
-        response.widget_info(|| WidgetInfo::slider(true, (*volume * 100.0) as f64, name));
-        let rail = Rect::from_center_size(place.center() - vec2(0.0, look.px(5.0)), vec2(place.width(), look.px(6.0)));
-        let x = rail.left() + rail.width() * (*volume / MOST).clamp(0.0, 1.0);
         let painter = self.ui.painter();
-        painter.rect(rail, 0.0, FIELD, Stroke::new(1.0, OUTLINE), StrokeKind::Outside);
-        painter.rect_filled(rail.with_max_x(x), 0.0, look.accent);
-        painter.rect_filled(Rect::from_center_size(pos2(x, rail.center().y), vec2(look.px(8.0), look.px(22.0))), 0.0, TEXT);
-        let meter = Rect::from_min_size(pos2(rail.left(), place.bottom() - look.px(5.0)), vec2(rail.width(), look.px(4.0)));
+        let meter = Rect::from_min_size(pos2(place.left(), place.bottom() - look.px(5.0)), vec2(place.width(), look.px(4.0)));
         let level = level.clamp(0.0, 1.0);
         painter.rect_filled(meter, 0.0, FIELD);
         let loud = if level > 0.9 { RED } else { LEVEL };
         painter.rect_filled(meter.with_max_x(meter.left() + meter.width() * level), 0.0, loud);
-        if response.has_focus() {
-            focus_ring(self.ui, look, place);
-        }
     }
 
     /// The keys of a hotkey, to press for changing it.

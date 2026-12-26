@@ -3,10 +3,12 @@
 
 #[cfg(target_os = "linux")]
 mod clipboard;
+mod clips;
 mod controls;
 mod home;
 mod look;
 mod pages;
+mod region;
 #[cfg(target_os = "linux")]
 mod server;
 #[cfg(target_os = "linux")]
@@ -21,10 +23,12 @@ use crate::config::{ConfigPatch, ScytheConfig};
 use crate::ipc::{Command, DaemonStatus, OverlayMessage};
 use egui::{Align2, Rect, Vec2, pos2, vec2};
 use crate::capture::audio::Recordable;
+use crate::capture::target::{Monitor, WindowInfo};
 use crate::hotkey::HotkeyAction;
 use crate::updater::UpdateStatus;
 use look::*;
 use pages::Page;
+use region::{Desktop, Picking};
 use work::{Event, Job, Watch, Work};
 use std::time::{Duration, Instant};
 
@@ -164,6 +168,14 @@ pub(crate) struct Overlay {
     needs_modifier: bool,
     /// What sound can be recorded, once it is known.
     sound: Option<Recordable>,
+    /// What can be recorded, where the desktop does not ask by itself.
+    screens: Vec<Monitor>,
+    windows: Vec<WindowInfo>,
+    desktop: Desktop,
+    picking: Option<Picking>,
+    /// None until they have been listed.
+    clips: Option<Vec<clips::Clip>>,
+    selected: Option<clips::Selected>,
     update: UpdateStatus,
     update_checked: Option<Instant>,
     work: Option<Box<dyn Work>>,
@@ -184,6 +196,16 @@ impl Overlay {
             },
             Wake::Event(Event::Sound(sound)) => self.sound = Some(sound),
             Wake::Event(Event::Update(update)) => self.update = update,
+            Wake::Event(Event::Targets { screens, windows }) => (self.screens, self.windows) = (screens, windows),
+            Wake::Event(Event::Clips(clips)) => self.clips = Some(clips),
+            Wake::Event(Event::Clip { path, seconds, image }) => {
+                // An answer about a clip chosen before is of no use.
+                if let Some(selected) = self.selected.as_mut().filter(|selected| selected.path == path) {
+                    selected.seconds = seconds;
+                    selected.image = image;
+                    selected.end = seconds.unwrap_or(0.0);
+                }
+            }
             Wake::Event(Event::Config(config)) => {
                 // What is being edited stays.
                 if self.page.is_none() {
@@ -247,8 +269,16 @@ impl Overlay {
         if let Some(work) = &mut self.work {
             work.watch(if audio { Watch::Levels } else { Watch::State });
         }
-        if audio {
-            self.run(Job::ListSound);
+        self.picking = None;
+        self.selected = None;
+        match page {
+            Some(Page::Audio) => self.run(Job::ListSound),
+            Some(Page::Record) => self.run(Job::ListTargets),
+            Some(Page::Clips) => {
+                let folder = ScytheConfig::expand_tilde(&self.config.output_directory);
+                self.run(Job::ListClips(folder));
+            }
+            _ => {}
         }
     }
 
@@ -334,11 +364,20 @@ impl Overlay {
         }
     }
 
+    /// Where the window is on the desktop, and how many of its pixels make a
+    /// point.
+    pub(crate) fn set_desktop(&mut self, origin: (i32, i32), per_point: f32) {
+        self.desktop = Desktop { origin, per_point };
+    }
+
     pub(crate) fn main_ui(&mut self, ui: &mut egui::Ui) {
         // The whole window, whatever margins the area we are given has.
         let screen = ui.ctx().content_rect();
         ui.set_clip_rect(screen);
         let look = Look::new(accent(&self.draft.accent_color), screen.size());
+        if self.picking.is_some() {
+            return self.pick_region(ui, look, screen);
+        }
         ui.painter().rect_filled(screen, 0.0, DIM);
 
         let bar = screen.with_max_y(screen.top() + look.px(56.0));

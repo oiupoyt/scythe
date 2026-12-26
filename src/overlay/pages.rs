@@ -3,6 +3,7 @@
 
 use super::controls::*;
 use super::home::duration;
+use super::region::Picking;
 use super::look::*;
 use super::{Ask, Overlay};
 use crate::config::{AudioSource, AudioTrack, ScytheConfig};
@@ -150,6 +151,9 @@ impl Overlay {
         }
 
         let content = Rect::from_min_max(pos2(side.right(), window.top()), window.max).shrink2(vec2(look.px(36.0), look.px(12.0)));
+        if page == Page::Clips {
+            return self.clips_page(ui, look, content);
+        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
             egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -158,7 +162,8 @@ impl Overlay {
                     Page::Replay => self.replay_page(&mut rows),
                     Page::Record => self.record_page(&mut rows),
                     Page::Stream => self.stream_page(&mut rows),
-                    Page::Clips => rows.heading("Coming next"),
+                    // Drawn above, it scrolls by itself.
+                    Page::Clips => {}
                     Page::Video => self.video_page(&mut rows),
                     Page::Audio => self.audio_page(&mut rows),
                     Page::Files => self.files_page(&mut rows),
@@ -208,7 +213,37 @@ impl Overlay {
         rows.heading("What is recorded");
         let targets = [("screen", "Screen"), ("window", "Window"), ("region", "Region")];
         let note = if self.status.capturing.is_empty() { String::new() } else { format!("Now: {}", self.status.capturing) };
+        let before = self.draft.capture_target.clone();
         rows.choice("Record", &note, &mut self.draft.capture_target, &targets);
+        let chose = self.draft.capture_target != before;
+        match self.draft.capture_target.as_str() {
+            "region" => {
+                let size = self.draft.capture_region.map_or(String::new(), |[_, _, w, h]| format!("{} x {}", w, h));
+                let again = rows.buttons("Which part", &size, &["Choose"]).is_some();
+                if again || (chose && self.draft.capture_region.is_none()) {
+                    self.picking = Some(Picking::default());
+                }
+            }
+            "window" if self.windows.is_empty() => {
+                rows.note("Your desktop asks which window when you leave this page.");
+            }
+            "window" => {
+                let mut choices = vec![(String::new(), "The one in front".to_string())];
+                choices.extend(self.windows.iter().map(|window| (format!("{:#x}", window.id), window.title.clone())));
+                for (id, title) in choices {
+                    let mut chosen = self.draft.capture_window == id;
+                    rows.switch(&title, "", &mut chosen);
+                    if chosen {
+                        self.draft.capture_window = id;
+                    }
+                }
+            }
+            _ if self.screens.len() > 1 => {
+                let screens: Vec<(&str, &str)> = self.screens.iter().map(|screen| (screen.name.as_str(), screen.name.as_str())).collect();
+                rows.choice("Which screen", "", &mut self.draft.capture_screen, &screens);
+            }
+            _ => {}
+        }
         rows.switch("Show the cursor", "", &mut self.draft.show_cursor);
         rows.heading("Where it goes");
         self.folder(rows, "Recordings and replays", |config| &mut config.output_directory);
