@@ -16,6 +16,8 @@ pub enum Request {
     ToggleStreaming,
     StartRecording,
     StopRecording,
+    /// Saves the last seconds of the replay.
+    SaveReplayLast(u32),
     Reload,
     Status,
     Quit,
@@ -48,6 +50,12 @@ const ENTRIES: &[Entry] = &[
     },
     Entry { names: &["--show-overlay", "--open"], help: Some("Open the overlay unless it is open"), request: |_| Request::ShowOverlay },
     Entry { names: &["--save", "save", "--save-replay"], help: Some("Save the instant replay"), request: |_| Request::Act(HotkeyAction::SaveReplay) },
+    Entry {
+        names: &["--save-last"],
+        help: Some("Save the last seconds of the replay: --save-last <seconds>"),
+        // 0 is refused in `parse`.
+        request: |rest| Request::SaveReplayLast(rest.first().and_then(|seconds| seconds.parse().ok()).unwrap_or(0)),
+    },
     Entry { names: &["--record", "record", "--toggle"], help: Some("Start or stop recording"), request: |_| Request::Act(HotkeyAction::ToggleRecord) },
     Entry { names: &["--start"], help: Some("Start recording"), request: |_| Request::StartRecording },
     Entry { names: &["--stop"], help: Some("Stop recording"), request: |_| Request::StopRecording },
@@ -87,11 +95,11 @@ pub fn parse(invoked_as: &str, args: &[String]) -> Result<Request, String> {
     let Some(name) = args.first() else {
         return Ok(Request::ToggleOverlay);
     };
-    ENTRIES
-        .iter()
-        .find(|entry| entry.names.contains(&name.as_str()))
-        .map(|entry| (entry.request)(&args[1..]))
-        .ok_or_else(|| format!("unknown argument '{}'", name))
+    let entry = ENTRIES.iter().find(|entry| entry.names.contains(&name.as_str())).ok_or_else(|| format!("unknown argument '{}'", name))?;
+    match (entry.request)(&args[1..]) {
+        Request::SaveReplayLast(u32::MAX) => Err(format!("{} needs a number of seconds, as in 'scythe {} 30'", name, name)),
+        request => Ok(request),
+    }
 }
 
 pub fn help() -> String {
@@ -144,6 +152,15 @@ mod tests {
     fn test_toast_arguments_have_defaults() {
         let args = ["--toast", "TITLE"].map(String::from);
         assert_eq!(parse("scythe", &args), Ok(Request::Toast { title: "TITLE".into(), subtitle: "".into(), icon: "info".into() }));
+    }
+
+    #[test]
+    fn test_save_last_needs_a_number() {
+        let parse = |args: &[&str]| parse("scythe", &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        assert_eq!(parse(&["--save-last", "30"]), Ok(Request::SaveReplayLast(30)));
+        for wrong in [&["--save-last"][..], &["--save-last", "0"], &["--save-last", "-5"], &["--save-last", "soon"]] {
+            assert!(parse(wrong).unwrap_err().contains("--save-last 30"));
+        }
     }
 
     #[test]

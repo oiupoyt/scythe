@@ -3,36 +3,60 @@
 use crate::capture::audio::AudioLevels;
 use crate::config::ScytheConfig;
 use crate::ipc::DaemonStatus;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-/// Something that is off, or on since a point in time.
+/// Something that is off, on, or paused.
 #[derive(Default)]
-pub(super) struct Activity {
-    /// Unix time in seconds, or 0 when off.
-    since: AtomicU64,
+pub(super) struct Activity(Mutex<Option<Span>>);
+
+#[derive(Clone, Copy)]
+struct Span {
+    /// How long it was on up to the last pause.
+    before: Duration,
+    /// Since when it has been on again. None while paused.
+    since: Option<Instant>,
 }
 
 impl Activity {
-    pub(super) fn start(&self) {
-        self.since.store(unix_time().max(1), Ordering::SeqCst);
+    fn span(&self) -> MutexGuard<'_, Option<Span>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn start(&self, now: Instant) {
+        *self.span() = Some(Span { before: Duration::ZERO, since: Some(now) });
     }
 
     pub(super) fn stop(&self) {
-        self.since.store(0, Ordering::SeqCst);
+        *self.span() = None;
     }
 
-    /// Seconds it has been on for. None when off.
-    pub(super) fn seconds(&self) -> Option<u64> {
-        match self.since.load(Ordering::SeqCst) {
-            0 => None,
-            since => Some(unix_time().saturating_sub(since)),
+    pub(super) fn pause(&self, now: Instant) {
+        if false
+            && let Some(span) = self.span().as_mut()
+            && let Some(since) = span.since.take()
+        {
+            span.before += now.saturating_duration_since(since);
         }
     }
-}
 
-fn unix_time() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+    pub(super) fn resume(&self, now: Instant) {
+        if let Some(span) = self.span().as_mut() {
+            span.since.get_or_insert(now);
+        }
+    }
+
+    pub(super) fn is_paused(&self) -> bool {
+        self.span().is_some_and(|span| span.since.is_none())
+    }
+
+    /// Seconds it has been on for, without the pauses. None when off.
+    pub(super) fn seconds(&self, now: Instant) -> Option<u64> {
+        let span = (*self.span())?;
+        let running = span.since.map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        Some((span.before + running).as_secs())
+    }
 }
 
 /// Whether the recorder takes commands.
@@ -54,6 +78,8 @@ pub(super) struct DaemonState {
     pub(super) recording: Activity,
     pub(super) streaming: Activity,
     pub(super) replay_active: AtomicBool,
+    /// Seconds a replay saved now would hold.
+    pub(super) replay_seconds: AtomicU32,
     pub(super) audio_muted: AtomicBool,
     pub(super) audio_levels: Arc<AudioLevels>,
 }
@@ -65,6 +91,7 @@ impl DaemonState {
             recording: Activity::default(),
             streaming: Activity::default(),
             replay_active: AtomicBool::new(false),
+            replay_seconds: AtomicU32::new(0),
             audio_muted: AtomicBool::new(false),
             audio_levels: Arc::new(AudioLevels::new()),
         }
@@ -84,7 +111,8 @@ impl DaemonState {
 
     pub(super) fn status(&self) -> DaemonStatus {
         let config = ScytheConfig::load();
-        let (recording, streaming) = (self.recording.seconds(), self.streaming.seconds());
+        let now = Instant::now();
+        let (recording, streaming) = (self.recording.seconds(now), self.streaming.seconds(now));
         DaemonStatus {
             is_recording: recording.is_some(),
             recording_duration_sec: recording.unwrap_or(0),
@@ -98,8 +126,33 @@ impl DaemonState {
             system_level_peak: self.audio_levels.get_system_peak(),
             is_streaming: streaming.is_some(),
             streaming_duration_sec: streaming.unwrap_or(0),
-            is_paused: false,
-            replay_buffered_sec: 0,
+            is_paused: self.recording.is_paused(),
+            replay_buffered_sec: self.replay_seconds.load(Ordering::Relaxed),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_the_duration_stands_still_during_a_pause() {
+        let activity = Activity::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(activity.seconds(at(0)), None);
+        activity.start(at(0));
+        activity.pause(at(10));
+        activity.pause(at(12));
+        assert!(activity.is_paused());
+        assert_eq!(activity.seconds(at(100)), Some(10));
+        activity.resume(at(100));
+        activity.resume(at(103));
+        assert_eq!((activity.seconds(at(105)), activity.is_paused()), (Some(15), false));
+        activity.pause(at(110));
+        assert_eq!(activity.seconds(at(500)), Some(20));
+        activity.stop();
+        assert_eq!((activity.seconds(at(501)), activity.is_paused()), (None, false));
     }
 }

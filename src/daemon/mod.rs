@@ -60,7 +60,7 @@ async fn run() -> Outcome {
 
     let capture_wanted = Arc::new(AtomicBool::new(true));
     let mut daemon = Daemon::new(Arc::clone(&state), Arc::clone(&capture_wanted), audio_chunks);
-    let audio_running = daemon.start_audio(&config);
+    let _ = daemon.start_audio(&config);
 
     let Some(mut source) = capture::open_source(&config).await else {
         return Err("no screen capture works in this session".into());
@@ -76,7 +76,7 @@ async fn run() -> Outcome {
     let recorder = std::thread::spawn(move || -> Result<(), String> {
         let encoders = HardwareEncoders::open(&config, size)?;
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
-        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, audio_running, Instant::now())?;
+        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, Instant::now())?;
         state.set_phase(Phase::Ready);
         recorder.run(&inputs);
         Ok(())

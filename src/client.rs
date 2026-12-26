@@ -34,6 +34,10 @@ pub fn run(request: Request) -> Outcome {
         Request::ToggleStreaming => toggle_streaming(),
         Request::StartRecording => tell(Command::StartRecording, "RECORDING", "Recording started", ToastIcon::Record),
         Request::StopRecording => tell(Command::StopRecording, "RECORDING", &saved_to(), ToastIcon::Save),
+        Request::SaveReplayLast(seconds) => {
+            let done = format!("Last {} s: {}", seconds, saved_to());
+            tell(Command::SaveReplayLast(seconds), "INSTANT REPLAY", &done, ToastIcon::Replay)
+        }
         Request::Reload => {
             start_daemon(true);
             send_command(Command::ReloadConfig)
@@ -220,9 +224,9 @@ fn print_status() -> Outcome {
     let status = query_status().map_err(|_| "the recorder is not running")?;
     let since = |on: bool, seconds: u64, off: &str, label: &str| if on { format!("{} ({}s)", label, seconds) } else { off.to_string() };
     println!("Daemon Status:");
-    println!("  State: {}", since(status.is_recording, status.recording_duration_sec, "IDLE", "RECORDING"));
+    println!("  State: {}", since(status.is_recording, status.recording_duration_sec, "IDLE", if status.is_paused { "PAUSED" } else { "RECORDING" }));
     println!("  Livestream: {}", since(status.is_streaming, status.streaming_duration_sec, "OFF", "STREAMING"));
-    println!("  Instant Replay: {}", if status.is_replay_active { "ACTIVE" } else { "OFF" });
+    println!("  Instant Replay: {}", since(status.is_replay_active, status.replay_buffered_sec.into(), "OFF", "ACTIVE"));
     println!("  Audio Mode: {}", status.audio_mode);
     println!("  Mic Volume: {:.0}%", status.mic_volume * 100.0);
     println!("  System Volume: {:.0}%", status.system_volume * 100.0);

@@ -25,17 +25,18 @@ impl VideoPtsClock {
 
     /// `elapsed` is the time since the capture pipeline started.
     pub(super) fn next(&mut self, elapsed: Duration, fps: u32) -> i64 {
+        self.last = self.peek(elapsed, fps);
+        self.last
+    }
+
+    /// The pts a frame would get now. Every frame so far has a lower one, and
+    /// every later one has this or more.
+    pub(super) fn peek(&self, elapsed: Duration, fps: u32) -> i64 {
         let raw_pts = (elapsed.as_secs_f64() * fps as f64).round() as i64;
         // Follow real time across a stall so video stays in step with audio,
         // but within a few frames prefer strictly consecutive values: frames
         // arriving early or late by jitter must not repeat or skip a pts.
-        let pts = if self.last < 0 || raw_pts > self.last + 4 {
-            raw_pts
-        } else {
-            self.last + 1
-        };
-        self.last = pts;
-        pts
+        if self.last < 0 || raw_pts > self.last + 4 { raw_pts } else { self.last + 1 }
     }
 
     /// Lower bound for the pts of the next frame this clock will issue.

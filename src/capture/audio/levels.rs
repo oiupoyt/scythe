@@ -1,6 +1,6 @@
 //! How loud the microphone and the system are right now.
 
-use super::Source;
+use super::Meter;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Peaks from 0 to 1. They jump up with the sound and fall back slowly.
@@ -15,11 +15,11 @@ impl AudioLevels {
         Self::default()
     }
 
-    /// Takes in samples of one source.
-    pub fn update(&self, source: Source, samples: &[f32]) {
-        match source {
-            Source::Microphone => self.update_mic(samples),
-            Source::System => self.update_system(samples),
+    /// Takes in samples of a source.
+    pub fn update(&self, meter: Meter, samples: &[f32]) {
+        match meter {
+            Meter::Microphone => self.update_mic(samples),
+            Meter::System => self.update_system(samples),
         }
     }
 
