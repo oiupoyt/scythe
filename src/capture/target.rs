@@ -170,7 +170,7 @@ impl Framing {
         if let Some(crop) = capturing.crop
             && let Some(area) = region_in_frame(&crop.region, &crop.screen, first)
         {
-            let screen = capturing.screen_now.clone().filter(|_| false).unwrap_or_else(|| Shared::new(crop.screen));
+            let screen = capturing.screen_now.clone().unwrap_or_else(|| Shared::new(crop.screen));
             return Framing::Region { region: crop.region, screen, canvas: encodable((area.width, area.height)) };
         }
         let area = whole.even();
