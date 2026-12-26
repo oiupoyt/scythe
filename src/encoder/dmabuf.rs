@@ -94,14 +94,14 @@ mod tests {
     #[test]
     fn test_a_new_buffer_with_an_old_number_is_read_afresh() {
         let mut mappings = Mappings::default();
-        let old = buffer(1, 4096);
-        let number = old.as_raw_fd();
-        assert_eq!(first_byte(&mut mappings, &old, 4096), 1);
-        drop(old);
-        // Put another buffer on the same number.
+        let reused = buffer(1, 4096);
+        assert_eq!(first_byte(&mut mappings, &reused, 4096), 1);
+        // Another buffer takes the number over in one step. Closed first, the
+        // number could go to a file of a test running beside this one, which
+        // would then lose it.
         let new = buffer(2, 4096);
-        let new = if new.as_raw_fd() == number { new } else { unsafe { OwnedFd::from_raw_fd(libc::dup2(new.as_raw_fd(), number)) } };
-        assert_eq!(first_byte(&mut mappings, &new, 4096), 2);
+        assert!(unsafe { libc::dup2(new.as_raw_fd(), reused.as_raw_fd()) } >= 0);
+        assert_eq!(first_byte(&mut mappings, &reused, 4096), 2);
     }
 
     #[test]
