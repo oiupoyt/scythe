@@ -9,6 +9,21 @@ pub(super) fn is_lit(response: &Response) -> bool {
     response.hovered() || response.has_focus()
 }
 
+/// One of a list of pages. Returns whether it was chosen.
+pub(super) fn topic_at(ui: &Ui, look: Look, rect: Rect, name: &str, current: bool) -> bool {
+    let response = clickable(ui, rect, name);
+    if current {
+        ui.painter().rect_filled(rect, 0.0, PAGE);
+        ui.painter().rect_filled(rect.with_max_x(rect.left() + look.px(4.0)), 0.0, look.accent);
+    }
+    let colour = if current || is_lit(&response) { TEXT } else { TEXT_DIM };
+    ui.painter().text(rect.left_center() + vec2(look.px(28.0), 0.0), Align2::LEFT_CENTER, name, look.body(), colour);
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 0.0, Stroke::new(look.px(2.0), TEXT), StrokeKind::Inside);
+    }
+    response.clicked()
+}
+
 /// Takes clicks at `rect`. `name` is what a screen reader says.
 pub(super) fn clickable(ui: &Ui, rect: Rect, name: &str) -> Response {
     let response = ui.interact(rect, ui.scope_id().with(name), Sense::click());
@@ -34,7 +49,12 @@ pub(super) fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
 
 /// A button at `rect`. `fill` marks the main action; None is a plain one.
 pub(super) fn button_at(ui: &Ui, look: Look, rect: Rect, text: &str, fill: Option<Color32>) -> bool {
-    let response = clickable(ui, rect, text);
+    named_button_at(ui, look, rect, text, text, fill)
+}
+
+/// A button whose text alone does not say what it is for: `name` does.
+fn named_button_at(ui: &Ui, look: Look, rect: Rect, name: &str, text: &str, fill: Option<Color32>) -> bool {
+    let response = clickable(ui, rect, name);
     let colour = match fill {
         Some(fill) => fill,
         None if response.hovered() => BUTTON_HOVER,
@@ -139,6 +159,150 @@ impl Rows<'_> {
         self.ui.painter().rect_stroke(place, 0.0, Stroke::new(1.0, OUTLINE), StrokeKind::Inside);
         if let Some(cell) = focused {
             focus_ring(self.ui, look, cell);
+        }
+    }
+
+    /// A line of text under the rows above.
+    pub(super) fn note(&mut self, text: &str) {
+        let job = egui::text::LayoutJob::simple(text.to_string(), self.look.note(), TEXT_DIM, self.ui.available_width());
+        let galley = self.ui.painter().layout_job(job);
+        let (rect, _) = self.ui.allocate_exact_size(vec2(self.ui.available_width(), galley.size().y + self.look.px(24.0)), Sense::hover());
+        self.ui.painter().galley(rect.min + vec2(0.0, self.look.px(12.0)), galley, TEXT_DIM);
+    }
+
+    /// Buttons beside a name. Returns which one was pressed.
+    pub(super) fn buttons(&mut self, name: &str, note: &str, labels: &[&str]) -> Option<usize> {
+        let look = self.look;
+        let gap = look.px(8.0);
+        let widths: Vec<f32> = labels.iter().map(|label| (text_width(self.ui, label, &look.body()) + look.px(36.0)).round()).collect();
+        let place = self.row(name, note, widths.iter().sum::<f32>() + gap * labels.len().saturating_sub(1) as f32);
+        let mut left = place.left();
+        let mut pressed = None;
+        for (i, (label, width)) in labels.iter().zip(widths).enumerate() {
+            let rect = Rect::from_min_size(pos2(left, place.top()), vec2(width, place.height()));
+            left += width + gap;
+            if named_button_at(self.ui, look, rect, label, label, None) {
+                pressed = Some(i);
+            }
+        }
+        pressed
+    }
+
+    /// Text to type. A `secret` is shown as dots.
+    pub(super) fn text(&mut self, name: &str, note: &str, text: &mut String, secret: bool) {
+        self.text_and_button(name, note, text, secret, None);
+    }
+
+    /// Text to type, and a button that does something with it. Returns
+    /// whether that was pressed.
+    pub(super) fn text_and_button(&mut self, name: &str, note: &str, text: &mut String, secret: bool, button: Option<&str>) -> bool {
+        let look = self.look;
+        let mut place = self.row(name, note, (self.ui.available_width() * 0.62).round());
+        let mut pressed = false;
+        if let Some(label) = button {
+            let width = (text_width(self.ui, label, &look.body()) + look.px(36.0)).round();
+            let rect = place.with_min_x(place.right() - width);
+            place.max.x = rect.left() - look.px(8.0);
+            pressed = named_button_at(self.ui, look, rect, &format!("{}: {}", label, name), label, None);
+        }
+        self.ui.painter().rect_filled(place, 0.0, FIELD);
+        let edit = egui::TextEdit::singleline(text)
+            .id(self.ui.scope_id().with(name))
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .password(secret)
+            .font(look.body())
+            .text_color(TEXT)
+            .vertical_align(egui::Align::Center);
+        let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
+        let inside = egui::UiBuilder::new().max_rect(place.shrink2(vec2(look.px(12.0), 0.0))).layout(layout);
+        let response = self.ui.new_child(inside).add(edit);
+        response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, name));
+        self.ui.painter().rect_stroke(place, 0.0, Stroke::new(1.0, OUTLINE), StrokeKind::Inside);
+        if response.has_focus() {
+            focus_ring(self.ui, look, place);
+        }
+        pressed
+    }
+
+    /// A volume up to 150 %, with how loud the source is now under it.
+    pub(super) fn volume(&mut self, name: &str, volume: &mut f32, level: f32) {
+        const MOST: f32 = 1.5;
+        let look = self.look;
+        let place = self.row(name, &format!("{:.0} %", *volume * 100.0), look.px(360.0));
+        let id = self.ui.scope_id().with(name);
+        let response = self.ui.interact(place, id, Sense::click_and_drag());
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let share = ((pointer.x - place.left()) / place.width()).clamp(0.0, 1.0);
+            *volume = (share * MOST * 20.0).round() / 20.0;
+        }
+        if response.has_focus() {
+            let arrows = egui::EventFilter { horizontal_arrows: true, ..Default::default() };
+            self.ui.memory_mut(|memory| memory.set_focus_lock_filter(id, arrows));
+            let count = |key| self.ui.input(|input| input.num_presses(key)) as f32;
+            let moved = count(egui::Key::ArrowRight) - count(egui::Key::ArrowLeft);
+            if moved != 0.0 {
+                *volume = ((*volume * 20.0).round() / 20.0 + moved * 0.05).clamp(0.0, MOST);
+            }
+        }
+        response.widget_info(|| WidgetInfo::slider(true, (*volume * 100.0) as f64, name));
+        let rail = Rect::from_center_size(place.center() - vec2(0.0, look.px(5.0)), vec2(place.width(), look.px(6.0)));
+        let x = rail.left() + rail.width() * (*volume / MOST).clamp(0.0, 1.0);
+        let painter = self.ui.painter();
+        painter.rect(rail, 0.0, FIELD, Stroke::new(1.0, OUTLINE), StrokeKind::Outside);
+        painter.rect_filled(rail.with_max_x(x), 0.0, look.accent);
+        painter.rect_filled(Rect::from_center_size(pos2(x, rail.center().y), vec2(look.px(8.0), look.px(22.0))), 0.0, TEXT);
+        let meter = Rect::from_min_size(pos2(rail.left(), place.bottom() - look.px(5.0)), vec2(rail.width(), look.px(4.0)));
+        let level = level.clamp(0.0, 1.0);
+        painter.rect_filled(meter, 0.0, FIELD);
+        let loud = if level > 0.9 { RED } else { LEVEL };
+        painter.rect_filled(meter.with_max_x(meter.left() + meter.width() * level), 0.0, loud);
+        if response.has_focus() {
+            focus_ring(self.ui, look, place);
+        }
+    }
+
+    /// The keys of a hotkey, to press for changing it.
+    pub(super) fn keys(&mut self, name: &str, note: &str, keys: &str, listening: bool) -> bool {
+        let look = self.look;
+        let place = self.row(name, note, look.px(240.0));
+        let response = clickable(self.ui, place, &format!("Change: {}", name));
+        let (text, colour) = match (listening, keys.trim().is_empty()) {
+            (true, _) => ("Press the keys", TEXT),
+            (false, true) => ("Not set", TEXT_DIM),
+            (false, false) => (keys, TEXT),
+        };
+        let fill = if response.hovered() { BUTTON_HOVER } else { BUTTON };
+        let outline = if listening { Stroke::new(look.px(2.0), look.accent) } else { Stroke::NONE };
+        self.ui.painter().rect(place, 0.0, fill, outline, StrokeKind::Inside);
+        self.ui.painter().text(place.center(), Align2::CENTER_CENTER, text, look.body(), colour);
+        if response.has_focus() {
+            focus_ring(self.ui, look, place);
+        }
+        response.clicked()
+    }
+
+    /// Colours to choose from: `(value, name, colour)` each.
+    pub(super) fn swatches(&mut self, name: &str, note: &str, value: &mut String, colours: &[(&str, &str, Color32)]) {
+        let look = self.look;
+        let (side, gap) = (look.px(36.0), look.px(12.0));
+        let place = self.row(name, note, colours.len() as f32 * (side + gap) - gap);
+        for (i, (id, colour_name, colour)) in colours.iter().enumerate() {
+            let at = pos2(place.left() + i as f32 * (side + gap), place.center().y - side * 0.5);
+            let rect = Rect::from_min_size(at, Vec2::splat(side));
+            let response = clickable(self.ui, rect, colour_name);
+            if response.clicked() {
+                *value = id.to_string();
+            }
+            let selected = value.eq_ignore_ascii_case(id);
+            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, *colour_name));
+            self.ui.painter().rect_filled(rect, 0.0, *colour);
+            if selected {
+                self.ui.painter().rect_filled(Rect::from_center_size(rect.center(), Vec2::splat(look.px(12.0))), 0.0, text_on(*colour));
+            }
+            if is_lit(&response) {
+                focus_ring(self.ui, look, rect);
+            }
         }
     }
 

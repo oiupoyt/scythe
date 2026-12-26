@@ -47,7 +47,7 @@ impl Work for Jobs {
         self.0.borrow_mut().push(job);
     }
 
-    fn watch(&mut self, _: bool) {}
+    fn watch(&mut self, _: Watch) {}
 }
 
 fn bench(size: Vec2, set: impl FnOnce(&mut Overlay)) -> Bench {
@@ -161,6 +161,76 @@ fn test_a_screenshot_closes_the_overlay_first() {
     assert!(!bench.state().open);
 }
 
+/// Escape ends choosing keys, not the page, and the menu key can be chosen
+/// again without closing the overlay.
+#[test]
+fn test_choosing_a_hotkey_takes_every_key() {
+    let mut bench = bench(FULL_HD, |overlay| overlay.page = Some(Page::Hotkeys));
+    let choose = "Change: Open or close the overlay";
+    press(&mut bench, choose);
+    bench.key_press(egui::Key::Escape);
+    bench.run_steps(2);
+    assert_eq!((bench.state().listening, bench.state().page), (None, Some(Page::Hotkeys)));
+    press(&mut bench, choose);
+    bench.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Z);
+    bench.run_steps(2);
+    assert!(bench.state().open, "the keys being chosen closed the overlay");
+    press(&mut bench, choose);
+    bench.key_press_modifiers(egui::Modifiers::ALT, egui::Key::G);
+    bench.run_steps(2);
+    assert_eq!(bench.state().draft.menu_hotkey, "Alt+G");
+}
+
+#[test]
+fn test_a_paused_recording_can_go_on() {
+    let jobs = Jobs::default();
+    let work = jobs.clone();
+    let mut bench = bench(FULL_HD, |overlay| {
+        overlay.work = Some(Box::new(work));
+        overlay.status.is_recording = true;
+        overlay.status.is_paused = true;
+    });
+    press(&mut bench, "Resume");
+    assert!(matches!(jobs.0.take().as_slice(), [Job::Tell { command: Command::ResumeRecording, .. }]));
+}
+
+/// Kick was once saved as a custom service without its server.
+#[test]
+fn test_a_streaming_service_brings_its_server() {
+    let mut bench = bench(FULL_HD, |overlay| overlay.page = Some(Page::Stream));
+    press(&mut bench, "Kick");
+    let draft = &bench.state().draft;
+    assert_eq!(draft.stream_service, "kick");
+    assert!(draft.stream_url.contains("live-video.net"), "{}", draft.stream_url);
+    let server = draft.stream_url.clone();
+    press(&mut bench, "Other");
+    assert_eq!(bench.state().draft.stream_url, server, "an address of one's own starts from the last one");
+}
+
+/// Nobody knows of a setting that has to be scrolled to.
+#[test]
+fn test_every_page_fits() {
+    let last = [
+        (Page::Replay, "Tell me when it pauses or resumes"),
+        (Page::Record, "Video"),
+        (Page::Stream, "Change"),
+        (Page::Video, "Low-power encoding"),
+        (Page::Audio, "Microphone"),
+        (Page::Files, "Show the cursor"),
+        (Page::Scythe, "Reset to defaults"),
+    ];
+    for size in [FULL_HD, Vec2::new(1280.0, 720.0), Vec2::new(2560.0, 1080.0), Vec2::new(3840.0, 2160.0)] {
+        for (page, name) in last {
+            let bench = bench(size, |overlay| overlay.page = Some(page));
+            let bottoms = bench.get_all_by_label(name).map(|node| node.rect().bottom());
+            let bottom = bottoms.fold(0.0, f32::max);
+            let scale = Look::new(accent(""), size);
+            let window = size.y - scale.px(96.0);
+            assert!(bottom > 0.0 && bottom < window, "{:?} at {:?}: {} ends at {}", page, size, name, bottom);
+        }
+    }
+}
+
 /// Renders for looking at, with a stand-in for a game behind them. Only made
 /// when SCYTHE_UI_SHOTS names a folder, because they need a Vulkan driver.
 #[test]
@@ -201,6 +271,22 @@ fn render_the_overlay() {
         overlay.status.problem = Some("Choose what to record in the screen share dialog".into());
     });
     shoot("04-replay", FULL_HD, &|overlay| overlay.page = Some(Page::Replay));
+    let on = |page: Page| move |overlay: &mut Overlay| overlay.page = Some(page);
+    shoot("08-record", FULL_HD, &on(Page::Record));
+    shoot("09-stream", FULL_HD, &on(Page::Stream));
+    shoot("10-video", FULL_HD, &on(Page::Video));
+    shoot("11-audio", FULL_HD, &|overlay| {
+        overlay.page = Some(Page::Audio);
+        (overlay.status.system_level_peak, overlay.status.mic_level_peak) = (0.6, 0.3);
+        overlay.sound = Some(Recordable { applications: vec!["Firefox".into(), "Hollow Knight".into()], ..Default::default() });
+    });
+    shoot("12-files", FULL_HD, &on(Page::Files));
+    shoot("13-hotkeys", FULL_HD, &|overlay| {
+        overlay.page = Some(Page::Hotkeys);
+        overlay.listening = Some(HotkeyAction::SaveReplay);
+    });
+    shoot("14-scythe", FULL_HD, &on(Page::Scythe));
+    shoot("15-audio-720p", Vec2::new(1280.0, 720.0), &on(Page::Audio));
     shoot("05-home-720p", Vec2::new(1280.0, 720.0), &busy);
     shoot("06-replay-720p", Vec2::new(1280.0, 720.0), &|overlay| overlay.page = Some(Page::Replay));
     shoot("07-home-ultrawide", Vec2::new(2560.0, 1080.0), &busy);

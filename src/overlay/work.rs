@@ -2,8 +2,10 @@
 //! writing files. Nothing here may be waited for while drawing, so it runs on
 //! other threads and comes back as an `Event`.
 
+use crate::capture::audio::Recordable;
 use crate::config::{ConfigPatch, ScytheConfig};
 use crate::ipc::{self, Command, DaemonStatus, ToastIcon};
+use crate::updater::{ReleaseInfo, UpdateStatus};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,6 +18,13 @@ pub(super) enum Job {
     Save(ConfigPatch),
     Screenshot(Box<ScytheConfig>),
     StartRecorder,
+    OpenFolder(std::path::PathBuf),
+    /// Lists what sound can be recorded.
+    ListSound,
+    CheckUpdate,
+    Update(Box<ReleaseInfo>),
+    /// Starts the program again after an update, recorder included.
+    Restart,
 }
 
 #[derive(Debug)]
@@ -26,23 +35,36 @@ pub(crate) enum Event {
     Done { title: &'static str, result: Result<String, String>, icon: ToastIcon },
     /// The settings as they are in the file now.
     Config(Box<ScytheConfig>),
+    Sound(Recordable),
+    Update(UpdateStatus),
+}
+
+/// How closely the recorder is watched.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Watch {
+    /// Nobody looks at the overlay.
+    #[default]
+    Not,
+    State,
+    /// Sound levels are on screen, and they change all the time.
+    Levels,
 }
 
 pub(super) trait Work {
     fn run(&mut self, job: Job);
-    /// Whether anybody looks at the overlay. The recorder is only asked how
-    /// it is doing while somebody does.
-    fn watch(&mut self, watched: bool);
+    /// The recorder is only asked how it is doing while somebody looks.
+    fn watch(&mut self, watch: Watch);
 }
 
 /// How often the recorder is asked while the overlay is open.
 const ASK_EVERY: Duration = Duration::from_millis(200);
+const LEVELS_EVERY: Duration = Duration::from_millis(50);
 
 /// How long a closed overlay takes to be gone from the screen, so it is not
 /// in the screenshot.
 const GONE_AFTER: Duration = Duration::from_millis(150);
 
-type Watched = Arc<(Mutex<bool>, Condvar)>;
+type Watched = Arc<(Mutex<Watch>, Condvar)>;
 
 pub(super) struct System {
     events: Arc<dyn Fn(Event) + Send + Sync>,
@@ -88,12 +110,46 @@ impl Work for System {
                 });
             }
             Job::StartRecorder => crate::platform::spawn_detached(crate::platform::self_command().arg("daemon")),
+            Job::OpenFolder(folder) => {
+                let _ = std::fs::create_dir_all(&folder);
+                crate::platform::spawn_detached(std::process::Command::new("xdg-open").arg(folder));
+            }
+            Job::ListSound => {
+                std::thread::spawn(move || {
+                    if let Ok(sound) = crate::capture::audio::recordable() {
+                        events(Event::Sound(sound));
+                    }
+                });
+            }
+            Job::CheckUpdate => {
+                std::thread::spawn(move || follow(&*events, crate::updater::spawn_update_check));
+            }
+            Job::Update(release) => {
+                std::thread::spawn(move || follow(&*events, |status| crate::updater::spawn_auto_update(*release, status)));
+            }
+            Job::Restart => restart(),
         }
     }
 
-    fn watch(&mut self, watched: bool) {
-        *self.watched.0.lock().unwrap_or_else(PoisonError::into_inner) = watched;
+    fn watch(&mut self, watch: Watch) {
+        *self.watched.0.lock().unwrap_or_else(PoisonError::into_inner) = watch;
         self.watched.1.notify_all();
+    }
+}
+
+/// Becomes the new version. The window, the socket and the lock go with this
+/// one.
+fn restart() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        crate::daemon::replace_running();
+        // The path of the running program is inside the old image.
+        let mut program = match std::env::var_os("APPIMAGE") {
+            Some(image) => std::process::Command::new(image),
+            None => crate::platform::self_command(),
+        };
+        eprintln!("Could not start the new version: {}", program.arg("overlay").exec());
     }
 }
 
@@ -118,13 +174,16 @@ fn feed(watched: &Watched, mut ask: impl FnMut() -> Option<DaemonStatus>, report
     let mut last = None;
     loop {
         let mut watching = watching.lock().unwrap_or_else(PoisonError::into_inner);
-        while !*watching {
+        while *watching == Watch::Not {
             last = None;
             watching = changed.wait(watching).unwrap_or_else(PoisonError::into_inner);
         }
+        let levels = *watching == Watch::Levels;
         drop(watching);
         let mut status = ask();
-        if let Some(status) = &mut status {
+        if let Some(status) = &mut status
+            && !levels
+        {
             // Sound levels change all the time, and nothing shows them here.
             (status.mic_level_peak, status.system_level_peak) = (0.0, 0.0);
         }
@@ -133,7 +192,25 @@ fn feed(watched: &Watched, mut ask: impl FnMut() -> Option<DaemonStatus>, report
             last = Some(seen);
             report(status);
         }
-        std::thread::sleep(ASK_EVERY);
+        std::thread::sleep(if levels { LEVELS_EVERY } else { ASK_EVERY });
+    }
+}
+
+/// Reports an update's progress until it is over.
+fn follow(events: &dyn Fn(Event), start: impl FnOnce(Arc<Mutex<UpdateStatus>>)) {
+    let status = Arc::new(Mutex::new(UpdateStatus::Idle));
+    start(status.clone());
+    let mut last = UpdateStatus::Idle;
+    loop {
+        let now = status.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if now != last {
+            last = now.clone();
+            events(Event::Update(now));
+        }
+        if !matches!(last, UpdateStatus::Idle | UpdateStatus::Checking | UpdateStatus::Updating { .. }) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -164,7 +241,7 @@ mod tests {
         std::thread::sleep(ASK_EVERY * 2);
         assert_eq!(asked.load(Ordering::SeqCst), 0, "asked while nobody was looking");
 
-        *watched.0.lock().unwrap() = true;
+        *watched.0.lock().unwrap() = Watch::State;
         watched.1.notify_all();
         let news: Vec<bool> = std::iter::from_fn(|| told.recv_timeout(ASK_EVERY * 5).ok()).collect();
         assert_eq!(news, [false, true]);

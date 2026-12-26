@@ -20,14 +20,18 @@ pub use crate::ipc::ToastIcon;
 use crate::config::{ConfigPatch, ScytheConfig};
 use crate::ipc::{Command, DaemonStatus, OverlayMessage};
 use egui::{Align2, Rect, Vec2, pos2, vec2};
+use crate::capture::audio::Recordable;
+use crate::hotkey::HotkeyAction;
+use crate::updater::UpdateStatus;
 use look::*;
 use pages::Page;
-use work::{Event, Job, Work};
+use work::{Event, Job, Watch, Work};
 use std::time::{Duration, Instant};
 
 /// The size of a notification, in points.
 pub(crate) const TOAST_SIZE: Vec2 = Vec2::new(400.0, 72.0);
 const TOAST_TIME: Duration = Duration::from_millis(2800);
+const CHECK_UPDATES_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 /// Runs the overlay process until it is told to quit. Returns at once if one
 /// is running already.
@@ -136,6 +140,10 @@ enum Ask {
     SetReplay(bool),
     Screenshot,
     StartRecorder,
+    OpenFolder(std::path::PathBuf),
+    CheckUpdate,
+    Update,
+    Restart,
 }
 
 /// What the overlay is showing.
@@ -151,6 +159,13 @@ pub(crate) struct Overlay {
     status: DaemonStatus,
     /// Whether the recorder answers.
     online: bool,
+    /// The hotkey being changed, and whether a key alone was tried for it.
+    listening: Option<HotkeyAction>,
+    needs_modifier: bool,
+    /// What sound can be recorded, once it is known.
+    sound: Option<Recordable>,
+    update: UpdateStatus,
+    update_checked: Option<Instant>,
     work: Option<Box<dyn Work>>,
 }
 
@@ -167,6 +182,8 @@ impl Overlay {
                 Ok(done) => self.notify(title, done, icon),
                 Err(why) => self.notify(title, format!("Failed: {}", why), ToastIcon::Error),
             },
+            Wake::Event(Event::Sound(sound)) => self.sound = Some(sound),
+            Wake::Event(Event::Update(update)) => self.update = update,
             Wake::Event(Event::Config(config)) => {
                 // What is being edited stays.
                 if self.page.is_none() {
@@ -206,16 +223,32 @@ impl Overlay {
             // Another program may have changed the file.
             self.config = ScytheConfig::load();
             self.draft = self.config.clone();
-            work.watch(true);
+            work.watch(Watch::State);
+        }
+        let due = self.update_checked.is_none_or(|at| at.elapsed() > CHECK_UPDATES_EVERY);
+        if due && self.config.auto_check_updates && matches!(self.update, UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::Failed(_)) {
+            self.ask(Ask::CheckUpdate);
         }
     }
 
     pub(crate) fn hide(&mut self) {
         self.save();
         self.open = false;
-        self.page = None;
+        self.turn_to(None);
         if let Some(work) = &mut self.work {
-            work.watch(false);
+            work.watch(Watch::Not);
+        }
+    }
+
+    fn turn_to(&mut self, page: Option<Page>) {
+        self.page = page;
+        self.listening = None;
+        let audio = page == Some(Page::Audio);
+        if let Some(work) = &mut self.work {
+            work.watch(if audio { Watch::Levels } else { Watch::State });
+        }
+        if audio {
+            self.run(Job::ListSound);
         }
     }
 
@@ -249,11 +282,11 @@ impl Overlay {
         match ask {
             Ask::Home => {
                 self.save();
-                self.page = None;
+                self.turn_to(None);
             }
             Ask::Open(page) => {
                 self.save();
-                self.page = Some(page);
+                self.turn_to(Some(page));
             }
             Ask::SetReplay(on) => {
                 self.draft.replay_enabled = on;
@@ -268,12 +301,30 @@ impl Overlay {
                 self.run(Job::Screenshot(Box::new(self.config.clone())));
             }
             Ask::StartRecorder => self.run(Job::StartRecorder),
+            Ask::OpenFolder(folder) => {
+                // It opens in a window, which would be behind this one.
+                self.hide();
+                self.run(Job::OpenFolder(folder));
+            }
+            Ask::CheckUpdate => {
+                self.update_checked = Some(Instant::now());
+                self.run(Job::CheckUpdate);
+            }
+            Ask::Update => {
+                if let UpdateStatus::Available(release) = &self.update {
+                    let release = Box::new(release.clone());
+                    self.run(Job::Update(release));
+                }
+            }
+            Ask::Restart => self.run(Job::Restart),
             Ask::Tell(command) => {
                 let saved = format!("Saved to {}", folder_label(&self.config.output_directory));
                 let (title, done, icon) = match command {
-                    Command::SaveReplay => ("INSTANT REPLAY", saved, ToastIcon::Replay),
+                    Command::SaveReplay | Command::SaveReplayLast(_) => ("INSTANT REPLAY", saved, ToastIcon::Replay),
                     Command::StopRecording => ("RECORDING", saved, ToastIcon::Save),
                     Command::StartRecording => ("RECORDING", "Recording started".to_string(), ToastIcon::Record),
+                    Command::PauseRecording => ("RECORDING", "Paused".to_string(), ToastIcon::Record),
+                    Command::ResumeRecording => ("RECORDING", "Going on".to_string(), ToastIcon::Record),
                     Command::StartStreaming => ("LIVESTREAM", "You are live".to_string(), ToastIcon::Record),
                     Command::StopStreaming => ("LIVESTREAM", "Stream ended".to_string(), ToastIcon::Info),
                     _ => ("SCYTHE", "Done".to_string(), ToastIcon::Info),
@@ -302,9 +353,13 @@ impl Overlay {
         }
         controls::picture(ui, &pictures.close, close.center(), look.px(16.0), TEXT);
 
+        let listening = self.listen(ui);
         match self.page {
             None => self.home(ui, look, screen),
             Some(page) => self.page(ui, look, screen, page),
+        }
+        if listening && !response.clicked() {
+            return;
         }
         // While X11 windows have the keyboard, the recorder does not see its
         // hotkeys. The one that opened the overlay has to close it.
