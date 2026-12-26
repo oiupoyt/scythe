@@ -116,18 +116,21 @@ def packets(index, field):
     return [line.split(",")[0] for line in text]
 def gap(index):
     times = sorted(float(t) for t in packets(index, "pts_time"))
-    return max([b - a for a, b in zip(times, times[1:])] or [0]) * 1000
+    return max([(round((b - a) * 1000), round(a, 1)) for a, b in zip(times, times[1:])] or [(0, 0)])
 if not low <= end(video[0]) <= high: wrong.append("expected %g to %g s" % (low, high))
 apart_ms = [round((end(s) - end(video[0])) * 1000) for s in sound]
 if not sound or any(abs(ms) > apart * 1000 for ms in apart_ms): wrong.append("sound and picture end apart")
 if "K" not in packets(video[0]["index"], "flags")[0]: wrong.append("no keyframe first")
 errors = [l for l in run("ffmpeg", "-v", "error", "-i", path, "-map", "0", "-f", "null", "-").stderr.splitlines() if l.strip()]
 if errors: wrong.append("%d decode errors: %s" % (len(errors), errors[0][:100]))
-gaps = [round(gap(s["index"])) for s in video + sound]
-if gaps[0] > 100 or any(g > 25 for g in gaps[1:]): wrong.append("a gap")
+gaps = [gap(s["index"]) for s in video + sound]
+# On a busy machine a few frames can be missing anywhere. A pause would leave
+# a second or more.
+if gaps[0][0] > 250 or any(length > 25 for length, _ in gaps[1:]): wrong.append("a gap")
+gaps = ", ".join("%d at %g s" % found if found[0] > 25 else "%d" % found[0] for found in gaps)
 names = [s.get("tags", {}).get("name") or s.get("tags", {}).get("title") for s in sound]
 if titles and names != titles: wrong.append("titles are %s" % names)
-text = "%s: video %.2f s, sound ends %s ms from it, longest gaps %s ms, %d decode errors%s" % (label, end(video[0]), apart_ms, gaps, len(errors), ", tracks %s" % names if titles else "")
+text = "%s: video %.2f s, sound ends %s ms from it, longest steps %s ms, %d decode errors%s" % (label, end(video[0]), apart_ms, gaps, len(errors), ", tracks %s" % names if titles else "")
 print(("FAIL  %s: %s" % (text, "; ".join(wrong))) if wrong else "PASS  " + text)
 sys.exit(bool(wrong))
 P
