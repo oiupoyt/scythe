@@ -66,6 +66,11 @@ pub trait FrameSource: Send {
     fn reopen(&mut self) {}
 }
 
+/// Puts a frame into a queue that may be full.
+pub fn offer(queue: &crossbeam_channel::Sender<Frame>, _taker: &crossbeam_channel::Receiver<Frame>, frame: Frame) {
+    let _ = queue.try_send(frame);
+}
+
 /// A source waited and no frame came. Not a failure: a screencast sends
 /// nothing while the screen does not change.
 #[derive(Debug)]
@@ -90,6 +95,20 @@ pub mod audio;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While the encoder opened, the queue filled up with the first pictures
+    /// of a desktop that was still being drawn, and the finished one was
+    /// dropped. Nothing moved after that, so recordings showed the
+    /// unfinished desktop.
+    #[test]
+    fn test_the_newest_frame_is_the_one_that_is_kept() {
+        let (queue, taker) = crossbeam_channel::bounded(2);
+        for shade in 1..=5 {
+            offer(&queue, &taker, Frame::Raw { width: 1, height: 1, stride: 4, data: std::sync::Arc::new(vec![shade; 4]) });
+        }
+        let shades: Vec<u8> = taker.try_iter().map(|frame| if let Frame::Raw { data, .. } = frame { data[0] } else { 0 }).collect();
+        assert_eq!(shades, [4, 5]);
+    }
 
     #[test]
     fn test_a_timeout_is_told_apart_from_a_failure() {

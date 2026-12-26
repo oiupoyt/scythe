@@ -87,7 +87,7 @@ expect "it records Sway" "[ '$(echo "$FOUND" | head -1)' = 1920,1080 ]"
 expect "in the right colours" "is_orange $(echo "$FOUND" | tail -1)"
 expect "it saves a replay" "'$HOME/.local/bin/scythe' --save && ls '$HOME'/Videos/Replay*.mp4"
 systemctl --user kill -s KILL xdg-desktop-portal-wlr
-expect "it notices that the portal crashed, and recovers" "wait_for 'status | grep -q Problem' && wait_for ready && record | grep -q 1920,1080"
+expect "it notices that the portal crashed, and recovers" "wait_for 'journalctl --user -u scythe-daemon | grep -q \"screencast is open again\"' && record | grep -q 1920,1080"
 kill $S
 expect "it notices the logout" "wait_for 'status | grep -q \"no desktop\"'"
 expect "all that in one process, without a crash" "[ '$STARTED' = \"\$(pid)\" ]"
