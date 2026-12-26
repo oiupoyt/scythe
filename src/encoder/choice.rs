@@ -56,7 +56,8 @@ fn candidates(codec: VideoCodec, only: Option<&str>) -> Vec<Candidate> {
 
 pub enum VideoEncoder {
     #[cfg(target_os = "linux")]
-    Vaapi(VaapiEncoder),
+    // Boxed: it holds far more than the other.
+    Vaapi(Box<VaapiEncoder>),
     Memory(MemoryEncoder),
 }
 
@@ -68,7 +69,7 @@ impl VideoEncoder {
         for (name, maker) in candidates(options.codec, only.as_deref()) {
             let opened = match maker {
                 #[cfg(target_os = "linux")]
-                Maker::Vaapi => VaapiEncoder::open(name, &options).map(Self::Vaapi),
+                Maker::Vaapi => VaapiEncoder::open(name, &options).map(|encoder| Self::Vaapi(Box::new(encoder))),
                 _ => MemoryEncoder::open(name, maker, &options).map(Self::Memory),
             };
             let name = name.to_string_lossy();
