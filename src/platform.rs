@@ -75,6 +75,19 @@ pub fn spawn_detached(cmd: &mut Command) {
     }
 }
 
+/// Finds the system's certificates for the OpenSSL inside this program, which
+/// looks where Ubuntu has them. For the start of the program only.
+#[cfg(all(target_os = "linux", feature = "bundled"))]
+pub fn find_certificates() {
+    const PLACES: [&str; 4] =
+        ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"];
+    if std::env::var_os("SSL_CERT_FILE").is_none()
+        && let Some(found) = PLACES.iter().find(|path| std::path::Path::new(path).exists())
+    {
+        unsafe { std::env::set_var("SSL_CERT_FILE", found) };
+    }
+}
+
 /// Names Scythe to the desktop. Portals remember what the user allowed under
 /// this name.
 pub const APP_ID: &str = "com.scythe.Scythe";

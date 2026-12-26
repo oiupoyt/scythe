@@ -75,10 +75,12 @@ Every shortcut can be changed in Settings. Each has a command you can bind yours
 
 All packages are on the [releases page](https://github.com/oiupoyt/scythe/releases/latest), and mirrored on [Forgejo](https://git.oiupoyt.space/oiupoyt/scythe/releases).
 
-- **AppImage:** `scythe-x86_64.AppImage` carries its own FFmpeg.
-- **Debian / Ubuntu:** `scythe_*_amd64.deb`, built on Ubuntu 24.04 against FFmpeg 6.1.
-- **Fedora / openSUSE:** `scythe-*.x86_64.rpm`, built from the same binary.
-- **Tarball:** `scythe-linux-x86_64.tar.gz`, the bare binary. It needs the FFmpeg 6.1 libraries.
+They run on any distribution with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 and later, Arch. FFmpeg is inside.
+
+- **Debian / Ubuntu:** `scythe_*_amd64.deb`
+- **Fedora / openSUSE:** `scythe-*.x86_64.rpm`
+- **AppImage:** `scythe-x86_64.AppImage`
+- **Tarball:** `scythe-linux-x86_64.tar.gz`. Unpack it and run `install.sh` in it, or start `scythe` where it is.
 - **Arch:** not on the AUR yet. The PKGBUILD is in the repository:
 
   ```bash
@@ -86,6 +88,12 @@ All packages are on the [releases page](https://github.com/oiupoyt/scythe/releas
   cd scythe/packaging/aur
   makepkg -si
   ```
+
+To record a Wayland desktop you need PipeWire and the portal for it: `xdg-desktop-portal-hyprland`, `-wlr` (Sway), `-kde` or `-gnome`. The first recording asks what to share, and Scythe remembers it.
+
+Video is encoded on the GPU: with VAAPI on AMD and Intel (`libva-mesa-driver` or `intel-media-driver`), and with NVENC on NVIDIA. Without either the CPU does it, which costs a lot of processor time.
+
+If nothing is recorded, `scythe --status` says why. To start the recorder at login, turn it on in Settings.
 
 At runtime Scythe uses `parec` for audio, `grim` for screenshots on Wayland, and the `ffmpeg` command for trimming clips and scaling screenshots.
 
@@ -99,7 +107,7 @@ cd scythe
 bash install.sh
 ```
 
-`install.sh` builds the release binary, installs it to `~/.local/bin`, and sets up a systemd user service.
+`install.sh` builds the release binary and installs it to `~/.local/bin`, with a menu entry and a systemd user service that you can turn on.
 
 ## Command line
 

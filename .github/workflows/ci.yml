@@ -114,6 +114,31 @@ jobs:
           path: target/release/scythe
           if-no-files-found: error
 
+  desktop-linux:
+    name: Linux desktops (systemd, X11, Sway)
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: scythe-linux-x86_64
+          path: built
+
+      - name: Install a desktop without a screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libavformat60 libavfilter9 libpipewire-0.3-0t64 libasound2t64 libxcb1 libxcb-shm0 \
+            xvfb sway swaybg xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber ffmpeg dbus-user-session
+          sudo loginctl enable-linger "$USER"
+
+      - name: Log in and out with the recorder as a service
+        run: |
+          chmod +x built/scythe
+          bash tests/desktop.sh built/scythe
+
   build-arch:
     # The Ubuntu job links FFmpeg 6.1 (libavcodec.so.60), which an Arch host
     # running FFmpeg 9 (libavcodec.so.63) cannot load. This job builds against
