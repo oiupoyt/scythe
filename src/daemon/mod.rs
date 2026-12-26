@@ -11,6 +11,7 @@ mod recorder;
 mod replay;
 mod segment;
 mod state;
+mod unfinished;
 
 use crate::config::ScytheConfig;
 use crossbeam_channel::bounded;
@@ -44,6 +45,7 @@ async fn run() -> Outcome {
         }
     };
     let Some(listener) = ipc_server::listen()? else { return Ok(()) };
+    unfinished::recover();
 
     let config = ScytheConfig::load();
     crate::hyprland_binds::register_hyprland_binds(&config);

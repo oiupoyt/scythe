@@ -101,7 +101,7 @@ newest() { ls -t "$OUT"/"$1"*.mp4 2>/dev/null | head -1; }
 cat > "$T/check.py" <<'P'
 import json, subprocess, sys
 label, path, low, high = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
-titles = sys.argv[5].split(",") if len(sys.argv) > 5 else None
+titles = sys.argv[5].split(",") if len(sys.argv) > 5 and sys.argv[5] else None
 apart = float(sys.argv[6]) if len(sys.argv) > 6 else 0.15
 def run(*a): return subprocess.run(a, capture_output=True, text=True)
 if not path: sys.exit("FAIL  %s: no file" % label)
@@ -191,6 +191,22 @@ hears "nothing else is in its track" "$F" 0 440 4 8 no
 hears "the other track has the music" "$F" 1 440 1 10 yes
 hears "and the game" "$F" 1 1000 4 1.5 yes
 kill -0 "$GAME" 2>/dev/null && pass "the game plays on after the recording" || fail "the game was stopped by the recording"
+
+echo "--- killed in the middle of a recording"
+config false
+ipc '"ReloadConfig"' 2>/dev/null; sleep 2
+for _ in $(seq 50); do ipc '"PauseRecording"' 2>&1 | grep -q "nothing is being" && break; sleep 0.2; done
+DPID=$(pgrep -f "^$BIN daemon" | head -1)
+ipc '"StartRecording"'; sleep 8.5
+kill -9 "$DPID"; sleep 0.5; F=$(newest Recording)
+ffprobe -v error "$F" 2>/dev/null && pass "the file can be opened as the crash left it" || fail "the file cannot be opened"
+start_daemon
+for _ in $(seq 50); do grep -q "which was cut off\|stays as it is" "$T/daemon.log" && break; sleep 0.2; done
+grep "which was cut off\|stays as it is" "$T/daemon.log"
+# The end of picture and sound were not written at the same moment.
+check "8.5 s recovered" "$F" 6.5 8.8 "" 1.1
+[ -z "$(ls "$T/home/.local/state/scythe/unfinished")" ] && pass "it is not repaired again next time" || fail "the note is still there"
+ls "$OUT" | grep -v "mp4$" && fail "left something in the folder"
 
 ipc '"StopDaemon"'; sleep 1
 kill "$GAME" "$MUSIC" 2>/dev/null

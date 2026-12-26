@@ -4,6 +4,7 @@
 use super::recorder::answer;
 use super::replay::SaveJob;
 use super::state::DaemonState;
+use super::unfinished::Note;
 use crate::capture::audio::{AudioCapture, AudioOptions, Chunk};
 use crate::config::ScytheConfig;
 use crate::ipc::{Reply, ToastIcon};
@@ -20,13 +21,23 @@ pub(super) trait PacketSink: Send {
     fn finish(&mut self) -> Result<(), String>;
 }
 
-impl PacketSink for Muxer {
+/// A recording, noted down until it is finished.
+struct RecordingFile {
+    file: Muxer,
+    note: Option<Note>,
+}
+
+impl PacketSink for RecordingFile {
     fn write(&mut self, packet: &Packet) -> Result<(), String> {
-        self.write_packet(packet)
+        self.file.write_packet(packet)
     }
 
     fn finish(&mut self) -> Result<(), String> {
-        self.finalize()
+        self.file.finalize()?;
+        if let Some(note) = self.note.take() {
+            note.remove();
+        }
+        Ok(())
     }
 }
 
@@ -92,9 +103,10 @@ impl Daemon {
 impl Host for Daemon {
     fn open_recording(&mut self, config: &ScytheConfig, params: &StreamParams) -> Result<Box<dyn PacketSink>, String> {
         let path = config.resolve_save_path(&ScytheConfig::format_video_filename("Recording", "mp4"));
-        let file = Muxer::new(&path, params).map_err(|e| format!("{}: {}", path, e))?;
+        let file = Muxer::recording(&path, params).map_err(|e| format!("{}: {}", path, e))?;
+        let note = Note::leave(&path);
         println!("Started normal recording to {}", path);
-        Ok(Box::new(file))
+        Ok(Box::new(RecordingFile { file, note }))
     }
 
     fn finish_recording(&mut self, mut file: Box<dyn PacketSink>, error: Option<String>, reply: Option<Sender<Reply>>) {

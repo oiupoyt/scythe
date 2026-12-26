@@ -2,7 +2,7 @@
 
 use ffmpeg_next::ffi::*;
 use crate::ring::Packet;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 pub type TimeBase = AVRational;
 
@@ -80,111 +80,116 @@ impl StreamParams {
 }
 
 pub struct Muxer {
+    /// Null once the file is finished.
     fmt_ctx: *mut AVFormatContext,
     time_bases: TimeBases,
+    /// The file, if it consists of fragments that have to be joined at the
+    /// end.
+    fragments: Option<String>,
 }
 
 // The context belongs to this struct alone.
 unsafe impl Send for Muxer {}
 
+/// The first libavformat whose `hybrid_fragmented` files are right.
+const HYBRID_SINCE: u32 = (62 << 16) | (6 << 8) | 101;
+
 impl Muxer {
     /// Opens a file, or connects to an rtmp:// address.
     pub fn new(path: &str, params: &StreamParams) -> Result<Self, String> {
+        Self::open(path, params, c"+faststart")
+    }
+
+    /// Opens a file that can be read up to the last second if the program or
+    /// the machine crashes before it is finished. A finished one is an
+    /// ordinary MP4.
+    pub fn recording(path: &str, params: &StreamParams) -> Result<Self, String> {
+        if unsafe { avformat_version() } >= HYBRID_SINCE {
+            return Self::open(path, params, c"+faststart");
+        }
+        let mut file = Self::open(path, params, c"+faststart")?;
+        file.fragments = Some(path.to_string());
+        Ok(file)
+    }
+
+    fn open(path: &str, params: &StreamParams, movflags: &CStr) -> Result<Self, String> {
+        let is_rtmp = path.starts_with("rtmp://") || path.starts_with("rtmps://");
+        let mut muxer = Self::create(path, is_rtmp.then_some(c"flv"), params.time_bases())?;
         unsafe {
-            let path_cstr = CString::new(path).map_err(|e| e.to_string())?;
-            let mut fmt_ctx: *mut AVFormatContext = std::ptr::null_mut();
-
-            let is_rtmp = path.starts_with("rtmp://") || path.starts_with("rtmps://");
-            let format_name = if is_rtmp {
-                c"flv".as_ptr()
-            } else {
-                std::ptr::null()
-            };
-
-            let ret = avformat_alloc_output_context2(
-                &mut fmt_ctx,
-                std::ptr::null(),
-                format_name,
-                path_cstr.as_ptr(),
-            );
-            if ret < 0 || fmt_ctx.is_null() {
-                return Err(format!("Failed to alloc output context (code {})", ret));
-            }
-
-            let stream = avformat_new_stream(fmt_ctx, std::ptr::null());
-            if stream.is_null() {
-                avformat_free_context(fmt_ctx);
-                return Err("Failed to create video stream".into());
-            }
-
+            let stream = muxer.add_stream(params.video.ptr, params.video.time_base)?;
             (*stream).id = 0;
-            let ret = avcodec_parameters_copy((*stream).codecpar, params.video.ptr);
-            if ret < 0 {
-                avformat_free_context(fmt_ctx);
-                return Err("Failed to copy video codec parameters".into());
-            }
-            (*stream).time_base = params.video.time_base;
-
             for (index, (title, audio)) in params.audio.iter().enumerate() {
-                let stream = avformat_new_stream(fmt_ctx, std::ptr::null());
-                if stream.is_null() || avcodec_parameters_copy((*stream).codecpar, audio.ptr) < 0 {
-                    avformat_free_context(fmt_ctx);
-                    return Err("Failed to create audio stream".into());
-                }
+                let stream = muxer.add_stream(audio.ptr, audio.time_base)?;
                 (*stream).id = 1 + index as i32;
-                (*stream).time_base = audio.time_base;
                 set_title(stream, title);
             }
+        }
+        let (io, options): (&[_], &[_]) = if is_rtmp {
+            (&[(c"rw_timeout", c"5000000"), (c"tcp_nodelay", c"1")], &[(c"flvflags", c"no_duration_filesize")])
+        } else {
+            (&[], &[(c"movflags", movflags)])
+        };
+        muxer.begin(path, io, options)?;
+        Ok(muxer)
+    }
 
-            if ((*(*fmt_ctx).oformat).flags & AVFMT_NOFILE) == 0 {
-                let mut io_opts: *mut AVDictionary = std::ptr::null_mut();
-                if is_rtmp {
-                    av_dict_set(&mut io_opts, c"rw_timeout".as_ptr(), c"5000000".as_ptr(), 0);
-                    av_dict_set(&mut io_opts, c"tcp_nodelay".as_ptr(), c"1".as_ptr(), 0);
-                }
-                let ret = avio_open2(
-                    &mut (*fmt_ctx).pb,
-                    path_cstr.as_ptr(),
-                    AVIO_FLAG_WRITE,
-                    std::ptr::null(),
-                    &mut io_opts,
-                );
-                av_dict_free(&mut io_opts);
+    /// `format` is guessed from the path if it is not given.
+    fn create(path: &str, format: Option<&CStr>, time_bases: TimeBases) -> Result<Self, String> {
+        let path = CString::new(path).map_err(|e| e.to_string())?;
+        let format = format.map_or(std::ptr::null(), CStr::as_ptr);
+        let mut fmt_ctx = std::ptr::null_mut();
+        let ret = unsafe { avformat_alloc_output_context2(&mut fmt_ctx, std::ptr::null(), format, path.as_ptr()) };
+        if ret < 0 || fmt_ctx.is_null() {
+            return Err(format!("Failed to alloc output context (code {})", ret));
+        }
+        // From here on Drop cleans up.
+        Ok(Self { fmt_ctx, time_bases, fragments: None })
+    }
+
+    /// # Safety
+    /// `params` must be valid.
+    unsafe fn add_stream(&mut self, params: *const AVCodecParameters, time_base: TimeBase) -> Result<*mut AVStream, String> {
+        unsafe {
+            let stream = avformat_new_stream(self.fmt_ctx, std::ptr::null());
+            if stream.is_null() || avcodec_parameters_copy((*stream).codecpar, params) < 0 {
+                return Err("Failed to add a stream".into());
+            }
+            (*stream).time_base = time_base;
+            Ok(stream)
+        }
+    }
+
+    /// Opens the file or connection, and writes the header.
+    fn begin(&mut self, path: &str, io: &[(&CStr, &CStr)], options: &[(&CStr, &CStr)]) -> Result<(), String> {
+        let path = CString::new(path).map_err(|e| e.to_string())?;
+        unsafe {
+            if ((*(*self.fmt_ctx).oformat).flags & AVFMT_NOFILE) == 0 {
+                let mut io = dictionary(io);
+                let ret = avio_open2(&mut (*self.fmt_ctx).pb, path.as_ptr(), AVIO_FLAG_WRITE, std::ptr::null(), &mut io);
+                av_dict_free(&mut io);
                 if ret < 0 {
-                    avformat_free_context(fmt_ctx);
                     return Err(format!("Failed to open output URL/file (code {})", ret));
                 }
             }
-
-            let mut opts: *mut AVDictionary = std::ptr::null_mut();
-            if is_rtmp {
-                av_dict_set(&mut opts, c"flvflags".as_ptr(), c"no_duration_filesize".as_ptr(), 0);
-            } else {
-                av_dict_set(&mut opts, c"movflags".as_ptr(), c"+faststart".as_ptr(), 0);
-            }
-            (*fmt_ctx).avoid_negative_ts = 2; // AVFMT_AVOID_NEG_TS_MAKE_ZERO: Shift timestamps so that they start at 0
-            (*fmt_ctx).max_interleave_delta = 1_000_000;
-            let ret = avformat_write_header(fmt_ctx, &mut opts);
-            av_dict_free(&mut opts);
+            (*self.fmt_ctx).avoid_negative_ts = 2; // AVFMT_AVOID_NEG_TS_MAKE_ZERO: Shift timestamps so that they start at 0
+            (*self.fmt_ctx).max_interleave_delta = 1_000_000;
+            let mut options = dictionary(options);
+            let ret = avformat_write_header(self.fmt_ctx, &mut options);
+            av_dict_free(&mut options);
             if ret < 0 {
-                if ((*(*fmt_ctx).oformat).flags & AVFMT_NOFILE) == 0 {
-                    avio_closep(&mut (*fmt_ctx).pb);
-                }
-                avformat_free_context(fmt_ctx);
                 return Err(format!("Failed to write header (code {})", ret));
             }
-
-            Ok(Self {
-                fmt_ctx,
-                time_bases: params.time_bases(),
-            })
         }
+        Ok(())
     }
 
     pub fn write_packet(&mut self, packet: &Packet) -> Result<(), String> {
         unsafe {
             if packet.ptr.is_null() {
                 return Ok(());
+            }
+            if self.fmt_ctx.is_null() {
+                return Err("the file is finished already".into());
             }
 
             let mut new_pkt = av_packet_alloc();
@@ -211,28 +216,149 @@ impl Muxer {
     }
 
     pub fn finalize(&mut self) -> Result<(), String> {
-        unsafe {
-            let ret = av_write_trailer(self.fmt_ctx);
-            if ret < 0 {
-                return Err(format!("Failed to write trailer: {}", ret));
-            }
+        self.end()?;
+        if let Some(path) = self.fragments.take()
+            && let Err(e) = repair(&path)
+        {
+            // It plays as it is, in most players.
+            eprintln!("{} is left in fragments: {}", path, e);
         }
         Ok(())
+    }
+
+    /// Writes the end of the file and closes it.
+    fn end(&mut self) -> Result<(), String> {
+        if self.fmt_ctx.is_null() {
+            return Err("the file is finished already".into());
+        }
+        let ret = unsafe { av_write_trailer(self.fmt_ctx) };
+        self.close();
+        if ret < 0 { Err(format!("Failed to write trailer: {}", ret)) } else { Ok(()) }
+    }
+
+    fn close(&mut self) {
+        unsafe {
+            if self.fmt_ctx.is_null() {
+                return;
+            }
+            if !(*self.fmt_ctx).pb.is_null() && ((*(*self.fmt_ctx).oformat).flags & AVFMT_NOFILE) == 0 {
+                avio_closep(&mut (*self.fmt_ctx).pb);
+            }
+            avformat_free_context(self.fmt_ctx);
+            self.fmt_ctx = std::ptr::null_mut();
+        }
     }
 }
 
 impl Drop for Muxer {
     fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Options for FFmpeg, which has to be freed.
+fn dictionary(entries: &[(&CStr, &CStr)]) -> *mut AVDictionary {
+    let mut dictionary = std::ptr::null_mut();
+    for (key, value) in entries {
+        unsafe { av_dict_set(&mut dictionary, key.as_ptr(), value.as_ptr(), 0) };
+    }
+    dictionary
+}
+
+/// A file being read.
+struct Input(*mut AVFormatContext);
+
+impl Input {
+    fn open(path: &str) -> Result<Self, String> {
+        let path = CString::new(path).map_err(|e| e.to_string())?;
+        let mut file = std::ptr::null_mut();
+        let ret = unsafe { avformat_open_input(&mut file, path.as_ptr(), std::ptr::null(), std::ptr::null_mut()) };
+        if ret < 0 {
+            return Err(format!("it cannot be read (code {})", ret));
+        }
+        let input = Self(file);
+        let ret = unsafe { avformat_find_stream_info(input.0, std::ptr::null_mut()) };
+        if ret < 0 { Err(format!("there is nothing in it (code {})", ret)) } else { Ok(input) }
+    }
+
+    fn streams(&self) -> &[*mut AVStream] {
         unsafe {
-            if !self.fmt_ctx.is_null() {
-                if !(*self.fmt_ctx).pb.is_null() && ((*(*self.fmt_ctx).oformat).flags & AVFMT_NOFILE) == 0 {
-                    avio_closep(&mut (*self.fmt_ctx).pb);
-                }
-                avformat_free_context(self.fmt_ctx);
-                self.fmt_ctx = std::ptr::null_mut();
+            match (*self.0).nb_streams {
+                0 => &[],
+                count => std::slice::from_raw_parts((*self.0).streams, count as usize),
             }
         }
     }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        unsafe { avformat_close_input(&mut self.0) };
+    }
+}
+
+/// Writes a recording that consists of fragments, or was cut off by a crash,
+/// again as an ordinary MP4. Leaves it alone if that fails.
+pub fn repair(path: &str) -> Result<(), String> {
+    let copy = format!("{}.part", path);
+    let result = copy_streams(path, &copy).and_then(|()| std::fs::rename(&copy, path).map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&copy);
+    }
+    result
+}
+
+fn copy_streams(from: &str, to: &str) -> Result<(), String> {
+    let input = Input::open(from)?;
+    let unused = AVRational { num: 1, den: 1 };
+    let mut output = Muxer::create(to, Some(c"mp4"), TimeBases { video: unused, audio: unused })?;
+    let mut copies = Vec::new();
+    for &stream in input.streams() {
+        unsafe {
+            let copy = output.add_stream((*stream).codecpar, (*stream).time_base)?;
+            (*(*copy).codecpar).codec_tag = 0;
+            av_dict_copy(&mut (*copy).metadata, (*stream).metadata, 0);
+            // Read as "name", but only written if it is called "title".
+            let name = av_dict_get((*stream).metadata, c"name".as_ptr(), std::ptr::null(), 0);
+            if !name.is_null() {
+                av_dict_set(&mut (*copy).metadata, c"title".as_ptr(), (*name).value, 0);
+            }
+            copies.push(copy);
+        }
+    }
+    output.begin(to, &[], &[(c"movflags", c"+faststart")])?;
+
+    let mut copied = false;
+    // The last packet of a stream can be cut off in the middle.
+    let mut broken = vec![false; copies.len()];
+    loop {
+        unsafe {
+            let packet = Packet::new(av_packet_alloc());
+            if packet.ptr.is_null() {
+                return Err("out of memory".into());
+            }
+            if av_read_frame(input.0, packet.ptr) < 0 {
+                break;
+            }
+            let index = packet.stream_index() as usize;
+            let Some(&copy) = copies.get(index) else { continue };
+            broken[index] |= ((*packet.ptr).flags & AV_PKT_FLAG_CORRUPT) != 0;
+            if broken[index] {
+                continue;
+            }
+            av_packet_rescale_ts(packet.ptr, (*input.streams()[index]).time_base, (*copy).time_base);
+            (*packet.ptr).pos = -1;
+            let ret = av_interleaved_write_frame(output.fmt_ctx, packet.ptr);
+            if ret < 0 {
+                return Err(format!("it cannot be written again (code {})", ret));
+            }
+            copied = true;
+        }
+    }
+    if !copied {
+        return Err("there is nothing in it".into());
+    }
+    output.end()
 }
 
 /// Names a track. Players and editors look in one of these two places.
@@ -300,8 +426,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_every_sound_track_is_in_the_file_with_its_name() {
+    /// Two sound tracks and a picture, and what goes into them in 5 s.
+    fn five_seconds() -> (StreamParams, Vec<Packet>) {
         let mut encoders = [AudioEncoder::new_with_codec(48_000, 2, "aac").unwrap(), AudioEncoder::new_with_codec(48_000, 2, "aac").unwrap()];
         let mut params = testing::params();
         unsafe {
@@ -315,21 +441,118 @@ mod tests {
                 .map(|(title, encoder)| (title.to_string(), CodecParams::copy_from(encoder.codec_ctx()).unwrap()))
                 .collect();
         }
-        let path = std::env::temp_dir().join(format!("scythe-tracks-{}.mp4", std::process::id()));
-        let path = path.to_str().unwrap();
-        let mut file = Muxer::new(path, &params).unwrap();
-        for (track, encoder) in encoders.iter_mut().enumerate() {
-            for mut sound in encoder.encode_pcm_at(0, &vec![0.1; 48_000]).unwrap() {
-                sound.set_stream_index(1 + track as i32);
-                file.write_packet(&sound).unwrap();
+        let mut packets = Vec::new();
+        for frame in 0..5 * 60 {
+            let picture = testing::packet(0, frame, frame % 60 == 0);
+            unsafe {
+                assert!(av_grow_packet(picture.ptr, 100) >= 0);
+                std::ptr::write_bytes((*picture.ptr).data, 1, 100);
+            }
+            packets.push(picture);
+            for (track, encoder) in encoders.iter_mut().enumerate() {
+                for mut sound in encoder.encode_pcm_at(frame * 800, &[0.1; 1600]).unwrap() {
+                    sound.set_stream_index(1 + track as i32);
+                    packets.push(sound);
+                }
             }
         }
+        (params, packets)
+    }
+
+    /// A file in a folder of its own, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("scythe-muxer-{}-{}", name, std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.0.join(name).to_str().unwrap().to_string()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn track_names(path: &str) -> Vec<String> {
+        streams(path).into_iter().filter(|(kind, _)| *kind == AVMediaType::AVMEDIA_TYPE_AUDIO).map(|(_, name)| name).collect()
+    }
+
+    /// The boxes a file consists of.
+    fn boxes(path: &str) -> Vec<String> {
+        let file = std::fs::read(path).unwrap();
+        let (mut at, mut boxes) = (0, Vec::new());
+        while at + 8 <= file.len() {
+            let size = u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+            boxes.push(String::from_utf8_lossy(&file[at + 4..at + 8]).to_string());
+            if size < 8 {
+                break;
+            }
+            at += size;
+        }
+        boxes
+    }
+
+    #[test]
+    fn test_every_sound_track_is_in_the_file_with_its_name() {
+        let folder = Scratch::new("tracks");
+        let path = folder.path("a.mp4");
+        let (params, packets) = five_seconds();
+        let mut file = Muxer::new(&path, &params).unwrap();
+        packets.iter().for_each(|packet| file.write_packet(packet).unwrap());
         file.finalize().unwrap();
-        drop(file);
-        let found = streams(path);
-        std::fs::remove_file(path).unwrap();
-        let sound: Vec<&str> = found.iter().filter(|(kind, _)| *kind == AVMediaType::AVMEDIA_TYPE_AUDIO).map(|(_, name)| name.as_str()).collect();
-        assert_eq!(sound, ["Game", "Voice"]);
+        assert_eq!(track_names(&path), ["Game", "Voice"]);
+    }
+
+    /// The index of an MP4 is written at the end. When the daemon crashed, an
+    /// hour of recording could not be opened.
+    #[test]
+    fn test_a_recording_survives_a_crash() {
+        let folder = Scratch::new("crash");
+        let (path, left) = (folder.path("a.mp4"), folder.path("left.mp4"));
+        let (params, packets) = five_seconds();
+        let mut file = Muxer::recording(&path, &params).unwrap();
+        packets.iter().for_each(|packet| file.write_packet(packet).unwrap());
+        // What a crash at this moment leaves on the disk.
+        std::fs::copy(&path, &left).unwrap();
+        repair(&left).unwrap();
+        assert_eq!(track_names(&left), ["Game", "Voice"]);
+        let boxes = boxes(&left);
+        assert!(!boxes.contains(&"moof".to_string()), "still in fragments: {:?}", boxes);
+        let input = Input::open(&left).unwrap();
+        let seconds = unsafe { (*input.0).duration } as f64 / f64::from(AV_TIME_BASE);
+        assert!(seconds > 3.5, "only {} of 5 s are left", seconds);
+    }
+
+    /// Fragments are for a crash only. Not every player can seek in them.
+    #[test]
+    fn test_a_finished_recording_is_an_ordinary_file() {
+        let folder = Scratch::new("whole");
+        let path = folder.path("a.mp4");
+        let (params, packets) = five_seconds();
+        let mut file = Muxer::recording(&path, &params).unwrap();
+        packets.iter().for_each(|packet| file.write_packet(packet).unwrap());
+        file.finalize().unwrap();
+        let boxes = boxes(&path);
+        assert!(boxes.contains(&"moov".to_string()) && !boxes.contains(&"moof".to_string()), "{:?}", boxes);
+        assert_eq!(track_names(&path), ["Game", "Voice"]);
+        assert!(file.write_packet(&packets[0]).is_err(), "wrote to a finished file");
+    }
+
+    #[test]
+    fn test_a_file_that_cannot_be_repaired_is_left_alone() {
+        let folder = Scratch::new("junk");
+        let path = folder.path("a.mp4");
+        std::fs::write(&path, b"not a recording").unwrap();
+        assert!(repair(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"not a recording");
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1, "left something behind");
     }
 
     /// Streaming servers take one sound track.
