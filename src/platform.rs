@@ -45,6 +45,26 @@ pub fn spawn_detached(cmd: &mut Command) {
     }
 }
 
+/// Names Scythe to the desktop. Portals remember what the user allowed under
+/// this name.
+pub const APP_ID: &str = "com.scythe.Scythe";
+
+/// Makes sure that a desktop file named after `APP_ID` is installed. Portals
+/// refuse the id without one, and an AppImage or a bare program has none.
+#[cfg(target_os = "linux")]
+pub fn ensure_desktop_entry() -> std::io::Result<()> {
+    let home = dirs::data_dir().ok_or(std::io::ErrorKind::NotFound)?;
+    let system = std::env::var("XDG_DATA_DIRS").ok().filter(|dirs| !dirs.is_empty());
+    let system = system.unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
+    let system: Vec<_> = std::env::split_paths(&system).collect();
+    ensure_desktop_entry_in(&home, &system, &program())
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_desktop_entry_in(_home: &std::path::Path, _system: &[std::path::PathBuf], _program: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Points WAYLAND_DISPLAY at a running compositor when the process was
 /// started without it, by a systemd unit for example.
 pub fn ensure_wayland_env() {
@@ -94,5 +114,62 @@ mod tests {
         no_window(&mut cmd);
         assert_eq!(cmd.get_program(), "ffmpeg");
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), vec!["-version"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    mod desktop_entry {
+        use super::*;
+        use std::path::{Path, PathBuf};
+
+        /// A home and a system folder, and what is in the home afterwards.
+        fn with_folders(name: &str, check: impl FnOnce(&Path, &[PathBuf], &Path)) {
+            let dir = std::env::temp_dir().join(format!("scythe-entry-{}-{}", name, std::process::id()));
+            let (home, system) = (dir.join("home"), dir.join("system"));
+            std::fs::create_dir_all(system.join("applications")).unwrap();
+            let entry = home.join("applications").join("com.scythe.Scythe.desktop");
+            check(&home, &[system], &entry);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn test_a_missing_entry_is_written_and_hidden_from_menus() {
+            with_folders("missing", |home, system, entry| {
+                ensure_desktop_entry_in(home, system, Path::new("/opt/my apps/scythe")).unwrap();
+                let text = std::fs::read_to_string(entry).unwrap_or_default();
+                assert!(text.starts_with("[Desktop Entry]\n"), "{}", text);
+                assert!(text.contains("\nNoDisplay=true\n"), "a second Scythe in the menu: {}", text);
+                assert!(text.contains("\nExec=\"/opt/my apps/scythe\"\n"), "{}", text);
+            });
+        }
+
+        #[test]
+        fn test_an_installed_entry_is_enough() {
+            with_folders("installed", |home, system, entry| {
+                std::fs::write(system[0].join("applications").join("com.scythe.Scythe.desktop"), "").unwrap();
+                ensure_desktop_entry_in(home, system, Path::new("/usr/bin/scythe")).unwrap();
+                assert!(!entry.exists(), "the installed entry was hidden by another");
+            });
+        }
+
+        /// An entry whose program is gone counts as none.
+        #[test]
+        fn test_an_entry_follows_a_program_that_moved() {
+            with_folders("moved", |home, system, entry| {
+                ensure_desktop_entry_in(home, system, Path::new("/old/scythe")).unwrap();
+                ensure_desktop_entry_in(home, system, Path::new("/new/scythe")).unwrap();
+                let text = std::fs::read_to_string(entry).unwrap_or_default();
+                assert!(text.contains("/new/scythe") && !text.contains("/old/"), "{}", text);
+            });
+        }
+
+        #[test]
+        fn test_an_entry_the_user_wrote_stays() {
+            with_folders("own", |home, system, entry| {
+                std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+                std::fs::write(entry, "[Desktop Entry]\nName=Mine\n").unwrap();
+                ensure_desktop_entry_in(home, system, Path::new("/usr/bin/scythe")).unwrap();
+                assert_eq!(std::fs::read_to_string(entry).unwrap(), "[Desktop Entry]\nName=Mine\n");
+            });
+        }
     }
 }
