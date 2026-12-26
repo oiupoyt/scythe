@@ -29,9 +29,16 @@ impl ToastIcon {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     SaveReplay,
+    /// Saves the last seconds only.
+    SaveReplayLast(u32),
+    /// Turns replay on or off, for good.
+    SetReplay(bool),
     StartRecording,
     StopRecording,
     ToggleRecording,
+    PauseRecording,
+    ResumeRecording,
+    TogglePause,
     StartStreaming,
     StopStreaming,
     ToggleStreaming,
@@ -66,6 +73,12 @@ pub struct DaemonStatus {
     pub is_streaming: bool,
     #[serde(default)]
     pub streaming_duration_sec: u64,
+    /// The recording is paused; its duration stands still.
+    #[serde(default)]
+    pub is_paused: bool,
+    /// How many seconds a saved replay would hold now.
+    #[serde(default)]
+    pub replay_buffered_sec: u32,
 }
 
 fn default_true() -> bool {
@@ -425,6 +438,7 @@ mod tests {
             system_level_peak: 0.8,
             is_streaming: true,
             streaming_duration_sec: 120,
+            ..DaemonStatus::default()
         };
         let status_json = serde_json::to_string(&status).unwrap();
         let parsed_status: DaemonStatus = serde_json::from_str(&status_json).unwrap();

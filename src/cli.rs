@@ -51,6 +51,7 @@ const ENTRIES: &[Entry] = &[
     Entry { names: &["--record", "record", "--toggle"], help: Some("Start or stop recording"), request: |_| Request::Act(HotkeyAction::ToggleRecord) },
     Entry { names: &["--start"], help: Some("Start recording"), request: |_| Request::StartRecording },
     Entry { names: &["--stop"], help: Some("Stop recording"), request: |_| Request::StopRecording },
+    Entry { names: &["--pause"], help: Some("Pause or resume the recording"), request: |_| Request::Act(HotkeyAction::PauseRecord) },
     Entry { names: &["--stream", "--toggle-stream"], help: Some("Start or stop the livestream"), request: |_| Request::ToggleStreaming },
     Entry { names: &["--screenshot", "screenshot"], help: Some("Take a screenshot"), request: |_| Request::Act(HotkeyAction::Screenshot) },
     Entry { names: &["--cursor", "--toggle-cursor"], help: Some("Show or hide the cursor in recordings"), request: |_| Request::Act(HotkeyAction::ToggleCursor) },
@@ -72,8 +73,6 @@ const ENTRIES: &[Entry] = &[
     },
     Entry { names: &["--help", "-h", "help"], help: Some("Show this help"), request: |_| Request::Help },
     Entry { names: &["--version", "-V"], help: Some("Show the version"), request: |_| Request::Version },
-    // The second recording hotkey.
-    Entry { names: &["--pause"], help: None, request: |_| Request::Act(HotkeyAction::PauseRecord) },
     Entry { names: &["--notify-save"], help: None, request: |_| toast("INSTANT REPLAY", "Saved to Videos", "replay") },
     Entry { names: &["--notify-start"], help: None, request: |_| toast("RECORDING", "Recording started", "record") },
     Entry { names: &["--notify-stop"], help: None, request: |_| toast("RECORDING", "Recording saved", "save") },
