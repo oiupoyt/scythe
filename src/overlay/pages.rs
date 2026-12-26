@@ -31,8 +31,7 @@ fn megabytes(seconds: u32, kbps: u32) -> f64 {
 }
 
 impl Overlay {
-    pub(super) fn page(&mut self, ui: &mut Ui, look: Look, page: Page) {
-        let screen = ui.max_rect();
+    pub(super) fn page(&mut self, ui: &mut Ui, look: Look, screen: Rect, page: Page) {
         let size = vec2(look.px(1120.0).min(screen.width() - look.px(48.0)), look.px(780.0).min(screen.height() - look.px(96.0)));
         let left = (screen.center().x - size.x * 0.5).round();
         let top = (screen.top() + look.px(56.0) + (screen.height() - look.px(56.0) - size.y) * 0.4).round();
@@ -46,7 +45,7 @@ impl Overlay {
             Page::Replay => ("Instant Replay", &pictures.replay, "Keeps the last moments in memory, so you can save them after they happened."),
             Page::Record => ("Record", &pictures.record, "Records until you stop it."),
             Page::Stream => ("Livestream", &pictures.stream, "Sends your screen to a streaming service."),
-            Page::Clips => ("Clips", &pictures.play, "What you have recorded."),
+            Page::Clips => ("Clips", &pictures.clips, "What you have recorded."),
             Page::Video => ("Video and audio", &pictures.settings, "Used by replays, recordings and streams."),
         };
         let x = side.center().x;

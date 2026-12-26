@@ -74,6 +74,7 @@ pub(crate) fn prepare(ctx: &egui::Context) {
         fonts.families.insert(family, vec!["regular".to_owned()]);
     }
     ctx.set_fonts(fonts);
+    ctx.all_styles_mut(|style| style.visuals.panel_fill = egui::Color32::TRANSPARENT);
 }
 
 /// Gives what a closed window used back to the system.
@@ -170,7 +171,9 @@ impl Overlay {
     }
 
     pub(crate) fn main_ui(&mut self, ui: &mut egui::Ui) {
-        let screen = ui.max_rect();
+        // The whole window, whatever margins the area we are given has.
+        let screen = ui.ctx().content_rect();
+        ui.set_clip_rect(screen);
         let look = Look::new(accent(&self.draft.accent_color), screen.size());
         ui.painter().rect_filled(screen, 0.0, DIM);
 
@@ -187,8 +190,8 @@ impl Overlay {
         controls::picture(ui, &pictures.close, close.center(), look.px(16.0), TEXT);
 
         match self.page {
-            None => self.home(ui, look),
-            Some(page) => self.page(ui, look, page),
+            None => self.home(ui, look, screen),
+            Some(page) => self.page(ui, look, screen, page),
         }
         if response.clicked() {
             self.hide();

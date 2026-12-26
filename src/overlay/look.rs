@@ -121,13 +121,13 @@ pub(super) struct Pictures {
     pub(super) screenshot: egui::TextureHandle,
     pub(super) settings: egui::TextureHandle,
     pub(super) close: egui::TextureHandle,
-    pub(super) play: egui::TextureHandle,
+    pub(super) clips: egui::TextureHandle,
 }
 
 impl Pictures {
     /// Windows have a drawing context each, and textures belong to one.
     pub(super) fn of(ctx: &egui::Context) -> Self {
-        let id = egui::Id::new("pictures");
+        let id = egui::Id::unique("scythe pictures");
         if let Some(loaded) = ctx.data(|data| data.get_temp::<Self>(id)) {
             return loaded;
         }
@@ -153,9 +153,32 @@ impl Pictures {
             screenshot: load("screenshot", include_bytes!("../../assets/images/screenshot.png")),
             settings: load("settings", include_bytes!("../../assets/images/settings.png")),
             close: load("close", include_bytes!("../../assets/images/cross.png")),
-            play: load("play", include_bytes!("../../assets/images/play.png")),
+            clips: clips(ctx),
         }
     }
+}
+
+/// Saved clips: one frame behind another, with a play mark. Drawn here,
+/// there is no such picture among the others.
+fn clips(ctx: &egui::Context) -> egui::TextureHandle {
+    const SIZE: usize = 96;
+    let inside = |x: f32, y: f32, left: f32, top: f32, right: f32, bottom: f32| x >= left && x < right && y >= top && y < bottom;
+    let mut image = egui::ColorImage::filled([SIZE, SIZE], Color32::TRANSPARENT);
+    for (i, pixel) in image.pixels.iter_mut().enumerate() {
+        // Four samples a pixel, so the slanted edges are smooth.
+        let covered = (0..4)
+            .filter(|sample| {
+                let x = (i % SIZE) as f32 + 0.25 + 0.5 * (sample % 2) as f32;
+                let y = (i / SIZE) as f32 + 0.25 + 0.5 * (sample / 2) as f32;
+                let back = inside(x, y, 26.0, 14.0, 92.0, 62.0) && !inside(x, y, 33.0, 21.0, 85.0, 55.0);
+                let gap = inside(x, y, 0.0, 26.0, 76.0, 84.0);
+                let mark = x >= 27.0 && (x - 27.0) / 22.0 + (y - 57.0).abs() / 14.0 <= 1.0;
+                (back && !gap) || (inside(x, y, 4.0, 32.0, 70.0, 82.0) && !mark)
+            })
+            .count();
+        *pixel = Color32::from_white_alpha((covered * 255 / 4) as u8);
+    }
+    ctx.load_texture("clips", image, egui::TextureOptions::LINEAR)
 }
 
 #[cfg(test)]
