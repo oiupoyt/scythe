@@ -11,9 +11,11 @@ mod recorder;
 mod replay;
 mod segment;
 mod state;
+mod unfinished;
 
 use crate::config::ScytheConfig;
 use crate::capture::Frame;
+use crate::capture::audio::Chunk;
 use crossbeam_channel::{Sender, bounded};
 use encoders::HardwareEncoders;
 use host::Daemon;
@@ -45,6 +47,7 @@ async fn run() -> Outcome {
         }
     };
     let Some(listener) = ipc_server::listen()? else { return Ok(()) };
+    unfinished::recover();
 
     let config = ScytheConfig::load();
     crate::hyprland_binds::register_hyprland_binds(&config);
@@ -86,7 +89,7 @@ async fn record(
     state: &Arc<DaemonState>,
     inputs: Inputs,
     frames_tx: Sender<Frame>,
-    audio_chunks: Sender<Vec<f32>>,
+    audio_chunks: Sender<Chunk>,
     shutdown: lifecycle::ShutdownSender,
 ) -> Result<(), Failure> {
     let config = ScytheConfig::load();
@@ -100,9 +103,9 @@ async fn record(
         let encoders = HardwareEncoders::open(&config, size)?;
         let capture_wanted = Arc::new(AtomicBool::new(true));
         let mut daemon = Daemon::new(Arc::clone(&state), Arc::clone(&capture_wanted), audio_chunks);
-        let audio_running = daemon.start_audio(&config);
+        let _ = daemon.start_audio(&config);
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
-        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, audio_running, Instant::now())?;
+        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, Instant::now())?;
         let _ = frames_tx.send(first);
         capture::spawn(source, frames_tx, Box::new(ScreenWatcher { state: Arc::clone(&state), shutdown }), capture_wanted);
         state.set_problem(None);

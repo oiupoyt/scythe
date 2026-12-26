@@ -33,8 +33,8 @@ It is a work in progress. Releases are 0.2.x, and the [checklist](TODO_CHECKLIST
 ## What it does
 
 - **Instant replay.** Keeps the last 5 seconds to 30 minutes in RAM and writes an MP4 when you press the save hotkey. Nothing touches the disk until then.
-- **Recording.** MP4 with H.264, HEVC or AV1 video and Opus or AAC audio, at 20 to 144 fps.
-- **Audio.** System sound, microphone, or both mixed, each with its own volume.
+- **Recording.** MP4 with H.264, HEVC or AV1 video and Opus or AAC audio, at 20 to 144 fps. Can be paused, and survives a crash.
+- **Audio.** System sound, microphone, or both mixed, each with its own volume. Or several named tracks, which can also hold single applications (Linux with PipeWire).
 - **Overlay.** Opens with `Alt+Z`: replay, record and stream controls, a clip gallery with trimming, screenshots, and settings.
 - **Livestreaming.** RTMP to Twitch, YouTube, Kick or a custom server.
 - **Hyprland.** Registers its hotkeys and window rules at runtime. `hyprland.conf` is not edited.
@@ -58,6 +58,7 @@ Every shortcut can be changed in Settings. Each has a command you can bind yours
 | Open or close the overlay | `Alt+Z` | `scythe --menu` |
 | Save instant replay | `Ctrl+Shift+R` | `scythe --save` |
 | Start or stop recording | `Ctrl+Shift+F9` | `scythe --record` |
+| Pause or resume recording | `Ctrl+Shift+F8` | `scythe --pause` |
 | Screenshot | `Ctrl+Shift+S` | `scythe --screenshot` |
 | Show or hide the cursor in recordings | `Ctrl+Shift+F10` | `scythe --cursor` |
 | Mute or unmute the microphone | `Ctrl+Shift+M` | `scythe --mute-mic` |
@@ -107,7 +108,9 @@ bash install.sh
 scythe                  # open the overlay
 scythe --status         # show what the recorder is doing
 scythe --save           # save the instant replay
+scythe --save-last 30   # save only its last 30 seconds
 scythe --record         # start or stop a recording
+scythe --pause          # pause or resume it
 scythe --stream         # start or stop the livestream
 scythe --screenshot     # take a screenshot
 scythe --reload         # re-read the config
@@ -138,6 +141,18 @@ Settings live in `~/.config/scythe/config.json` on Linux and `%APPDATA%\scythe\c
   "record_hotkey": "Ctrl+Shift+F9"
 }
 ```
+
+`audio_mode` makes one sound track. For more, list them:
+
+```json
+"audio_tracks": [
+  { "name": "Game", "sources": [{ "App": "Minecraft" }] },
+  { "name": "Voice", "sources": ["Microphone", { "App": "Discord" }] },
+  { "name": "Everything", "sources": ["System"] }
+]
+```
+
+A source is `"System"`, `"Microphone"`, `{ "App": "name" }` or `{ "Device": "name" }`, and `scythe --list-audio` lists the names. Livestreams get the first track.
 
 ## License
 

@@ -29,11 +29,16 @@ pub fn run(request: Request) -> Outcome {
         Request::ToggleStreaming => toggle_streaming(),
         Request::StartRecording => tell(Command::StartRecording, "RECORDING", "Recording started", ToastIcon::Record),
         Request::StopRecording => tell(Command::StopRecording, "RECORDING", &saved_to(), ToastIcon::Save),
+        Request::SaveReplayLast(seconds) => {
+            let done = format!("Last {} s: {}", seconds, saved_to());
+            tell(Command::SaveReplayLast(seconds), "INSTANT REPLAY", &done, ToastIcon::Replay)
+        }
         Request::Reload => {
             start_daemon(true);
             send_command(Command::ReloadConfig)
         }
         Request::Status => print_status(),
+        Request::ListAudio => list_audio(),
         Request::Quit => send_command(Command::StopDaemon),
         Request::Toast { title, subtitle, icon } => {
             tell_overlay(OverlayMessage::Toast { title, text: subtitle, icon: ToastIcon::from_name(&icon) })
@@ -57,7 +62,8 @@ pub fn act(action: HotkeyAction) -> Outcome {
             tell_overlay(OverlayMessage::Toggle)
         }
         HotkeyAction::SaveReplay => save_replay(),
-        HotkeyAction::ToggleRecord | HotkeyAction::PauseRecord => toggle_recording(),
+        HotkeyAction::ToggleRecord => toggle_recording(),
+        HotkeyAction::PauseRecord => toggle_pause(),
         HotkeyAction::Screenshot => screenshot(),
         HotkeyAction::ToggleCursor => toggle_cursor(),
         HotkeyAction::MuteMic => toggle_mute("MICROPHONE", 0.60, |config| &mut config.mic_volume),
@@ -131,6 +137,15 @@ fn toggle_recording() -> Outcome {
     }
 }
 
+fn toggle_pause() -> Outcome {
+    let (done, icon) = if query_status().is_ok_and(|status| status.is_paused) {
+        ("Recording resumed", ToastIcon::Record)
+    } else {
+        ("Recording paused", ToastIcon::Info)
+    };
+    tell(Command::TogglePause, "RECORDING", done, icon)
+}
+
 fn toggle_streaming() -> Outcome {
     start_daemon(true);
     let (done, icon) = if query_status().is_ok_and(|status| status.is_streaming) {
@@ -179,6 +194,18 @@ fn toggle_mute(title: &str, usual: f32, volume: fn(&mut ScytheConfig) -> &mut f3
     Ok(())
 }
 
+/// Prints what can be recorded, as it has to be written in `audio_tracks`.
+fn list_audio() -> Outcome {
+    let found = crate::capture::audio::recordable()?;
+    for app in &found.applications {
+        println!("{{ \"App\": \"{}\" }}", app);
+    }
+    for device in found.outputs.iter().chain(&found.inputs) {
+        println!("{{ \"Device\": \"{}\" }}  {}", device.name, device.description);
+    }
+    Ok(())
+}
+
 /// Asking for the status must not start a recorder to ask.
 fn print_status() -> Outcome {
     let status = query_status().map_err(|_| "the recorder is not running")?;
@@ -187,9 +214,9 @@ fn print_status() -> Outcome {
     if let Some(problem) = &status.problem {
         println!("  Problem: {}", problem);
     }
-    println!("  State: {}", since(status.is_recording, status.recording_duration_sec, "IDLE", "RECORDING"));
+    println!("  State: {}", since(status.is_recording, status.recording_duration_sec, "IDLE", if status.is_paused { "PAUSED" } else { "RECORDING" }));
     println!("  Livestream: {}", since(status.is_streaming, status.streaming_duration_sec, "OFF", "STREAMING"));
-    println!("  Instant Replay: {}", if status.is_replay_active { "ACTIVE" } else { "OFF" });
+    println!("  Instant Replay: {}", since(status.is_replay_active, status.replay_buffered_sec.into(), "OFF", "ACTIVE"));
     println!("  Audio Mode: {}", status.audio_mode);
     println!("  Mic Volume: {:.0}%", status.mic_volume * 100.0);
     println!("  System Volume: {:.0}%", status.system_volume * 100.0);
