@@ -24,13 +24,13 @@ ready() { status | grep -q State && ! status | grep -q Problem; }
 pid() { systemctl --user show -P MainPID scythe-daemon; }
 
 # record <what>: a recording through the command line. Prints its size and
-# the colour in the middle of its last frame.
+# the colour in the lower left of its last frame, away from notifications.
 record() {
     rm -f "$HOME"/Videos/*.mp4
     "$HOME/.local/bin/scythe" --start && sleep 3 && "$HOME/.local/bin/scythe" --stop || return 1
     local file; file=$(ls "$HOME"/Videos/Recording*.mp4)
     ffprobe -v error -show_entries stream=width,height -of csv=p=0 "$file" | head -1
-    ffmpeg -v error -sseof -1 -i "$file" -vf "crop=2:2:iw/2:ih/2,scale=1:1,format=rgb24" -frames:v 1 -f rawvideo - 2>/dev/null | od -An -tu1
+    ffmpeg -v error -sseof -1 -i "$file" -vf "crop=2:2:iw/8:ih*3/4,scale=1:1,format=rgb24" -frames:v 1 -f rawvideo - 2>/dev/null | od -An -tu1
 }
 # is_orange <r> <g> <b>: near ff8020, whatever the encoder made of it.
 is_orange() { [ $# = 3 ] && [ "$1" -gt 225 ] && [ "$2" -gt 105 ] && [ "$2" -lt 150 ] && [ "$3" -lt 65 ]; }
@@ -83,7 +83,7 @@ wait_for "pgrep swaybg"; sleep 1
 FOUND=$(record)
 echo "$FOUND"
 WAYLAND_DISPLAY=$(basename "$XDG_RUNTIME_DIR"/wayland-?) grim "$T/truth.png"
-echo "What Sway shows: $(ffmpeg -v error -i "$T/truth.png" -vf "crop=2:2:iw/2:ih/2,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1)"
+echo "What Sway shows: $(ffmpeg -v error -i "$T/truth.png" -vf "crop=2:2:iw/8:ih*3/4,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1)"
 cp "$HOME"/Videos/Recording*.mp4 "$T/truth.png" "${SHOTS:-$T}/"
 expect "it records Sway" "[ '$(echo "$FOUND" | head -1)' = 1920,1080 ]"
 expect "in the right colours" "is_orange $(echo "$FOUND" | tail -1)"
