@@ -69,7 +69,8 @@ enum Method {
 fn methods(session: Option<Session>) -> &'static [Method] {
     match session {
         Some(Session::Wayland) => &[Method::Hyprland, Method::Sway, Method::Portal, Method::X11Programs],
-        _ => &[Method::X11, Method::Portal],
+        Some(Session::X11) => &[Method::X11, Method::Portal],
+        None => &[],
     }
 }
 

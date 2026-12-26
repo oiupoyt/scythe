@@ -289,7 +289,7 @@ Implemented in [`src/overlay/`](src/overlay/).
 
 ## 10. Global Hotkeys & Window Hooks
 
-Implemented in `src/hotkey.rs` (what there is), `src/hotkey_binding/` (Linux), `src/hotkey_loop.rs` (Windows) and `src/controller/`. `src/hyprland_binds.rs` has the window rules. See `docs/hotkeys.md`.
+Implemented in `src/hotkey.rs` (what there is), `src/hotkey_binding/` (Linux), `src/hotkey_loop.rs` (Windows) and `src/controller/`. See `docs/hotkeys.md`.
 
 ### Keybind Registry:
 1. Open or close the overlay: `Alt+Z`

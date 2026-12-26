@@ -24,9 +24,6 @@ pub(super) struct Hyprland {
     /// config file, take keywords.
     lua: bool,
     bound: Vec<Combo>,
-    /// Adds the window rules, which a config reload drops as well.
-    add_rules: fn(),
-    rules_added: bool,
 }
 
 /// A bind as Hyprland lists it.
@@ -59,15 +56,13 @@ impl Bind {
 impl Hyprland {
     pub(super) fn open(on_press: OnPress, messages: Sender<Message>) -> Result<Self, String> {
         let dir = instance_dir().ok_or("no Hyprland in this session")?;
-        let mut hyprland = Self::open_in(&dir, on_press, messages)?;
-        hyprland.add_rules = crate::hyprland_binds::add_window_rules;
-        Ok(hyprland)
+        Self::open_in(&dir, on_press, messages)
     }
 
     fn open_in(dir: &Path, on_press: OnPress, messages: Sender<Message>) -> Result<Self, String> {
         // Listening starts first, or an early press would be lost.
         let events = UnixStream::connect(dir.join(".socket2.sock")).map_err(|e| format!("no events from Hyprland: {}", e))?;
-        let mut hyprland = Self { dir: dir.to_path_buf(), lua: false, bound: Vec::new(), add_rules: || {}, rules_added: false };
+        let mut hyprland = Self { dir: dir.to_path_buf(), lua: false, bound: Vec::new() };
         hyprland.lua = hyprland.request("/eval return 1")?.starts_with("ok");
         std::thread::spawn(move || {
             listen(events, &on_press, &messages);
@@ -245,9 +240,6 @@ impl Binder for Hyprland {
                 Err(e) => refused.push((hotkey.action, e)),
             }
         }
-        if !std::mem::replace(&mut self.rules_added, true) {
-            std::thread::spawn(self.add_rules);
-        }
         Answer::Done(refused)
     }
 
@@ -259,7 +251,6 @@ impl Binder for Hyprland {
 
     fn forget(&mut self) {
         self.bound.clear();
-        self.rules_added = false;
     }
 }
 

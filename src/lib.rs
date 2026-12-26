@@ -16,7 +16,6 @@ pub mod hotkey_loop;
 pub mod ipc;
 pub mod overlay;
 pub mod config;
-pub mod hyprland_binds;
 pub mod updater;
 pub mod daemon;
 pub mod pidfile;
