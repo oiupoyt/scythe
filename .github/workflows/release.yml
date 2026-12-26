@@ -17,7 +17,7 @@ jobs:
     # glibc it was built with.
     container: ubuntu:22.04
     env:
-      FFMPEG_PREFIX: /opt/scythe-ffmpeg
+      DEPS: /opt/scythe-deps
     steps:
       - name: Install System Dependencies
         env:
@@ -37,22 +37,22 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache FFmpeg
-        id: ffmpeg
+      - name: Cache FFmpeg and headers
+        id: deps
         uses: actions/cache@v4
         with:
-          path: /opt/scythe-ffmpeg
-          key: ffmpeg-ubuntu22.04-${{ hashFiles('packaging/linux/ffmpeg.sh') }}
+          path: /opt/scythe-deps
+          key: deps-ubuntu22.04-${{ hashFiles('packaging/linux/deps.sh') }}
 
-      - name: Build FFmpeg
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
+      - name: Build FFmpeg and headers
+        if: steps.deps.outputs.cache-hit != 'true'
         shell: bash
-        run: packaging/linux/ffmpeg.sh "$FFMPEG_PREFIX"
+        run: packaging/linux/deps.sh "$DEPS"
 
       - name: Build Release Binary
         shell: bash
         run: |
-          PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig" cargo build --locked --release --features bundled
+          PKG_CONFIG_PATH="$DEPS/lib/pkgconfig" cargo build --locked --release --features bundled
           objdump -p target/release/scythe | awk '/NEEDED/ {print $2}'
           if objdump -p target/release/scythe | grep -E 'NEEDED.*lib(av|sw|x264|opus|ssl|crypto)'; then
             echo "::error::these libraries should be inside the program"

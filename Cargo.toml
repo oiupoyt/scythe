@@ -9,7 +9,7 @@ name = "scythe"
 path = "src/main.rs"
 
 [features]
-# FFmpeg inside the program, see packaging/linux/ffmpeg.sh.
+# FFmpeg inside the program, see packaging/linux/deps.sh.
 bundled = ["ffmpeg-next/static"]
 
 [dependencies]

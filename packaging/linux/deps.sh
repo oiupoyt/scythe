@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds the FFmpeg that is linked into the released Linux binaries.
+# Builds what the released Linux binaries need on an old distribution: the
+# FFmpeg that is linked into them, and newer PipeWire headers.
 #
-#   packaging/linux/ffmpeg.sh <prefix>
+#   packaging/linux/deps.sh <prefix>
 #
 # Afterwards build with
 #   PKG_CONFIG_PATH=<prefix>/lib/pkgconfig cargo build --release --features bundled
@@ -20,6 +21,7 @@ FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 X264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
 # Newer headers need newer NVIDIA drivers. These work from 522 on.
 NV_HEADERS=451da99614412a7f9526ef301a5ee0c7a6f9ad76
+PIPEWIRE=0.3.65
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -34,12 +36,23 @@ fetch() { # fetch <url> <commit> <folder>
 fetch https://github.com/FFmpeg/nv-codec-headers.git $NV_HEADERS nv
 make -s -C nv install PREFIX="$PREFIX"
 
+# The pipewire crate needs these headers. The library may be older: what they
+# add is inline.
+fetch https://github.com/PipeWire/pipewire.git refs/tags/$PIPEWIRE pipewire
+mkdir -p "$PREFIX/include/spa-0.2" "$PREFIX/include/pipewire-0.3" "$PREFIX/lib/pkgconfig"
+cp -r pipewire/spa/include/spa "$PREFIX/include/spa-0.2/"
+cp -r pipewire/src/pipewire "$PREFIX/include/pipewire-0.3/"
+sed "s/@PIPEWIRE_API_VERSION@/\"0.3\"/; s/@PIPEWIRE_VERSION_MAJOR@/0/g; s/@PIPEWIRE_VERSION_MINOR@/3/g; s/@PIPEWIRE_VERSION_MICRO@/${PIPEWIRE##*.}/g" \
+    pipewire/src/pipewire/version.h.in > "$PREFIX/include/pipewire-0.3/pipewire/version.h"
+for name in libpipewire-0.3 libspa-0.2; do
+    sed "s|^includedir=.*|includedir=$PREFIX/include|" "$(pkg-config --variable=pcfiledir $name)/$name.pc" > "$PREFIX/lib/pkgconfig/$name.pc"
+done
+
 fetch https://code.videolan.org/videolan/x264.git $X264 x264
 (cd x264 && ./configure --prefix="$PREFIX" --enable-static --enable-pic --disable-cli --disable-opencl)
 make -s -C x264 -j"$(nproc)" install
 
 # Static copies of these two, where nothing shared hides them.
-mkdir -p "$PREFIX/lib/pkgconfig"
 for name in opus openssl libssl libcrypto; do
     dir=$(pkg-config --variable=libdir "$name")
     sed "s|^libdir=.*|libdir=$PREFIX/lib|" "$(pkg-config --variable=pcfiledir "$name")/$name.pc" > "$PREFIX/lib/pkgconfig/$name.pc"
