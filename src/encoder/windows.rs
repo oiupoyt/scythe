@@ -3,6 +3,7 @@
 use super::ffi::{Codec, Scaler};
 use super::{Layout, VideoCodec, VideoOptions, configure};
 use crate::capture::Frame;
+use crate::capture::target::View;
 use crate::ring::Packet;
 use ffmpeg_next::ffi::*;
 use std::ffi::CStr;
@@ -71,10 +72,12 @@ impl WindowsHwEncoder {
         self.codec.as_ptr()
     }
 
-    pub fn encode_frame(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
+    /// Encodes the part of a frame the view names, in its place.
+    pub fn encode_frame(&mut self, frame: &Frame, view: &View, pts: i64) -> Result<Vec<Packet>, String> {
         let Frame::Raw { width, height, stride, data } = frame;
-        Layout { width: *width, height: *height, stride: *stride as usize, len: data.len() }.check(self.options.width, self.options.height)?;
-        unsafe { self.scaler.convert(data.as_ptr(), *stride as i32)? };
+        let layout = Layout { width: *width, height: *height, stride: *stride as usize, len: data.len() };
+        layout.check(view, (self.options.width, self.options.height))?;
+        unsafe { self.scaler.convert(data.as_ptr(), *stride as i32, view)? };
         self.has_frame = true;
         self.encode_cached_frame(pts)
     }

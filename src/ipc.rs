@@ -66,6 +66,9 @@ pub struct DaemonStatus {
     pub is_streaming: bool,
     #[serde(default)]
     pub streaming_duration_sec: u64,
+    /// What is captured, for people: "eDP-1", "Firefox", "Region 800x600".
+    #[serde(default)]
+    pub capturing: String,
 }
 
 fn default_true() -> bool {
@@ -425,10 +428,14 @@ mod tests {
             system_level_peak: 0.8,
             is_streaming: true,
             streaming_duration_sec: 120,
+            capturing: "eDP-1".to_string(),
         };
         let status_json = serde_json::to_string(&status).unwrap();
         let parsed_status: DaemonStatus = serde_json::from_str(&status_json).unwrap();
         assert!(parsed_status.is_streaming);
         assert_eq!(parsed_status.streaming_duration_sec, 120);
+        assert_eq!(parsed_status.capturing, "eDP-1");
+        let old: DaemonStatus = serde_json::from_str(r#"{"is_recording": false, "recording_duration_sec": 0, "is_replay_active": false, "audio_muted": false}"#).unwrap();
+        assert_eq!(old.capturing, "", "a daemon from before says nothing about it");
     }
 }

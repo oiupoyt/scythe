@@ -2,8 +2,9 @@
 
 use super::dmabuf::Mappings;
 use super::ffi::{AvFrame, BufferRef, Codec, Scaler, check};
-use super::gpu::GpuConverter;
+use super::gpu::{GpuConverter, Shape};
 use super::{Layout, VideoCodec, VideoOptions, configure};
+use crate::capture::target::View;
 use crate::capture::{DmaBuf, Frame};
 use crate::ring::Packet;
 use ffmpeg_next::ffi::*;
@@ -23,8 +24,14 @@ const MAX_GPU_FAILURES: u32 = 30;
 
 pub struct VaapiEncoder {
     codec: Codec,
-    /// Colour conversion on the GPU. None converts on the CPU.
+    device: BufferRef,
+    /// Colour conversion on the GPU, for the shape of the last frame.
     gpu: Option<GpuConverter>,
+    /// False converts on the CPU from now on.
+    gpu_allowed: bool,
+    /// A shape the GPU could not be set up for. Frames of it are converted
+    /// on the CPU, until the shape changes.
+    gpu_refused: Option<Shape>,
     gpu_failures: u32,
     /// Colour conversion on the CPU, set up when first needed.
     cpu: Option<Scaler>,
@@ -69,10 +76,13 @@ impl VaapiEncoder {
         let device = BufferRef::take(device, "no GPU with VAAPI")?;
         let uploads = BufferRef::surface_pool(&device, AVPixelFormat::AV_PIX_FMT_NV12, options.width, options.height, 20)?;
 
-        let gpu = if std::env::var_os(CPU_CONVERSION_ENV).is_some() {
-            Err(format!("{} is set", CPU_CONVERSION_ENV))
+        let canvas = (options.width, options.height);
+        let gpu_allowed = std::env::var_os(CPU_CONVERSION_ENV).is_none();
+        let gpu = if gpu_allowed {
+            let shape = Shape { input: canvas, view: View::whole(canvas.0, canvas.1), canvas };
+            GpuConverter::new(&device, shape, options.fps, options.full_range)
         } else {
-            GpuConverter::new(&device, options.width, options.height, options.fps, options.full_range)
+            Err(format!("{} is set", CPU_CONVERSION_ENV))
         };
         match &gpu {
             Ok(_) => println!("Colour conversion: GPU (scale_vaapi)"),
@@ -89,7 +99,10 @@ impl VaapiEncoder {
 
         Ok(Self {
             codec,
+            device,
+            gpu_allowed: gpu.is_some(),
             gpu,
+            gpu_refused: None,
             gpu_failures: 0,
             cpu: None,
             uploads,
@@ -126,14 +139,15 @@ impl VaapiEncoder {
         self.codec.as_ptr()
     }
 
-    pub fn encode_frame(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
+    /// Encodes the part of a frame the view names, in its place.
+    pub fn encode_frame(&mut self, frame: &Frame, view: &View, pts: i64) -> Result<Vec<Packet>, String> {
+        let canvas = (self.options.width, self.options.height);
         let surface = match frame {
             Frame::Raw { width, height, stride, data } => {
-                Layout { width: *width, height: *height, stride: *stride as usize, len: data.len() }
-                    .check(self.options.width, self.options.height)?;
-                unsafe { self.convert(data.as_ptr(), *stride as i32)? }
+                Layout { width: *width, height: *height, stride: *stride as usize, len: data.len() }.check(view, canvas)?;
+                unsafe { self.convert(data.as_ptr(), *stride as i32, (*width, *height), view)? }
             }
-            Frame::DmaBuf(buffer) => self.convert_dmabuf(buffer)?,
+            Frame::DmaBuf(buffer) => self.convert_dmabuf(buffer, view)?,
         };
         self.send(surface, pts)
     }
@@ -154,17 +168,41 @@ impl VaapiEncoder {
         Ok(packets)
     }
 
-    fn convert_dmabuf(&mut self, buffer: &DmaBuf) -> Result<AvFrame, String> {
+    /// The GPU converter for frames of this size and view. Built anew when
+    /// they change, as for a window being resized. None converts on the CPU.
+    fn gpu_for(&mut self, input: (u32, u32), view: &View) -> Option<&mut GpuConverter> {
+        let shape = Shape { input, view: *view, canvas: (self.options.width, self.options.height) };
+        if !self.gpu_allowed || self.gpu_refused == Some(shape) {
+            return None;
+        }
+        if self.gpu.as_ref().is_none_or(|gpu| gpu.shape != shape) {
+            // The old one goes first: its surfaces count against the GPU's memory.
+            self.gpu = None;
+            match GpuConverter::new(&self.device, shape, self.options.fps, self.options.full_range) {
+                Ok(gpu) => {
+                    self.gpu_refused = None;
+                    self.gpu = Some(gpu);
+                }
+                Err(e) => {
+                    println!("Converting {}x{} frames on the CPU, because {}", input.0, input.1, e);
+                    self.gpu_refused = Some(shape);
+                }
+            }
+        }
+        self.gpu.as_mut()
+    }
+
+    fn convert_dmabuf(&mut self, buffer: &DmaBuf, view: &View) -> Result<AvFrame, String> {
         let layout = Layout {
             width: buffer.width,
             height: buffer.height,
             stride: buffer.stride as usize,
             len: buffer.len() - buffer.offset as usize,
         };
-        layout.check(self.options.width, self.options.height)?;
+        layout.check(view, (self.options.width, self.options.height))?;
 
         if self.refused_dmabufs < MAX_GPU_FAILURES
-            && let Some(gpu) = &mut self.gpu
+            && let Some(gpu) = self.gpu_for((buffer.width, buffer.height), view)
         {
             match gpu.convert_dmabuf(buffer) {
                 Ok(surface) => {
@@ -183,16 +221,17 @@ impl VaapiEncoder {
             return Err("the GPU driver cannot read the compositor's screen buffers".into());
         }
         let (start, _) = self.mappings.map(buffer.fd.as_fd(), buffer.len())?;
-        unsafe { self.convert(start.add(buffer.offset as usize), buffer.stride as i32) }
+        unsafe { self.convert(start.add(buffer.offset as usize), buffer.stride as i32, (buffer.width, buffer.height), view) }
     }
 
-    /// Converts a BGRX image to a surface the encoder takes: on the GPU when
-    /// the driver allows, otherwise with swscale.
+    /// Converts the viewed part of a BGRX image to a surface the encoder
+    /// takes: on the GPU when the driver allows, otherwise with swscale.
     ///
     /// # Safety
-    /// `pixels` must point to `stride` readable bytes for every row.
-    unsafe fn convert(&mut self, pixels: *const u8, stride: i32) -> Result<AvFrame, String> {
-        if let Some(gpu) = &mut self.gpu {
+    /// `pixels` must point to `stride` readable bytes for every row of an
+    /// image of `size`, and the view's area must lie inside it.
+    unsafe fn convert(&mut self, pixels: *const u8, stride: i32, size: (u32, u32), view: &View) -> Result<AvFrame, String> {
+        if let Some(gpu) = self.gpu_for(size, view) {
             match unsafe { gpu.convert(pixels, stride) } {
                 Ok(surface) => {
                     self.gpu_failures = 0;
@@ -206,6 +245,7 @@ impl VaapiEncoder {
                     if self.gpu_failures >= MAX_GPU_FAILURES {
                         eprintln!("GPU colour conversion keeps failing; converting on the CPU from now on");
                         self.gpu = None;
+                        self.gpu_allowed = false;
                     }
                 }
             }
@@ -215,7 +255,7 @@ impl VaapiEncoder {
             Some(scaler) => scaler,
             none => none.insert(Scaler::new(AVPixelFormat::AV_PIX_FMT_NV12, width, height, full_range)?),
         };
-        let image = unsafe { scaler.convert(pixels, stride)? };
+        let image = unsafe { scaler.convert(pixels, stride, view)? };
         let surface = AvFrame::from_pool(&self.uploads)?;
         check(unsafe { av_hwframe_transfer_data(surface.as_ptr(), image.as_ptr(), 0) }, "upload failed")?;
         Ok(surface)
@@ -239,10 +279,11 @@ mod tests {
             eprintln!("skipped: no VAAPI");
             return;
         };
+        let whole = View::whole(1920, 1080);
         assert!(encoder.encode_cached_frame(0).is_err(), "repeated a frame that does not exist");
-        assert!(encoder.encode_frame(&grey(1280, 720), 0).is_err(), "took a frame of another size");
+        assert!(encoder.encode_frame(&grey(1280, 720), &whole, 0).is_err(), "took a frame of another size");
         let (start, frames) = (std::time::Instant::now(), 60);
-        let mut packets = encoder.encode_frame(&grey(1920, 1080), 0).unwrap();
+        let mut packets = encoder.encode_frame(&grey(1920, 1080), &whole, 0).unwrap();
         for pts in 1..frames {
             packets.extend(encoder.encode_cached_frame(pts).unwrap());
         }

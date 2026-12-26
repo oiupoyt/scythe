@@ -1,5 +1,6 @@
 //! Choosing where frames come from, and the thread that fetches them.
 
+use crate::capture::target::Target;
 use crate::capture::{Frame, FrameSource, is_no_frame_yet};
 use crate::config::ScytheConfig;
 use crossbeam_channel::Sender;
@@ -22,7 +23,7 @@ const CAPTURE_PAUSED_POLL: Duration = Duration::from_millis(20);
 pub(super) async fn open_source(config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
     if std::env::args().any(|arg| arg == "--mock") {
         println!("Initializing MOCK capture...");
-        return Some(Box::new(crate::capture::mock::MockCapture::new()));
+        return Some(Box::new(crate::capture::mock::MockCapture::for_target(&Target::from_config(config))));
     }
     open_screen(config).await
 }
@@ -42,7 +43,7 @@ async fn open_screen(config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
         return open_wayland(config).await;
     }
     println!("Initializing X11 capture...");
-    let capture = crate::capture::x11::X11Capture::new();
+    let capture = crate::capture::x11::X11Capture::open(Target::from_config(config), config.fps, config.show_cursor);
     capture.inspect_err(|e| eprintln!("X11 capture failed: {}", e)).ok().map(|capture| Box::new(capture) as _)
 }
 
@@ -59,9 +60,8 @@ async fn open_wayland(config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
         let _ = std::process::Command::new("systemctl")
             .args(["--user", "start", "xdg-desktop-portal-hyprland"])
             .status();
-        use crate::capture::wayland::{PortalRequest, PortalSource, WaylandCapture};
-        let request = PortalRequest { cursor: config.show_cursor, source: PortalSource::Monitor, screen: String::new(), restore_token: None };
-        let error = match WaylandCapture::open(request).await {
+        let target = Target::from_config(config);
+        let error = match open_portal(config, &target).await {
             Ok(capture) => return Some(Box::new(capture)),
             Err(e) => e.to_string(),
         };
@@ -78,6 +78,21 @@ async fn open_wayland(config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
         }
     }
     None
+}
+
+/// Asks the portal for what the config wants: a window, or a screen to show
+/// whole or a region of.
+#[cfg(target_os = "linux")]
+async fn open_portal(config: &ScytheConfig, target: &Target) -> Result<crate::capture::wayland::WaylandCapture, crate::capture::Error> {
+    use crate::capture::wayland::{PortalRequest, PortalSource, WaylandCapture};
+    let source = if matches!(target, Target::Window { .. }) { PortalSource::Window } else { PortalSource::Monitor };
+    let screen = config.capture_screen.trim().to_string();
+    let request = PortalRequest { cursor: config.show_cursor, source, screen, restore_token: None };
+    let capture = WaylandCapture::open(request).await?;
+    Ok(match target {
+        Target::Region(region) => capture.crop_to(*region),
+        _ => capture,
+    })
 }
 
 /// Whether a Wayland capture that failed to start may work a moment later.

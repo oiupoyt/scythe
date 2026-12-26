@@ -67,16 +67,20 @@ async fn run() -> Outcome {
     };
     let first = capture::first_frame(source.as_mut());
     let size = capture::frame_size(&first);
-    println!("Capture stream active: resolution {}x{}", size.0, size.1);
+    let capturing = source.capturing();
+    let framing = crate::capture::target::Framing::new(size, &capturing);
+    let canvas = framing.canvas();
+    println!("Capturing {}: frames of {}x{}, recorded at {}x{}", capturing.label.get(), size.0, size.1, canvas.0, canvas.1);
+    state.set_capturing(capturing.label);
     let _ = frames_tx.send(first);
     capture::spawn(source, frames_tx, capture_wanted);
     lifecycle::spawn_power_watcher(requests_tx);
 
     let inputs = Inputs { shutdown, requests, audio, frames };
     let recorder = std::thread::spawn(move || -> Result<(), String> {
-        let encoders = HardwareEncoders::open(&config, size)?;
+        let encoders = HardwareEncoders::open(&config, canvas)?;
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
-        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, audio_running, Instant::now())?;
+        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), framing, audio_running, Instant::now())?;
         state.set_phase(Phase::Ready);
         recorder.run(&inputs);
         Ok(())

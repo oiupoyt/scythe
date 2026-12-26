@@ -1,6 +1,7 @@
 //! What the recorder is doing, for whoever asks over IPC.
 
 use crate::capture::audio::AudioLevels;
+use crate::capture::target::Label;
 use crate::config::ScytheConfig;
 use crate::ipc::DaemonStatus;
 use std::sync::Arc;
@@ -56,6 +57,8 @@ pub(super) struct DaemonState {
     pub(super) replay_active: AtomicBool,
     pub(super) audio_muted: AtomicBool,
     pub(super) audio_levels: Arc<AudioLevels>,
+    /// What is captured, kept up to date by the capture source.
+    pub(super) capturing: std::sync::Mutex<Label>,
 }
 
 impl DaemonState {
@@ -67,6 +70,14 @@ impl DaemonState {
             replay_active: AtomicBool::new(false),
             audio_muted: AtomicBool::new(false),
             audio_levels: Arc::new(AudioLevels::new()),
+            capturing: std::sync::Mutex::new(Label::default()),
+        }
+    }
+
+    /// Shows what this source captures in the status from now on.
+    pub(super) fn set_capturing(&self, label: Label) {
+        if let Ok(mut shown) = self.capturing.lock() {
+            *shown = label;
         }
     }
 
@@ -98,6 +109,7 @@ impl DaemonState {
             system_level_peak: self.audio_levels.get_system_peak(),
             is_streaming: streaming.is_some(),
             streaming_duration_sec: streaming.unwrap_or(0),
+            capturing: self.capturing.lock().map(|label| label.get()).unwrap_or_default(),
         }
     }
 }

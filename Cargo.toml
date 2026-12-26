@@ -31,7 +31,7 @@ egui_kittest = { version = "0.31.1", features = ["wgpu", "eframe", "snapshot"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13.13", features = ["screencast"] }
 pipewire = "0.10.1"
-xcb = { version = "1.7.1", features = ["shm", "xfixes"] }
+xcb = { version = "1.7.1", features = ["shm", "xfixes", "randr", "composite"] }
 memmap2 = "0.9.11"
 
 [profile.release]

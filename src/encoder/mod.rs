@@ -17,6 +17,7 @@ pub use vaapi::VaapiEncoder as VideoEncoder;
 #[cfg(target_os = "windows")]
 pub use windows::WindowsHwEncoder as VideoEncoder;
 
+use crate::capture::target::{Rect, View};
 use crate::config::ScytheConfig;
 use ffi::{Codec, range};
 use ffmpeg_next::ffi::*;
@@ -111,17 +112,21 @@ struct Layout {
 }
 
 impl Layout {
-    /// Checks that an encoder of the given size can read this image without
-    /// leaving its memory.
-    fn check(self, width: u32, height: u32) -> Result<(), String> {
-        if (self.width, self.height) != (width, height) {
-            return Err(format!("frame is {}x{} but the encoder was built for {}x{}", self.width, self.height, width, height));
+    /// Checks that the part of this image a view names can be read without
+    /// leaving its memory, and that its place is on a canvas of this size.
+    fn check(self, view: &View, (width, height): (u32, u32)) -> Result<(), String> {
+        let area = view.area;
+        if area.is_empty() || !Rect::sized(self.width, self.height).contains(&area) {
+            return Err(format!("a {}x{} frame has no {}x{} at {},{}", self.width, self.height, area.width, area.height, area.x, area.y));
         }
-        let row = width as usize * 4;
+        if view.place.is_empty() || !Rect::sized(width, height).contains(&view.place) {
+            return Err(format!("the picture does not fit the {}x{} the encoder was built for", width, height));
+        }
+        let row = area.right() as usize * 4;
         if self.stride < row {
             return Err(format!("frame stride {} is shorter than a {} byte row", self.stride, row));
         }
-        let needed = self.stride * (height as usize).saturating_sub(1) + row;
+        let needed = self.stride * (area.bottom() as usize - 1) + row;
         if self.len < needed {
             return Err(format!("frame buffer holds {} bytes, {} are needed", self.len, needed));
         }
@@ -137,22 +142,37 @@ mod tests {
         Layout { width, height, stride, len: stride * rows }
     }
 
+    const FULL_HD: (u32, u32) = (1920, 1080);
+
     /// The converters read a full row for every line of the encoder's size.
     /// A frame narrower or shorter than the encoder (output mode change,
     /// Wayland reconnect to another output, the 1080p placeholder used when
     /// the first frame is slow) made them read past the end of the buffer.
     #[test]
     fn test_frames_the_encoder_cannot_read_are_refused() {
-        assert!(layout(1280, 720, 1280 * 4, 720).check(1920, 1080).is_err(), "smaller than the encoder");
-        assert!(layout(1920, 1080, 1920 * 4, 1000).check(1920, 1080).is_err(), "rows are missing");
-        assert!(layout(1920, 1080, 1280 * 4, 2000).check(1920, 1080).is_err(), "rows are too short");
+        let whole = View::whole(1920, 1080);
+        assert!(layout(1280, 720, 1280 * 4, 720).check(&whole, FULL_HD).is_err(), "smaller than the encoder");
+        assert!(layout(1920, 1080, 1920 * 4, 1000).check(&whole, FULL_HD).is_err(), "rows are missing");
+        assert!(layout(1920, 1080, 1280 * 4, 2000).check(&whole, FULL_HD).is_err(), "rows are too short");
     }
 
     /// Padded rows are normal for GPU buffers.
     #[test]
     fn test_frames_that_fit_are_accepted() {
-        assert!(layout(1920, 1080, 1920 * 4, 1080).check(1920, 1080).is_ok());
-        assert!(layout(1920, 1080, 1920 * 4 + 256, 1080).check(1920, 1080).is_ok());
+        let whole = View::whole(1920, 1080);
+        assert!(layout(1920, 1080, 1920 * 4, 1080).check(&whole, FULL_HD).is_ok());
+        assert!(layout(1920, 1080, 1920 * 4 + 256, 1080).check(&whole, FULL_HD).is_ok());
+    }
+
+    /// A region is read only where it is: the rows below it may be missing.
+    #[test]
+    fn test_only_the_region_has_to_be_readable() {
+        let region = View { area: Rect::new(100, 50, 800, 600), place: Rect::sized(800, 600) };
+        assert!(layout(1920, 1080, 1920 * 4, 650).check(&region, (800, 600)).is_ok());
+        assert!(layout(1920, 1080, 1920 * 4, 649).check(&region, (800, 600)).is_err());
+        let outside = View { area: Rect::new(1800, 50, 800, 600), place: Rect::sized(800, 600) };
+        assert!(layout(1920, 1080, 1920 * 4, 1080).check(&outside, (800, 600)).is_err(), "read past the frame's edge");
+        assert!(layout(1920, 1080, 1920 * 4, 1080).check(&region, (640, 480)).is_err(), "drew past the canvas");
     }
 
     #[test]
