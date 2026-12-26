@@ -489,7 +489,7 @@ fn test_a_resized_window_goes_on_in_the_same_recording() {
     let window = Capturing { resizes: true, ..Capturing::default() };
     let mut bench = Bench::framed(no_replay(), World::default(), Framing::new((8, 4), &window));
     let started = bench.ask(Command::StartRecording, 1000);
-    for (i, (width, height)) in [(8, 4), (4, 4), (8, 2), (8, 4)].into_iter().enumerate() {
+    for (i, (width, height)) in [(8, 4), (4, 4), (16, 4), (8, 4)].into_iter().enumerate() {
         let now = bench.at(1000 + i as u64 * 20);
         assert!(matches!(bench.recorder.frame_arrived(sized(i as u8, width, height), now), After::GoOn), "{}x{} ended it", width, height);
     }
