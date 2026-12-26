@@ -96,9 +96,6 @@ pub const MAX_SIDE: u32 = 4096;
 /// A size the encoders take, as close to `size` as there is, with the same
 /// shape: a tiny region is scaled up, a huge screen down.
 pub fn encodable((width, height): (u32, u32)) -> (u32, u32) {
-    if width > 0 {
-        return (even(width), even(height));
-    }
     let (w, h) = (width.max(1) as u64, height.max(1) as u64);
     let (min, max) = (MIN_SIDE as u64, MAX_SIDE as u64);
     let (w, h) = if w < min || h < min {
