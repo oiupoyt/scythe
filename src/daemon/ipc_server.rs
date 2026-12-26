@@ -6,6 +6,7 @@ use crate::config::{ConfigPatch, ScytheConfig};
 use crate::ipc::{Command, Reply, read_frame, write_frame};
 use crossbeam_channel::{RecvTimeoutError, Sender, bounded};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -119,6 +120,13 @@ impl IpcServer {
     fn carry_out(&self, command: Command) -> Reply {
         match command {
             Command::ToggleCursor => self.change_config(|config| config.show_cursor = !config.show_cursor),
+            Command::SetReplay(on) => {
+                self.change_config(|config| config.replay_enabled = on)?;
+                replay_outcome(on, self.state.phase(), self.state.replay_active.load(Ordering::SeqCst))
+            }
+            Command::CycleAudioMode if ScytheConfig::load().has_own_tracks() => {
+                Err("your own sound tracks decide what is recorded".to_string())
+            }
             Command::CycleAudioMode => self.change_config(|config| {
                 config.audio_mode = match config.audio_mode.as_str() {
                     "system" => "mic",
@@ -128,10 +136,7 @@ impl IpcServer {
                 }
                 .to_string();
             }),
-            Command::ShowOverlay => {
-                show_overlay();
-                Ok(())
-            }
+            Command::ShowOverlay => show_overlay(),
             Command::StopDaemon => shut_down(&self.state, &self.shutdown, "StopDaemon requested"),
             command => self.ask_recorder(command),
         }
@@ -155,6 +160,7 @@ impl IpcServer {
                 Phase::Restarting => return Err(RESTARTING.to_string()),
                 // It reads its config when it starts, and once more for this.
                 Phase::Starting if command == Command::ReloadConfig => {
+                    rebind_hotkeys();
                     let _ = self.recorder.send(Request::from(command));
                     return Ok(());
                 }
@@ -165,6 +171,7 @@ impl IpcServer {
                 }
                 Phase::Starting => std::thread::sleep(Duration::from_millis(50)),
                 Phase::Failed if command == Command::ReloadConfig => {
+                    rebind_hotkeys();
                     if self.state.settings_help() {
                         self.state.try_again();
                     }
@@ -191,6 +198,24 @@ impl IpcServer {
     }
 }
 
+/// Has changed hotkeys bound. The recorder does this for itself, but only once
+/// there is one.
+fn rebind_hotkeys() {
+    #[cfg(target_os = "linux")]
+    if let Ok(config) = ScytheConfig::read() {
+        crate::hotkey_binding::apply(&config);
+    }
+}
+
+/// What to say after replay was switched. On battery it can be on and still
+/// not run.
+fn replay_outcome(on: bool, phase: Phase, active: bool) -> Reply {
+    if on && phase == Phase::Ready && !active {
+        return Err("it starts when the power is connected, as set in Settings".to_string());
+    }
+    Ok(())
+}
+
 /// Commands that show the user wants the screen recorded. Anything else is no
 /// reason to open a share dialog again.
 fn starts_something(command: &Command) -> bool {
@@ -198,10 +223,11 @@ fn starts_something(command: &Command) -> bool {
 }
 
 /// Opens the overlay without closing one that is open.
-fn show_overlay() {
-    if crate::pidfile::other_owner(&crate::ipc::get_overlay_pid_path()).is_none() {
-        crate::platform::spawn_detached(crate::platform::self_command().arg("--menu"));
-    }
+fn show_overlay() -> Reply {
+    #[cfg(unix)]
+    return crate::ipc::send_overlay_message(&crate::ipc::OverlayMessage::Show).map_err(|e| e.to_string());
+    #[cfg(not(unix))]
+    Err("the overlay does not run here yet".to_string())
 }
 
 #[cfg(test)]
@@ -231,6 +257,15 @@ mod tests {
         server.state.set_phase(Phase::Ready);
         std::thread::spawn(move || drop(requests.recv()));
         assert!(server.ask_recorder(Command::StartRecording).is_err());
+    }
+
+    #[test]
+    fn test_replay_that_waits_for_power_is_not_said_to_run() {
+        assert!(replay_outcome(true, Phase::Ready, false).is_err());
+        assert_eq!(replay_outcome(true, Phase::Ready, true), Ok(()));
+        assert_eq!(replay_outcome(false, Phase::Ready, false), Ok(()));
+        // It has not got that far yet.
+        assert_eq!(replay_outcome(true, Phase::Starting, false), Ok(()));
     }
 
     fn failed(retry: Retry) -> (IpcServer, crossbeam_channel::Receiver<Request>) {

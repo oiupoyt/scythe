@@ -24,11 +24,14 @@ impl Livestream {
         let (packets, queue) = bounded(120);
         let alive = Arc::new(AtomicBool::new(true));
         let worker_alive = Arc::clone(&alive);
+        let segment = Segment::new(start_pts, params.time_bases());
+        // Streaming servers take one sound track.
+        let params = params.with_first_track_only();
         std::thread::spawn(move || {
             broadcast(&url, &params, &queue, &worker_alive, reply);
             worker_alive.store(false, Ordering::SeqCst);
         });
-        Self { segment: Segment::new(start_pts), packets, alive }
+        Self { segment, packets, alive }
     }
 
     /// Queues a packet. One that does not fit is dropped: waiting for the

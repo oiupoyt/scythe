@@ -12,8 +12,9 @@ use super::capture::frame_size;
 use super::state::{DaemonState, Phase, RESTARTING};
 use super::trim_memory;
 use crate::capture::Frame;
-use crate::capture::audio::{CHANNELS, SAMPLE_RATE};
-use crate::config::ScytheConfig;
+use crate::capture::audio::{CHANNELS, Chunk, SAMPLE_RATE};
+use crate::capture::target::{Framing, Target};
+use crate::config::{AudioSource, ScytheConfig};
 use crate::ipc::{Command, Reply, ToastIcon};
 use crate::muxer::TimeBases;
 use crate::ring::Packet;
@@ -37,11 +38,16 @@ const AUDIO_CHECK: Duration = Duration::from_secs(2);
 /// The longest wait between two tries to get lost sound back.
 const LONGEST_AUDIO_WAIT: Duration = Duration::from_secs(60);
 
+/// How often the length of the replay is measured, for the status.
+const REPLAY_CHECK: Duration = Duration::from_millis(500);
+
+const NOT_RECORDING: &str = "nothing is being recorded";
+
 /// What reaches the recorder.
 pub(super) struct Inputs {
     pub(super) shutdown: Receiver<Sender<()>>,
     pub(super) requests: Receiver<Request>,
-    pub(super) audio: Receiver<Vec<f32>>,
+    pub(super) audio: Receiver<Chunk>,
     pub(super) frames: Receiver<Frame>,
 }
 
@@ -49,8 +55,9 @@ pub(super) struct Inputs {
 #[must_use]
 enum After {
     GoOn,
-    /// Only a new daemon can work with this config.
-    Replace(Box<ScytheConfig>),
+    /// Only a new daemon can work with this config. The reply, if any, is
+    /// given once what was being recorded is written.
+    Replace(Box<ScytheConfig>, Option<Sender<Reply>>),
 }
 
 /// Decides when the next frame is due.
@@ -118,6 +125,7 @@ struct Recording {
     started: Option<Sender<Reply>>,
     /// The first error while writing.
     error: Option<String>,
+    paused: bool,
 }
 
 impl Recording {
@@ -150,13 +158,31 @@ pub(super) fn answer(to: Option<Sender<Reply>>, reply: Reply) {
 
 /// Whether a change needs a new capture session and encoder.
 fn needs_restart(old: &ScytheConfig, new: &ScytheConfig) -> bool {
-    old.show_cursor != new.show_cursor
+    target_changed(old, new)
+        || old.show_cursor != new.show_cursor
         || old.fps != new.fps
         || old.video_codec != new.video_codec
         || old.color_range != new.color_range
         || old.video_quality_mode != new.video_quality_mode
         || old.audio_codec != new.audio_codec
+        || old.sound_tracks().len() != new.sound_tracks().len()
         || old.record_low_power != new.record_low_power
+}
+
+/// Whether something else is to be captured. Settings of a target that is
+/// not chosen change nothing.
+fn target_changed(old: &ScytheConfig, new: &ScytheConfig) -> bool {
+    Target::from_config(old) != Target::from_config(new)
+}
+
+/// What a config captures, for people, before anything is opened.
+fn describe(config: &ScytheConfig) -> String {
+    match Target::from_config(config) {
+        Target::Screen { output } if output.is_empty() => "the screen".to_string(),
+        Target::Screen { output } => output,
+        Target::Window { .. } => "a window".to_string(),
+        Target::Region(region) => format!("Region {}x{}", region.width, region.height),
+    }
 }
 
 fn audio_changed(old: &ScytheConfig, new: &ScytheConfig) -> bool {
@@ -164,6 +190,12 @@ fn audio_changed(old: &ScytheConfig, new: &ScytheConfig) -> bool {
         || old.audio_mode != new.audio_mode
         || old.mic_volume != new.mic_volume
         || old.system_volume != new.system_volume
+        || sources(old) != sources(new)
+}
+
+/// What is in each track, whatever it is called.
+fn sources(config: &ScytheConfig) -> Vec<Vec<AudioSource>> {
+    config.sound_tracks().into_iter().map(|track| track.sources).collect()
 }
 
 pub(super) struct Recorder {
@@ -172,14 +204,14 @@ pub(super) struct Recorder {
     host: Box<dyn Host>,
     state: Arc<DaemonState>,
     time_bases: TimeBases,
-    /// The size the encoder was opened for.
-    size: (u32, u32),
+    /// How frames become the picture the encoder was opened for.
+    framing: Framing,
 
     /// Zero on the timeline that video and audio share.
     start: Instant,
     video_clock: VideoPtsClock,
-    audio_clock: AudioPtsClock,
-    audio_running: bool,
+    /// One for each track.
+    audio_clocks: Vec<AudioPtsClock>,
     audio_check: Instant,
     audio_wait: Duration,
 
@@ -191,7 +223,9 @@ pub(super) struct Recorder {
 
     screenshot: Option<Screenshot>,
 
-    last_save: Option<Instant>,
+    /// When something was saved last, and how many seconds of it.
+    last_save: Option<(Instant, Option<u32>)>,
+    replay_check: Instant,
     last_trim: Instant,
     last_encode_error: Option<String>,
 }
@@ -202,18 +236,16 @@ impl Recorder {
         encoders: Box<dyn Encoders>,
         host: Box<dyn Host>,
         state: Arc<DaemonState>,
-        size: (u32, u32),
-        audio_running: bool,
+        framing: Framing,
         start: Instant,
     ) -> Result<Self, String> {
-        let time_bases = encoders.params()?.time_bases();
+        let time_bases = encoders.params(&config)?.time_bases();
         let mut recorder = Self {
             time_bases,
-            size,
+            framing,
             start,
             video_clock: VideoPtsClock::new(),
-            audio_clock: AudioPtsClock::new(SAMPLE_RATE),
-            audio_running,
+            audio_clocks: config.sound_tracks().iter().map(|_| AudioPtsClock::new(SAMPLE_RATE)).collect(),
             audio_check: start + AUDIO_CHECK,
             audio_wait: AUDIO_CHECK,
             pacer: Pacer::new(config.fps, start),
@@ -223,6 +255,7 @@ impl Recorder {
             replay: ReplayBuffer::new(&config, false),
             screenshot: None,
             last_save: None,
+            replay_check: start,
             last_trim: start,
             last_encode_error: None,
             config,
@@ -270,8 +303,8 @@ impl Recorder {
                     After::GoOn
                 }
             };
-            if let After::Replace(config) = after {
-                return self.replace_daemon(&config, inputs, Instant::now());
+            if let After::Replace(config, reply) = after {
+                return self.replace_daemon(&config, reply, inputs, Instant::now());
             }
         }
     }
@@ -286,7 +319,7 @@ impl Recorder {
     }
 
     fn capture_needed(&self) -> bool {
-        self.recording.is_some() || self.stream.is_some() || self.replay.is_active() || self.screenshot.is_some()
+        self.recording.as_ref().is_some_and(|recording| recording.segment.wants_video()) || self.stream.is_some() || self.replay.is_active() || self.screenshot.is_some()
     }
 
     /// Lower bound for the pts of the next video frame.
@@ -324,10 +357,13 @@ impl Recorder {
     }
 
     fn frame_arrived(&mut self, frame: Frame, now: Instant) -> After {
+        // A window being resized is fitted into the picture. A screen of
+        // another size had its mode changed, and is captured anew.
         let size = frame_size(&frame);
-        if size != self.size {
-            println!("The screen is {}x{} now, not {}x{}", size.0, size.1, self.size.0, self.size.1);
-            return After::Replace(Box::new(self.config.clone()));
+        if self.framing.view(size).is_none() {
+            let canvas = self.framing.canvas();
+            println!("The screen is {}x{} now, not {}x{}", size.0, size.1, canvas.0, canvas.1);
+            return After::Replace(Box::new(self.config.clone()), None);
         }
         self.screen.latest = Some(frame);
         self.screen.paused = None;
@@ -341,6 +377,7 @@ impl Recorder {
 
     fn tick(&mut self, now: Instant) {
         self.check_audio(now);
+        self.check_replay(now);
         if self.stream.as_ref().is_some_and(|stream| !stream.is_alive()) {
             self.stop_stream();
         }
@@ -382,15 +419,17 @@ impl Recorder {
     /// Encodes the latest frame, or repeats it if it was encoded already.
     fn encode(&mut self, now: Instant) {
         let Some(frame) = &self.screen.latest else { return };
+        // Only frames the framing takes get this far.
+        let Some(view) = self.framing.view(frame_size(frame)) else { return };
         let pts = self.video_clock.next(now.duration_since(self.start), self.config.fps);
         self.pacer.encoded(now);
 
         let encoded_before = pixels(frame).zip(self.screen.encoded.as_ref()).is_some_and(|(now, before)| Arc::ptr_eq(now, before));
         let result = if self.screen.fresh && !encoded_before {
-            self.encoders.video(frame, pts)
+            self.encoders.video(frame, &view, pts)
         } else {
             // Fails when the encoder has nothing to repeat yet.
-            self.encoders.video_again(pts).or_else(|_| self.encoders.video(frame, pts))
+            self.encoders.video_again(pts).or_else(|_| self.encoders.video(frame, &view, pts))
         };
         match result {
             Ok(packets) => {
@@ -425,10 +464,10 @@ impl Recorder {
         for mut packet in packets {
             packet.set_stream_index(0);
             self.record_video(&packet);
-            if let Some(stream) = &mut self.stream
-                && let Some(placed) = stream.segment.video(&packet, self.time_bases.video)
-            {
-                stream.send(placed);
+            if let Some(stream) = &mut self.stream {
+                for placed in stream.segment.video(&packet) {
+                    stream.send(placed);
+                }
             }
             self.replay.push_video(packet);
         }
@@ -436,9 +475,12 @@ impl Recorder {
 
     fn record_video(&mut self, packet: &Packet) {
         let Some(recording) = &mut self.recording else { return };
-        let Some(placed) = recording.segment.video(packet, self.time_bases.video) else { return };
+        let placed = recording.segment.video(packet);
+        if placed.is_empty() {
+            return;
+        }
         if recording.file.is_none() {
-            let opened = self.encoders.params().and_then(|params| self.host.open_recording(&self.config, &params));
+            let opened = self.encoders.params(&self.config).and_then(|params| self.host.open_recording(&self.config, &params));
             match opened {
                 Ok(file) => {
                     recording.file = Some(file);
@@ -447,7 +489,9 @@ impl Recorder {
                 Err(e) => return self.give_up_recording(e),
             }
         }
-        recording.write(&placed);
+        for packet in &placed {
+            recording.write(packet);
+        }
     }
 
     // ---- sound
@@ -455,28 +499,31 @@ impl Recorder {
     /// Handles every chunk already waiting. The recorder can be blocked in a
     /// GPU sync for 100 ms and more, so sound from the last moments of a
     /// recording is still queued when it is stopped.
-    fn take_audio(&mut self, audio: &Receiver<Vec<f32>>, now: Instant) {
+    fn take_audio(&mut self, audio: &Receiver<Chunk>, now: Instant) {
         while let Ok(chunk) = audio.try_recv() {
             self.audio_arrived(chunk, now);
         }
     }
 
-    fn audio_arrived(&mut self, mut chunk: Vec<f32>, now: Instant) {
+    fn audio_arrived(&mut self, chunk: Chunk, now: Instant) {
+        let Chunk { track, mut samples } = chunk;
         if self.state.audio_muted.load(Ordering::Relaxed) {
-            chunk.fill(0.0);
+            samples.fill(0.0);
         }
-        let frames = chunk.len() / CHANNELS as usize;
-        let Some(pts) = self.audio_clock.stamp(now.duration_since(self.start), frames) else { return };
-        let Ok(packets) = self.encoders.audio(pts, &chunk) else { return };
+        let frames = samples.len() / CHANNELS as usize;
+        let Some(clock) = self.audio_clocks.get_mut(track) else { return };
+        let Some(pts) = clock.stamp(now.duration_since(self.start), frames) else { return };
+        let Ok(packets) = self.encoders.audio(track, pts, &samples) else { return };
         for mut packet in packets {
-            packet.set_stream_index(1);
+            packet.set_stream_index(1 + track as i32);
             if let Some(recording) = &mut self.recording
-                && let Some(placed) = recording.segment.audio(&packet, self.time_bases.audio)
+                && let Some(placed) = recording.segment.audio(track, &packet)
             {
                 recording.write(&placed);
             }
-            if let Some(stream) = &mut self.stream
-                && let Some(placed) = stream.segment.audio(&packet, self.time_bases.audio)
+            if track == 0
+                && let Some(stream) = &mut self.stream
+                && let Some(placed) = stream.segment.audio(track, &packet)
             {
                 stream.send(placed);
             }
@@ -492,8 +539,11 @@ impl Recorder {
         }
         if self.host.audio_lost() {
             println!("Sound capture ended; starting it again");
-            self.audio_running = self.host.restart_audio(&self.config);
-            self.audio_clock.restart();
+            for track in self.host.revive_audio() {
+                if let Some(clock) = self.audio_clocks.get_mut(track) {
+                    clock.restart();
+                }
+            }
             self.audio_wait = (self.audio_wait * 2).min(LONGEST_AUDIO_WAIT);
         } else {
             self.audio_wait = AUDIO_CHECK;
@@ -501,9 +551,17 @@ impl Recorder {
         self.audio_check = now + self.audio_wait;
     }
 
+    /// Measures the replay for the status.
+    fn check_replay(&mut self, now: Instant) {
+        if now >= self.replay_check {
+            self.replay_check = now + REPLAY_CHECK;
+            self.state.replay_seconds.store(self.replay.seconds(self.time_bases), Ordering::Relaxed);
+        }
+    }
+
     // ---- commands
 
-    fn handle(&mut self, request: Request, audio: &Receiver<Vec<f32>>, now: Instant) -> After {
+    fn handle(&mut self, request: Request, audio: &Receiver<Chunk>, now: Instant) -> After {
         let Request { command, reply } = request;
         match command {
             Command::StartRecording => self.start_recording(reply, now),
@@ -520,7 +578,12 @@ impl Recorder {
                 answer(reply, Ok(()));
             }
             Command::ToggleStreaming => self.start_stream(reply, now),
-            Command::SaveReplay => self.save_replay(reply, now),
+            Command::SaveReplay => self.save_replay(None, reply, now),
+            Command::SaveReplayLast(seconds) => self.save_replay(Some(seconds), reply, now),
+            Command::PauseRecording => answer(reply, self.pause_recording(now)),
+            Command::ResumeRecording => answer(reply, self.resume_recording(now)),
+            Command::TogglePause if self.is_paused() => answer(reply, self.resume_recording(now)),
+            Command::TogglePause => answer(reply, self.pause_recording(now)),
             Command::Screenshot(path) => {
                 self.screenshot = Some(Screenshot { path, reply, since: now });
                 // Kept while capture runs, and dropped when it pauses: if
@@ -535,13 +598,9 @@ impl Recorder {
                 Ok(config) => return self.apply_config(config, reply),
                 Err(e) => answer(reply, Err(e)),
             },
-            Command::PauseRecording
-            | Command::ResumeRecording
-            | Command::TogglePause
-            | Command::SaveReplayLast(_)
-            | Command::SetReplay(_) => answer(reply, Err("not implemented yet".to_string())),
             // The IPC server sees to these.
             Command::GetStatus
+            | Command::SetReplay(_)
             | Command::ToggleCursor
             | Command::CycleAudioMode
             | Command::ShowOverlay
@@ -552,19 +611,52 @@ impl Recorder {
 
     fn start_recording(&mut self, reply: Option<Sender<Reply>>, now: Instant) {
         if self.recording.is_some() {
-            return answer(reply, Ok(()));
+            // Asked to record while paused, it records.
+            return answer(reply, self.resume_recording(now));
         }
-        let segment = Segment::new(self.next_pts(now));
-        self.recording = Some(Recording { segment, file: None, started: reply, error: None });
-        self.state.recording.start();
+        let segment = Segment::new(self.next_pts(now), self.time_bases);
+        self.recording = Some(Recording { segment, file: None, started: reply, error: None, paused: false });
+        self.state.recording.start(now);
         self.screen.fresh = true;
         self.encoders.force_keyframe();
     }
 
-    fn stop_recording(&mut self, reply: Option<Sender<Reply>>, audio: &Receiver<Vec<f32>>, now: Instant) {
+    fn is_paused(&self) -> bool {
+        self.recording.as_ref().is_some_and(|recording| recording.paused)
+    }
+
+    /// Leaves out what comes from now on, until the recording is resumed.
+    fn pause_recording(&mut self, now: Instant) -> Reply {
+        let recording = self.recording.as_mut().ok_or(NOT_RECORDING)?;
+        if recording.file.is_none() {
+            return Err("the recording is still starting".to_string());
+        }
+        if !recording.paused {
+            recording.paused = true;
+            recording.segment.pause(self.video_clock.peek(now.duration_since(self.start), self.config.fps));
+            self.state.recording.pause(now);
+            println!("Recording paused.");
+        }
+        Ok(())
+    }
+
+    fn resume_recording(&mut self, now: Instant) -> Reply {
+        let recording = self.recording.as_mut().ok_or(NOT_RECORDING)?;
+        if recording.paused {
+            recording.paused = false;
+            recording.segment.resume(self.video_clock.peek(now.duration_since(self.start), self.config.fps));
+            self.state.recording.resume(now);
+            self.screen.fresh = true;
+            self.encoders.force_keyframe();
+            println!("Recording resumed.");
+        }
+        Ok(())
+    }
+
+    fn stop_recording(&mut self, reply: Option<Sender<Reply>>, audio: &Receiver<Chunk>, now: Instant) {
         self.take_audio(audio, now);
         let Some(recording) = self.recording.take() else {
-            return answer(reply, Err("nothing is being recorded".to_string()));
+            return answer(reply, Err(NOT_RECORDING.to_string()));
         };
         self.state.recording.stop();
         match recording.file {
@@ -586,10 +678,10 @@ impl Recorder {
             return answer(reply, Err("there is no stream key in Settings".to_string()));
         }
         let url = format!("{}/{}", self.config.stream_url.trim().trim_end_matches('/'), key);
-        match self.encoders.params() {
+        match self.encoders.params(&self.config) {
             Ok(params) => {
                 self.stream = Some(Livestream::start(url, params, self.next_pts(now), reply));
-                self.state.streaming.start();
+                self.state.streaming.start(now);
                 self.screen.fresh = true;
                 self.encoders.force_keyframe();
             }
@@ -604,16 +696,20 @@ impl Recorder {
         self.state.streaming.stop();
     }
 
-    fn save_replay(&mut self, reply: Option<Sender<Reply>>, now: Instant) {
+    /// Saves the last seconds of the replay, or all of it.
+    fn save_replay(&mut self, last: Option<u32>, reply: Option<Sender<Reply>>, now: Instant) {
         if !self.replay.is_active() {
             return answer(reply, Err("replay is turned off".to_string()));
         }
-        if self.last_save.is_some_and(|last| now.duration_since(last) <= SAVE_DEBOUNCE) {
+        if last == Some(0) {
+            return answer(reply, Err("there is nothing in 0 seconds".to_string()));
+        }
+        if self.last_save.is_some_and(|(at, what)| what == last && now.duration_since(at) <= SAVE_DEBOUNCE) {
             return answer(reply, Ok(()));
         }
-        self.last_save = Some(now);
-        match self.encoders.params() {
-            Ok(params) => self.host.save_replay(SaveJob { packets: self.replay.content(), params, config: self.config.clone(), reply }),
+        self.last_save = Some((now, last));
+        match self.encoders.params(&self.config) {
+            Ok(params) => self.host.save_replay(SaveJob { packets: self.replay.content(), last, params, config: self.config.clone(), reply }),
             Err(e) => answer(reply, Err(e)),
         }
     }
@@ -625,6 +721,9 @@ impl Recorder {
     fn set_replay(&mut self, on: bool) {
         self.replay.set_active(on);
         self.state.replay_active.store(on, Ordering::SeqCst);
+        if !on {
+            self.state.replay_seconds.store(0, Ordering::Relaxed);
+        }
     }
 
     fn power_changed(&mut self, connected: bool) {
@@ -650,8 +749,7 @@ impl Recorder {
 
     fn apply_config(&mut self, new: ScytheConfig, reply: Option<Sender<Reply>>) -> After {
         if needs_restart(&self.config, &new) {
-            answer(reply, Ok(()));
-            return After::Replace(Box::new(new));
+            return After::Replace(Box::new(new), reply);
         }
         let old = std::mem::replace(&mut self.config, new);
         if crate::hotkey::hotkeys_changed(&old, &self.config) {
@@ -659,26 +757,45 @@ impl Recorder {
         }
         self.set_replay(self.replay_allowed());
         self.replay.resize(&self.config);
-        self.state.audio_muted.store(self.config.audio_mode == "muted", Ordering::SeqCst);
+        self.state.audio_muted.store(self.config.is_muted(), Ordering::SeqCst);
         println!("Daemon config reloaded! Audio mode: {} replay_effective: {}", self.config.audio_mode, self.replay.is_active());
 
         // Restarting audio leaves a gap in a running recording, so only for
-        // a reason. Capture that failed to start gets another try.
-        if audio_changed(&old, &self.config) || !self.audio_running {
-            self.audio_running = self.host.restart_audio(&self.config);
+        // a reason.
+        let mut outcome = Ok(());
+        if audio_changed(&old, &self.config) {
+            outcome = self.host.restart_audio(&self.config);
             // Capture was down meanwhile, or off for as long as the mode was
             // muted.
-            self.audio_clock.restart();
+            self.audio_clocks.iter_mut().for_each(AudioPtsClock::restart);
         }
-        answer(reply, Ok(()));
+        answer(reply, outcome);
         After::GoOn
     }
 
-    fn replace_daemon(&mut self, new: &ScytheConfig, inputs: &Inputs, now: Instant) {
+    fn replace_daemon(&mut self, new: &ScytheConfig, reply: Option<Sender<Reply>>, inputs: &Inputs, now: Instant) {
         // From here on the IPC server turns commands away. The ones that got
         // through before that are answered here.
         self.state.set_phase(Phase::Restarting);
+        let recorded = self.recording.is_some();
+        let replayed = self.replay.is_active();
+        if recorded {
+            // Whoever changed the config hears whether the recording was
+            // written, once it is.
+            self.stop_recording(reply, &inputs.audio, now);
+        } else {
+            answer(reply, Ok(()));
+        }
         self.stop_all(&inputs.audio, now);
+        if target_changed(&self.config, new) {
+            let what = describe(new);
+            println!("Capturing {} from now on", what);
+            if recorded {
+                self.host.notify("RECORDING SAVED", &format!("Now capturing {}", what), ToastIcon::Save);
+            } else if replayed {
+                self.host.notify("REPLAY", &format!("Now capturing {}; the replay starts over", what), ToastIcon::Replay);
+            }
+        }
         for request in inputs.requests.try_iter() {
             answer(request.reply, Err(RESTARTING.to_string()));
         }
@@ -686,7 +803,7 @@ impl Recorder {
     }
 
     /// Finishes everything being written.
-    fn stop_all(&mut self, audio: &Receiver<Vec<f32>>, now: Instant) {
+    fn stop_all(&mut self, audio: &Receiver<Chunk>, now: Instant) {
         if self.recording.is_some() {
             self.stop_recording(None, audio, now);
         }

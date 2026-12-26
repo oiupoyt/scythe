@@ -13,9 +13,11 @@ mod recorder;
 mod replay;
 mod segment;
 mod state;
+mod unfinished;
 
 use crate::config::ScytheConfig;
 use crate::capture::Frame;
+use crate::capture::audio::Chunk;
 use crossbeam_channel::{Sender, bounded};
 use encoders::HardwareEncoders;
 use host::Daemon;
@@ -29,7 +31,11 @@ use std::time::{Duration, Instant};
 type Outcome = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 pub fn run_daemon() -> Outcome {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
+    let outcome = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run());
+    // A compositor keeps binds of a program that ended.
+    #[cfg(target_os = "linux")]
+    crate::hotkey_binding::stop();
+    outcome
 }
 
 async fn run() -> Outcome {
@@ -47,10 +53,11 @@ async fn run() -> Outcome {
         }
     };
     let Some(listener) = ipc_server::listen()? else { return Ok(()) };
+    unfinished::recover();
 
     let config = ScytheConfig::load();
-    crate::hyprland_binds::register_hyprland_binds(&config);
-    crate::hyprland_binds::spawn_hyprland_reload_watcher();
+    #[cfg(target_os = "linux")]
+    crate::hotkey_binding::start(&config, crate::client::act_in_background);
 
     let (requests_tx, requests) = bounded(32);
     let (shutdown_tx, shutdown) = bounded(1);
@@ -88,23 +95,27 @@ async fn record(
     state: &Arc<DaemonState>,
     inputs: Inputs,
     frames_tx: Sender<Frame>,
-    audio_chunks: Sender<Vec<f32>>,
+    audio_chunks: Sender<Chunk>,
     shutdown: lifecycle::ShutdownSender,
 ) -> Result<(), Failure> {
     let config = ScytheConfig::load();
     let mut source = capture::open_source(&config, state).await?;
     let first = capture::first_frame(source.as_mut());
     let size = capture::frame_size(&first);
-    println!("Capture stream active: resolution {}x{}", size.0, size.1);
+    let capturing = source.capturing();
+    let framing = crate::capture::target::Framing::new(size, &capturing);
+    let canvas = framing.canvas();
+    println!("Capturing {}: frames of {}x{}, recorded at {}x{}", capturing.label.get(), size.0, size.1, canvas.0, canvas.1);
+    state.set_capturing(capturing.label);
 
     let state = Arc::clone(state);
     let recorder = std::thread::spawn(move || -> Result<(), String> {
-        let encoders = HardwareEncoders::open(&config, size)?;
+        let encoders = HardwareEncoders::open(&config, canvas)?;
         let capture_wanted = Arc::new(AtomicBool::new(true));
         let mut daemon = Daemon::new(Arc::clone(&state), Arc::clone(&capture_wanted), audio_chunks);
-        let audio_running = daemon.start_audio(&config);
+        let _ = daemon.start_audio(&config);
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
-        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), size, audio_running, Instant::now())?;
+        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), framing, Instant::now())?;
         let _ = frames_tx.send(first);
         capture::spawn(source, (frames_tx, inputs.frames.clone()), Box::new(ScreenWatcher::new(Arc::clone(&state), shutdown)), capture_wanted);
         state.set_problem(None);

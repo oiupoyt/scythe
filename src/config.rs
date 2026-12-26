@@ -31,12 +31,56 @@ fn default_pause_hotkey() -> String { "Ctrl+Shift+F8".to_string() }
 fn default_mute_mic_hotkey() -> String { "Ctrl+Shift+M".to_string() }
 fn default_mute_sys_hotkey() -> String { "Ctrl+Shift+N".to_string() }
 fn default_screenshot_resolution() -> String { "native".to_string() }
+fn default_capture_target() -> String { "screen".to_string() }
 
 /// Frame rates the encoders are opened at. The config, Settings and the
 /// recorder clock all stay inside this range, so the timestamps the
 /// recorder issues match the time base the encoder was given.
 pub const MIN_FPS: u32 = 20;
 pub const MAX_FPS: u32 = 144;
+
+/// Something that can be recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioSource {
+    /// Everything the system plays.
+    System,
+    /// The microphone chosen in `audio_device`.
+    Microphone,
+    /// One application, by name.
+    App(String),
+    /// One input or output, by the name the sound server gives it.
+    Device(String),
+}
+
+impl AudioSource {
+    fn label(&self) -> &str {
+        match self {
+            Self::System => "System",
+            Self::Microphone => "Microphone",
+            Self::App(name) | Self::Device(name) => name,
+        }
+    }
+}
+
+/// A sound track of the recorded files. It mixes its sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioTrack {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub sources: Vec<AudioSource>,
+}
+
+impl AudioTrack {
+    /// The name, or what is in it if it has none.
+    pub fn title(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.sources.iter().map(AudioSource::label).collect::<Vec<_>>().join(", ")
+        } else {
+            self.name.trim().to_string()
+        }
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ScytheConfig {
@@ -67,6 +111,9 @@ pub struct ScytheConfig {
     pub mic_volume: f32,
     #[serde(default = "default_system_volume")]
     pub system_volume: f32,
+    /// Empty for one track made by `audio_mode`.
+    #[serde(default)]
+    pub audio_tracks: Vec<AudioTrack>,
     
     #[serde(default)]
     pub autostart: bool,
@@ -128,10 +175,35 @@ pub struct ScytheConfig {
     pub mute_mic_hotkey: String,
     #[serde(default = "default_mute_sys_hotkey")]
     pub mute_sys_hotkey: String,
+    #[serde(default)]
+    pub replay_toggle_hotkey: String,
+    #[serde(default)]
+    pub save_1min_hotkey: String,
+    #[serde(default)]
+    pub save_10min_hotkey: String,
+    #[serde(default)]
+    pub stream_hotkey: String,
+    /// Whether gamepads can open the overlay and save replays.
+    #[serde(default)]
+    pub controller_enabled: bool,
     #[serde(default = "default_screenshot_resolution")]
     pub screenshot_resolution: String,
     #[serde(default)]
     pub use_monospace_font: bool,
+
+    /// "screen", "window" or "region".
+    #[serde(default = "default_capture_target")]
+    pub capture_target: String,
+    /// An output name. Empty for the one in use.
+    #[serde(default)]
+    pub capture_screen: String,
+    /// x, y, width and height in pixels of the desktop.
+    #[serde(default)]
+    pub capture_region: Option<[i32; 4]>,
+    /// The X11 window to capture, as "0x3a00007". Empty for the focused one.
+    /// Wayland lets the user pick in the portal's dialog instead.
+    #[serde(default)]
+    pub capture_window: String,
 }
 
 impl Default for ScytheConfig {
@@ -151,6 +223,7 @@ impl Default for ScytheConfig {
             audio_mode: default_audio_mode(),
             mic_volume: default_mic_volume(),
             system_volume: default_system_volume(),
+            audio_tracks: Vec::new(),
             
             autostart: false,
             autostart_replay: false,
@@ -184,8 +257,17 @@ impl Default for ScytheConfig {
             pause_hotkey: default_pause_hotkey(),
             mute_mic_hotkey: default_mute_mic_hotkey(),
             mute_sys_hotkey: default_mute_sys_hotkey(),
+            replay_toggle_hotkey: String::new(),
+            save_1min_hotkey: String::new(),
+            save_10min_hotkey: String::new(),
+            stream_hotkey: String::new(),
+            controller_enabled: false,
             screenshot_resolution: default_screenshot_resolution(),
             use_monospace_font: false,
+            capture_target: default_capture_target(),
+            capture_screen: String::new(),
+            capture_region: None,
+            capture_window: String::new(),
         }
     }
 }
@@ -357,6 +439,36 @@ impl ScytheConfig {
         }
         write_config_file(path, &serde_json::to_string_pretty(&config)?)?;
         Ok(config)
+    }
+
+    /// The user's own tracks. One without sources would be silent, so it does
+    /// not count.
+    fn own_tracks(&self) -> impl Iterator<Item = &AudioTrack> {
+        self.audio_tracks.iter().filter(|track| !track.sources.is_empty())
+    }
+
+    /// Whether `audio_tracks` decides what is recorded, and not `audio_mode`.
+    pub fn has_own_tracks(&self) -> bool {
+        self.own_tracks().next().is_some()
+    }
+
+    /// The sound tracks to record. There is always at least one. The one made
+    /// by `audio_mode` has no title.
+    pub fn sound_tracks(&self) -> Vec<AudioTrack> {
+        if self.has_own_tracks() {
+            return self.own_tracks().map(|track| AudioTrack { name: track.title(), sources: track.sources.clone() }).collect();
+        }
+        let sources = match self.audio_mode.as_str() {
+            "muted" => vec![],
+            "mic" => vec![AudioSource::Microphone],
+            "both" => vec![AudioSource::System, AudioSource::Microphone],
+            _ => vec![AudioSource::System],
+        };
+        vec![AudioTrack { name: String::new(), sources }]
+    }
+
+    pub fn is_muted(&self) -> bool {
+        !self.has_own_tracks() && self.audio_mode == "muted"
     }
 
     /// Whether the machine runs on mains power. True where it cannot be told.
@@ -647,6 +759,49 @@ mod tests {
         assert_eq!(parsed.mute_sys_hotkey, "Ctrl+Shift+N");
         assert_eq!(parsed.screenshot_resolution, "native");
         assert!(!parsed.use_monospace_font);
+        assert_eq!(parsed.capture_target, "screen");
+        assert_eq!((parsed.capture_screen.as_str(), parsed.capture_region, parsed.capture_window.as_str()), ("", None, ""));
+    }
+
+    /// A config written before there was a choice records the screen.
+    #[test]
+    fn test_an_old_config_captures_the_screen() {
+        let config: ScytheConfig = serde_json::from_str(r#"{"fps": 60}"#).unwrap();
+        assert_eq!(config.capture_target, "screen");
+        assert_eq!(config.capture_region, None);
+        let region: ScytheConfig = serde_json::from_str(r#"{"capture_target": "region", "capture_region": [10, -20, 800, 600]}"#).unwrap();
+        assert_eq!(region.capture_region, Some([10, -20, 800, 600]));
+    }
+
+    #[test]
+    fn test_tracks_come_from_the_audio_mode_until_the_user_makes_some() {
+        use AudioSource::*;
+        for (mode, sources) in [("system", vec![System]), ("mic", vec![Microphone]), ("both", vec![System, Microphone]), ("muted", vec![])] {
+            let config = ScytheConfig { audio_mode: mode.into(), ..ScytheConfig::default() };
+            assert_eq!(config.sound_tracks(), [AudioTrack { name: String::new(), sources }], "mode {}", mode);
+            assert_eq!(config.is_muted(), mode == "muted");
+        }
+        let track = |name: &str, sources: &[AudioSource]| AudioTrack { name: name.into(), sources: sources.to_vec() };
+        let config = ScytheConfig {
+            audio_mode: "muted".into(),
+            audio_tracks: vec![track("Game", &[App("Doom".into())]), track("Empty", &[]), track(" ", &[System, Microphone])],
+            ..ScytheConfig::default()
+        };
+        let titles: Vec<String> = config.sound_tracks().into_iter().map(|track| track.name).collect();
+        assert_eq!(titles, ["Game", "System, Microphone"]);
+        assert!(!config.is_muted(), "the mode silences tracks it has nothing to do with");
+    }
+
+    #[test]
+    fn test_tracks_are_kept_in_the_config_file() {
+        let json = r#"{"audio_tracks": [{"name": "Voice", "sources": ["Microphone", {"App": "Discord"}, {"Device": "alsa_input.usb"}]}]}"#;
+        let config: ScytheConfig = serde_json::from_str(json).unwrap();
+        let expected = [AudioSource::Microphone, AudioSource::App("Discord".into()), AudioSource::Device("alsa_input.usb".into())];
+        assert_eq!(config.audio_tracks[0].sources, expected);
+        let again: ScytheConfig = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(again.audio_tracks, config.audio_tracks);
+        let old: ScytheConfig = serde_json::from_str("{}").unwrap();
+        assert!(old.audio_tracks.is_empty());
     }
 
     #[test]

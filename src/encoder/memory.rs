@@ -5,6 +5,7 @@ use super::dmabuf::Mappings;
 use super::ffi::{Codec, Scaler};
 use super::{Layout, Maker, VideoOptions, configure};
 use crate::capture::Frame;
+use crate::capture::target::View;
 use crate::ring::Packet;
 use ffmpeg_next::ffi::*;
 use std::ffi::CStr;
@@ -48,19 +49,20 @@ impl MemoryEncoder {
         self.codec.as_ptr()
     }
 
-    pub fn encode_frame(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
-        let (width, height) = (self.options.width, self.options.height);
+    /// Encodes the part of a frame the view names, in its place.
+    pub fn encode_frame(&mut self, frame: &Frame, view: &View, pts: i64) -> Result<Vec<Packet>, String> {
+        let canvas = (self.options.width, self.options.height);
         match frame {
             Frame::Raw { width: w, height: h, stride, data } => {
-                Layout { width: *w, height: *h, stride: *stride as usize, len: data.len() }.check(width, height)?;
-                unsafe { self.scaler.convert(data.as_ptr(), *stride as i32)? };
+                Layout { width: *w, height: *h, stride: *stride as usize, len: data.len() }.check(view, canvas)?;
+                unsafe { self.scaler.convert(data.as_ptr(), *stride as i32, view)? };
             }
             #[cfg(target_os = "linux")]
             Frame::DmaBuf(buffer) => {
                 let len = buffer.len() - buffer.offset as usize;
-                Layout { width: buffer.width, height: buffer.height, stride: buffer.stride as usize, len }.check(width, height)?;
+                Layout { width: buffer.width, height: buffer.height, stride: buffer.stride as usize, len }.check(view, canvas)?;
                 let pixels = self.mappings.pixels(buffer)?;
-                unsafe { self.scaler.convert(pixels, buffer.stride as i32)? };
+                unsafe { self.scaler.convert(pixels, buffer.stride as i32, view)? };
             }
         }
         self.has_frame = true;

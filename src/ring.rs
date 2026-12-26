@@ -30,6 +30,11 @@ impl Packet {
         unsafe { (*self.ptr).pts }
     }
 
+    /// How long it lasts, in the unit of its pts. 0 if that is not known.
+    pub fn duration(&self) -> i64 {
+        unsafe { (*self.ptr).duration }
+    }
+
     pub fn rebased(&self, base_pts: i64) -> Self {
         let cloned = self.clone();
         unsafe {

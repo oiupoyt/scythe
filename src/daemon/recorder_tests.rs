@@ -1,6 +1,8 @@
 //! The recorder with a fake encoder and nothing real around it.
 
 use super::*;
+use crate::capture::target::{Capturing, View};
+use crate::config::AudioTrack;
 use crate::muxer::StreamParams;
 use crate::muxer::testing::{packet, params};
 use crossbeam_channel::{bounded, unbounded};
@@ -24,6 +26,8 @@ impl Log {
 /// Holds one frame back, like the hardware encoders do.
 struct FakeEncoders {
     log: Log,
+    /// The size of the encoded picture.
+    canvas: (u32, u32),
     held: Option<Packet>,
     keyframe: bool,
     error: Option<String>,
@@ -40,13 +44,19 @@ impl FakeEncoders {
 }
 
 impl Encoders for FakeEncoders {
-    fn video(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
-        let id = match frame {
-            Frame::Raw { data, .. } => data[0],
+    fn video(&mut self, frame: &Frame, view: &View, pts: i64) -> Result<Vec<Packet>, String> {
+        let (id, size) = match frame {
+            Frame::Raw { data, width, height, .. } => (data[0], (*width, *height)),
             #[cfg(target_os = "linux")]
             Frame::DmaBuf(_) => panic!("not a raw frame"),
         };
-        self.log.add(format!("picture {}", id));
+        use crate::capture::target::Rect;
+        if view.area == Rect::sized(size.0, size.1) && view.place == Rect::sized(self.canvas.0, self.canvas.1) {
+            self.log.add(format!("picture {}", id));
+        } else {
+            let place = view.place;
+            self.log.add(format!("picture {} at {},{} {}x{}", id, place.x, place.y, place.width, place.height));
+        }
         self.push(pts)
     }
 
@@ -59,11 +69,11 @@ impl Encoders for FakeEncoders {
         self.keyframe = true;
     }
 
-    fn audio(&mut self, pts: i64, _samples: &[f32]) -> Result<Vec<Packet>, String> {
+    fn audio(&mut self, _track: usize, pts: i64, _samples: &[f32]) -> Result<Vec<Packet>, String> {
         Ok(vec![packet(1, pts, true)])
     }
 
-    fn params(&self) -> Result<StreamParams, String> {
+    fn params(&self, _config: &ScytheConfig) -> Result<StreamParams, String> {
         Ok(params())
     }
 }
@@ -75,7 +85,7 @@ struct FakeFile {
 
 impl PacketSink for FakeFile {
     fn write(&mut self, packet: &Packet) -> Result<(), String> {
-        let kind = if packet.stream_index() == 0 { "v" } else { "a" };
+        let kind = ["v", "a", "b"][packet.stream_index() as usize];
         self.log.add(format!("{}{}", kind, packet.pts()));
         self.write_error.clone().map_or(Ok(()), Err)
     }
@@ -94,6 +104,7 @@ struct World {
     write_error: Option<String>,
     encode_error: Option<String>,
     audio_lost: Arc<AtomicBool>,
+    audio_error: Option<String>,
 }
 
 impl Host for World {
@@ -118,7 +129,7 @@ impl Host for World {
     }
 
     fn save_replay(&mut self, job: SaveJob) {
-        self.log.add(format!("save {} packets", job.packets.len()));
+        self.log.add(format!("save {:?}", job.last));
         answer(job.reply, Ok(()));
     }
 
@@ -132,16 +143,23 @@ impl Host for World {
         self.log.add(format!("capture {}", wanted));
     }
 
-    fn restart_audio(&mut self, _config: &ScytheConfig) -> bool {
+    fn restart_audio(&mut self, _config: &ScytheConfig) -> Reply {
         self.log.add("restart audio");
-        true
+        self.audio_error.clone().map_or(Ok(()), Err)
+    }
+
+    fn revive_audio(&mut self) -> Vec<usize> {
+        self.log.add("revive audio");
+        vec![0]
     }
 
     fn on_ac_power(&self) -> bool {
         true
     }
 
-    fn notify(&mut self, _title: &str, _text: &str, _icon: ToastIcon) {}
+    fn notify(&mut self, _title: &str, text: &str, _icon: ToastIcon) {
+        self.log.add(format!("notify {}", text));
+    }
 
     fn rebind_hotkeys(&mut self, _config: &ScytheConfig) {
         self.log.add("rebind");
@@ -156,7 +174,7 @@ struct Bench {
     recorder: Recorder,
     log: Log,
     inputs: Inputs,
-    audio_tx: Sender<Vec<f32>>,
+    audio_tx: Sender<Chunk>,
     frames_tx: Sender<Frame>,
     requests_tx: Sender<Request>,
     start: Instant,
@@ -166,16 +184,20 @@ const CHUNK: usize = 960;
 
 impl Bench {
     fn new(config: ScytheConfig, world: World) -> Self {
+        Self::framed(config, world, Framing::new((1, 1), &Capturing::default()))
+    }
+
+    fn framed(config: ScytheConfig, world: World, framing: Framing) -> Self {
         let start = Instant::now();
         let log = world.log.clone();
-        let encoders = FakeEncoders { log: log.clone(), held: None, keyframe: false, error: world.encode_error.clone() };
+        let canvas = framing.canvas();
+        let encoders = FakeEncoders { log: log.clone(), canvas, held: None, keyframe: false, error: world.encode_error.clone() };
         let recorder = Recorder::new(
             config,
             Box::new(encoders),
             Box::new(world),
             Arc::new(DaemonState::new()),
-            (1, 1),
-            true,
+            framing,
             start,
         )
         .unwrap();
@@ -212,8 +234,38 @@ impl Bench {
     }
 
     fn chunk(&self) {
-        self.audio_tx.send(vec![0.1; CHUNK * 2]).unwrap();
+        self.audio_tx.send(sound(0)).unwrap();
     }
+
+    /// Runs the recorder for as long as it takes to capture these frames of a
+    /// 60 Hz screen, with a new picture for each while capture is on.
+    fn run(&mut self, frames: std::ops::Range<u64>) {
+        for frame in frames {
+            let now = self.start + Duration::from_micros(frame * 1_000_000 / 60 + 100);
+            // A chunk of sound lasts 1.2 frames.
+            if frame * 800 / CHUNK as u64 != (frame - 1) * 800 / CHUNK as u64 {
+                self.chunk();
+            }
+            self.recorder.begin_pass(&self.inputs, now);
+            if self.recorder.screen.capture_wanted {
+                assert!(matches!(self.recorder.frame_arrived(raw(frame as u8), now), After::GoOn));
+            }
+        }
+    }
+
+    /// Gives a command between two frames, and returns the answer to it.
+    fn ask_at(&mut self, command: Command, frame: u64) -> Option<Reply> {
+        self.ask(command, frame * 1000 / 60).try_recv().ok()
+    }
+
+    /// The pts of what was written to one stream since last asked.
+    fn written(&self, stream: &str) -> Vec<i64> {
+        self.log.take().iter().filter_map(|entry| entry.strip_prefix(stream)?.parse().ok()).collect()
+    }
+}
+
+fn sound(track: usize) -> Chunk {
+    Chunk { track, samples: vec![0.1; CHUNK * 2] }
 }
 
 fn raw(value: u8) -> Frame {
@@ -248,7 +300,8 @@ fn test_stopping_writes_the_sound_still_queued() {
         bench.chunk();
         bench.log.take();
         let answer = bench.ask(stop, 1120);
-        assert_eq!(bench.log.take(), ["a0", "finish"]);
+        // The sound of 1.1 s, in a recording that began at 1 s.
+        assert_eq!(bench.log.take(), ["a4800", "finish"]);
         assert_eq!(answer.try_recv(), Ok(Ok(())));
     }
 }
@@ -271,7 +324,7 @@ fn test_a_recording_that_cannot_be_opened_is_reported() {
     let world = World { open_error: Some("no such folder".into()), ..World::default() };
     let (mut bench, started) = recording(world);
     assert_eq!(started.try_recv(), Ok(Err("no such folder".into())));
-    assert_eq!(bench.recorder.state.recording.seconds(), None, "still shown as recording");
+    assert_eq!(bench.recorder.state.recording.seconds(Instant::now()), None, "still shown as recording");
     // Pressing the key again starts anew.
     assert!(bench.ask(Command::ToggleRecording, 1200).is_empty());
     assert!(bench.recorder.recording.is_some());
@@ -292,7 +345,7 @@ fn test_a_recording_that_cannot_be_encoded_is_reported() {
     let world = World { encode_error: Some("no such surface".into()), ..World::default() };
     let (bench, started) = recording(world);
     assert_eq!(started.try_recv(), Ok(Err("no such surface".into())));
-    assert_eq!(bench.recorder.state.recording.seconds(), None);
+    assert_eq!(bench.recorder.state.recording.seconds(Instant::now()), None);
 }
 
 /// "Saved to Videos" was shown for it.
@@ -395,11 +448,15 @@ fn test_frames_keep_the_configured_rate_and_are_all_new() {
 
 /// Applies a config. Returns whether the daemon goes on.
 fn reload(bench: &mut Bench, config: ScytheConfig) -> bool {
-    match bench.recorder.apply_config(config, None) {
+    reload_and_answer(bench, config, None)
+}
+
+fn reload_and_answer(bench: &mut Bench, config: ScytheConfig, reply: Option<Sender<Reply>>) -> bool {
+    match bench.recorder.apply_config(config, reply) {
         After::GoOn => true,
-        After::Replace(new) => {
+        After::Replace(new, reply) => {
             let now = bench.at(3000);
-            bench.recorder.replace_daemon(&new, &bench.inputs, now);
+            bench.recorder.replace_daemon(&new, reply, &bench.inputs, now);
             false
         }
     }
@@ -439,10 +496,10 @@ fn test_a_change_the_encoder_cannot_follow_restarts_the_daemon() {
 fn test_sound_keeps_its_place_after_a_reload() {
     let mut bench = Bench::new(with_replay(), World::default());
     let now = bench.at(1000);
-    bench.recorder.audio_arrived(vec![0.0; CHUNK * 2], now);
+    bench.recorder.audio_arrived(sound(0), now);
     assert!(reload(&mut bench, ScytheConfig { mic_volume: 0.1, ..with_replay() }));
     let now = bench.at(21_000);
-    bench.recorder.audio_arrived(vec![0.0; CHUNK * 2], now);
+    bench.recorder.audio_arrived(sound(0), now);
     let last = bench.recorder.replay.content().pop().unwrap();
     assert_eq!(last.pts(), 21 * 48_000 - CHUNK as i64);
 }
@@ -465,7 +522,65 @@ fn test_another_screen_size_takes_a_new_daemon() {
     let mut bench = Bench::new(no_replay(), World::default());
     let now = bench.at(1000);
     let wider = Frame::Raw { data: Arc::new(vec![0; 8]), width: 2, height: 1, stride: 8 };
-    assert!(matches!(bench.recorder.frame_arrived(wider, now), After::Replace(_)));
+    assert!(matches!(bench.recorder.frame_arrived(wider, now), After::Replace(_, None)));
+}
+
+fn sized(value: u8, width: u32, height: u32) -> Frame {
+    Frame::Raw { data: Arc::new(vec![value; (width * height * 4) as usize]), width, height, stride: width * 4 }
+}
+
+/// Resizing a captured window replaced the daemon, once for every step of
+/// the drag, and ended the recording each time.
+#[test]
+fn test_a_resized_window_goes_on_in_the_same_recording() {
+    let window = Capturing { resizes: true, ..Capturing::default() };
+    let mut bench = Bench::framed(no_replay(), World::default(), Framing::new((320, 160), &window));
+    let started = bench.ask(Command::StartRecording, 1000);
+    for (i, (width, height)) in [(320, 160), (160, 160), (640, 160), (320, 160)].into_iter().enumerate() {
+        let now = bench.at(1000 + i as u64 * 20);
+        assert!(matches!(bench.recorder.frame_arrived(sized(i as u8, width, height), now), After::GoOn), "{}x{} ended it", width, height);
+    }
+    assert_eq!(started.try_recv(), Ok(Ok(())));
+    let pictures: Vec<String> = bench.log.take().into_iter().filter(|entry| entry.starts_with("picture")).collect();
+    assert_eq!(pictures, ["picture 0", "picture 1 at 80,0 160x160", "picture 2 at 0,40 320x80", "picture 3"]);
+}
+
+/// A new target is captured by a new daemon. The recording is finished
+/// first, whoever asked hears once it is written, and the user is told.
+#[test]
+fn test_a_new_target_finishes_the_recording_and_says_so() {
+    let (mut bench, _) = recording(World::default());
+    bench.log.take();
+    let (reply, answer) = bounded(1);
+    let region = ScytheConfig { capture_target: "region".into(), capture_region: Some([0, 0, 800, 600]), ..no_replay() };
+    assert!(!reload_and_answer(&mut bench, region, Some(reply)));
+    assert_eq!(answer.try_recv(), Ok(Ok(())));
+    assert_eq!(bench.log.take(), ["finish", "wait for files", "notify Now capturing Region 800x600", "restart daemon"]);
+}
+
+#[test]
+fn test_a_new_target_with_replay_on_says_the_replay_starts_over() {
+    let mut bench = Bench::new(with_replay(), World::default());
+    bench.log.take();
+    let window = ScytheConfig { capture_target: "window".into(), ..with_replay() };
+    assert!(!reload(&mut bench, window));
+    assert_eq!(bench.log.take(), ["wait for files", "notify Now capturing a window; the replay starts over", "restart daemon"]);
+}
+
+/// Drawing a region while the screen is captured keeps it for later.
+#[test]
+fn test_settings_of_a_target_not_in_use_change_nothing() {
+    let mut bench = Bench::new(with_replay(), World::default());
+    for ms in (1000..1200).step_by(20) {
+        bench.frame(ms as u8, ms);
+    }
+    let buffered = bench.recorder.replay.content().len();
+    bench.log.take();
+    let drawn = ScytheConfig { capture_region: Some([0, 0, 640, 480]), capture_window: "0x3a00007".into(), ..with_replay() };
+    assert!(reload(&mut bench, drawn));
+    assert_eq!(bench.recorder.replay.content().len(), buffered);
+    let other_screen = ScytheConfig { capture_screen: "HDMI-1".into(), ..with_replay() };
+    assert!(!reload(&mut bench, other_screen), "another screen is not captured");
 }
 
 /// When the sound server restarted, everything recorded later was silent.
@@ -480,7 +595,7 @@ fn test_lost_sound_is_started_again_less_and_less_often() {
     for second in 3..60 {
         bench.tick(second * 1000);
     }
-    let tries = bench.log.take().iter().filter(|entry| *entry == "restart audio").count();
+    let tries = bench.log.take().iter().filter(|entry| *entry == "revive audio").count();
     assert!((3..=6).contains(&tries), "{} tries in a minute", tries);
 }
 
@@ -510,4 +625,155 @@ fn test_a_screenshot_without_a_picture_is_an_error() {
         bench.tick(ms);
     }
     assert!(reply.try_recv().unwrap().is_err());
+}
+
+/// Two pauses. Picture and sound both go on where they stopped.
+#[test]
+fn test_a_paused_recording_has_no_gap() {
+    let mut bench = Bench::new(no_replay(), World::default());
+    assert_eq!(bench.ask_at(Command::StartRecording, 60), None);
+    bench.run(60..160);
+    assert_eq!(bench.ask_at(Command::PauseRecording, 160), Some(Ok(())));
+    bench.run(160..400);
+    assert_eq!(bench.ask_at(Command::ResumeRecording, 400), Some(Ok(())));
+    bench.run(400..450);
+    assert_eq!(bench.ask_at(Command::TogglePause, 450), Some(Ok(())));
+    bench.run(450..700);
+    assert_eq!(bench.ask_at(Command::TogglePause, 700), Some(Ok(())));
+    bench.run(700..800);
+    assert_eq!(bench.ask_at(Command::StopRecording, 800), Some(Ok(())));
+
+    let log = bench.log.take();
+    let of = |stream: &str| log.iter().filter_map(|entry| entry.strip_prefix(stream)?.parse().ok()).collect::<Vec<i64>>();
+    let (video, audio) = (of("v"), of("a"));
+    assert!((245..=251).contains(&video.len()), "{} frames of 250", video.len());
+    assert_eq!(video, (0..video.len() as i64).collect::<Vec<_>>());
+    assert!(audio.windows(2).all(|pair| pair[1] - pair[0] == CHUNK as i64), "the sound has a gap: {:?}", audio);
+    let apart = (video.len() as i64 * 800 - audio.len() as i64 * CHUNK as i64) / 48;
+    assert!(apart.abs() < 100, "picture and sound end {} ms apart", apart);
+}
+
+#[test]
+fn test_there_is_nothing_to_pause_without_a_recording() {
+    let mut bench = Bench::new(with_replay(), World::default());
+    for command in [Command::PauseRecording, Command::ResumeRecording, Command::TogglePause] {
+        assert_eq!(bench.ask_at(command, 60), Some(Err(NOT_RECORDING.to_string())));
+    }
+}
+
+/// Once the last frames from before the pause are out, a pause costs nothing.
+#[test]
+fn test_a_paused_recording_does_not_keep_capture_running() {
+    let mut bench = Bench::new(no_replay(), World::default());
+    bench.ask_at(Command::StartRecording, 60);
+    bench.run(60..120);
+    bench.ask_at(Command::PauseRecording, 120);
+    bench.log.take();
+    bench.run(120..130);
+    let log = bench.log.take();
+    assert!(log.iter().any(|entry| entry == "v59"), "the last frame is missing: {:?}", log);
+    assert!(log.contains(&"capture false".to_string()));
+    assert!(bench.recorder.state.recording.is_paused());
+}
+
+/// The replay and a livestream have nothing to do with a pause.
+#[test]
+fn test_the_replay_goes_on_while_the_recording_is_paused() {
+    let mut bench = Bench::new(with_replay(), World::default());
+    bench.ask_at(Command::StartRecording, 60);
+    bench.run(60..120);
+    assert_eq!(bench.ask_at(Command::PauseRecording, 120), Some(Ok(())));
+    bench.run(120..300);
+    bench.log.take();
+    bench.run(300..360);
+    assert!(bench.written("v").is_empty(), "recorded while paused");
+    let replay = bench.recorder.replay.content();
+    let video: Vec<i64> = replay.iter().filter(|p| p.stream_index() == 0).map(Packet::pts).collect();
+    assert!(video.len() > 290);
+    assert!(video.windows(2).all(|pair| pair[1] == pair[0] + 1), "the replay has a gap");
+}
+
+#[test]
+fn test_a_paused_recording_can_be_stopped() {
+    let (mut bench, _) = recording(World::default());
+    assert_eq!(bench.ask(Command::PauseRecording, 1120).try_recv(), Ok(Ok(())));
+    bench.log.take();
+    assert_eq!(bench.ask(Command::StopRecording, 5000).try_recv(), Ok(Ok(())));
+    assert_eq!(bench.log.take(), ["finish"]);
+    assert!(!bench.recorder.state.recording.is_paused());
+    // The next one is not paused.
+    bench.ask(Command::StartRecording, 6000);
+    assert!(!bench.recorder.is_paused());
+}
+
+/// Each asks for something else, so the second is not the same key press.
+#[test]
+fn test_the_last_seconds_are_saved_on_their_own() {
+    let mut bench = Bench::new(with_replay(), World::default());
+    for command in [Command::SaveReplayLast(60), Command::SaveReplayLast(60), Command::SaveReplay] {
+        assert_eq!(bench.ask(command, 1000).try_recv(), Ok(Ok(())));
+    }
+    assert_eq!(bench.log.take(), ["save Some(60)", "save None"]);
+    assert!(bench.ask(Command::SaveReplayLast(0), 3000).try_recv().unwrap().is_err());
+}
+
+#[test]
+fn test_the_status_says_how_much_replay_there_is() {
+    let mut bench = Bench::new(with_replay(), World::default());
+    bench.recorder.encoders.force_keyframe();
+    bench.run(60..60 + 5 * 60 + 10);
+    bench.tick(6200);
+    assert_eq!(bench.recorder.state.replay_seconds.load(Ordering::Relaxed), 5);
+    bench.recorder.set_replay(false);
+    assert_eq!(bench.recorder.state.replay_seconds.load(Ordering::Relaxed), 0);
+}
+
+fn two_tracks() -> ScytheConfig {
+    let track = |name: &str, source| AudioTrack { name: name.into(), sources: vec![source] };
+    ScytheConfig { audio_tracks: vec![track("Game", AudioSource::System), track("Voice", AudioSource::Microphone)], ..no_replay() }
+}
+
+/// Each track has a clock of its own: one can start or fail without the other.
+#[test]
+fn test_every_track_goes_to_its_own_stream() {
+    let mut bench = Bench::new(two_tracks(), World::default());
+    bench.ask_at(Command::StartRecording, 60);
+    bench.run(60..120);
+    // The microphone comes in a second later, and stays there.
+    bench.audio_tx.send(sound(1)).unwrap();
+    bench.run(120..122);
+    let log = bench.log.take();
+    let voice: Vec<i64> = log.iter().filter_map(|entry| entry.strip_prefix('b')?.parse().ok()).collect();
+    assert!(log.iter().any(|entry| entry == "a0"));
+    assert_eq!(voice.len(), 1);
+    assert!((voice[0] - 48_000).abs() < 2_000, "heard after 1 s, placed at {} ms", voice[0] / 48);
+    // Left over from other settings.
+    bench.audio_tx.send(sound(7)).unwrap();
+    bench.run(122..124);
+}
+
+/// The encoders and the replay are made for a number of tracks. What is in
+/// them and what they are called can change at any time.
+#[test]
+fn test_only_another_number_of_tracks_takes_a_new_daemon() {
+    let mut bench = Bench::new(two_tracks(), World::default());
+    let mut config = two_tracks();
+    config.audio_tracks[0].name = "Doom".into();
+    assert!(reload(&mut bench, config.clone()));
+    assert!(bench.log.take().is_empty(), "a new name restarted the sound");
+    config.audio_tracks[0].sources = vec![AudioSource::App("Doom".into())];
+    assert!(reload(&mut bench, config.clone()));
+    assert_eq!(bench.log.take(), ["restart audio"]);
+    config.audio_tracks.pop();
+    assert!(!reload(&mut bench, config));
+}
+
+#[test]
+fn test_sound_that_cannot_be_recorded_is_reported() {
+    let world = World { audio_error: Some("this system uses PulseAudio".into()), ..World::default() };
+    let mut bench = Bench::new(no_replay(), world);
+    let (reply, answer) = bounded(1);
+    let config = ScytheConfig { mic_volume: 0.1, ..no_replay() };
+    assert!(matches!(bench.recorder.apply_config(config, Some(reply)), After::GoOn));
+    assert_eq!(answer.try_recv(), Ok(Err("this system uses PulseAudio".into())));
 }
