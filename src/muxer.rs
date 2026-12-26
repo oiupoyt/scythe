@@ -201,6 +201,11 @@ impl Muxer {
             av_packet_ref(new_pkt, packet.ptr);
 
             let stream_idx = (*new_pkt).stream_index;
+            // Encoders leave it out. Without it the last frame of a file, and
+            // of each fragment, gets a guess.
+            if stream_idx == 0 && (*new_pkt).duration == 0 {
+                (*new_pkt).duration = 1;
+            }
             if stream_idx >= 0 && (stream_idx as u32) < (*self.fmt_ctx).nb_streams {
                 let out_stream = *(*self.fmt_ctx).streams.add(stream_idx as usize);
                 let in_tb = if stream_idx == 0 { self.time_bases.video } else { self.time_bases.audio };
@@ -528,7 +533,8 @@ mod tests {
         let boxes = boxes(&left);
         assert!(!boxes.contains(&"moof".to_string()), "still in fragments: {:?}", boxes);
         let input = Input::open(&left).unwrap();
-        let seconds = unsafe { (*input.0).duration } as f64 / f64::from(AV_TIME_BASE);
+        let picture = input.streams()[0];
+        let seconds = unsafe { micros((*picture).duration, (*picture).time_base) } as f64 / 1e6;
         assert!(seconds > 3.5, "only {} of 5 s are left", seconds);
     }
 
