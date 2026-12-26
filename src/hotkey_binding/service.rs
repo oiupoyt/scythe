@@ -201,7 +201,8 @@ mod tests {
                 Ok(Box::new(FakeBinder { log: Arc::clone(&opened), refuses: refuses.clone(), asks_the_user }))
             });
             let mut service = Service::new(menu_on("Alt+Z"), open, Arc::clone(&problems));
-            service.retries = &[Duration::from_millis(10), Duration::from_millis(10)];
+            const RETRIES: [Duration; 2] = [Duration::from_millis(10); 2];
+            service.retries = &RETRIES;
             std::thread::spawn(move || service.run(&inbox));
             Self { log, problems, messages }
         }
