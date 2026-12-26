@@ -2,7 +2,7 @@
 //! keyboard and a controller, and show which one has the focus.
 
 use super::look::*;
-use egui::{Align2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, Color32, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 /// The pointer is over it, or the keyboard is on it.
 pub(super) fn is_lit(response: &Response) -> bool {
@@ -11,8 +11,8 @@ pub(super) fn is_lit(response: &Response) -> bool {
 
 /// Takes clicks at `rect`. `name` is what a screen reader says.
 pub(super) fn clickable(ui: &Ui, rect: Rect, name: &str) -> Response {
-    let response = ui.interact(rect, ui.id().with(name), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+    let response = ui.interact(rect, ui.scope_id().with(name), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -23,7 +23,7 @@ pub(super) fn focus_ring(ui: &Ui, look: Look, rect: Rect) {
 }
 
 pub(super) fn picture(ui: &Ui, texture: &egui::TextureHandle, center: egui::Pos2, height: f32, tint: Color32) {
-    let size = texture.size_vec2();
+    let size = texture.resolution_vec2();
     let rect = Rect::from_center_size(center, vec2(height * size.x / size.y.max(1.0), height));
     ui.painter().image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
 }
@@ -93,7 +93,7 @@ impl Rows<'_> {
         if response.clicked() {
             *on = !*on;
         }
-        response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, name));
+        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, name));
         let how_on = self.ui.ctx().animate_bool_with_time(response.id, *on, 0.1);
         let fill = if *on { look.accent } else { FIELD };
         let outline = if response.hovered() { TEXT } else if *on { look.accent } else { OUTLINE };
@@ -119,12 +119,12 @@ impl Rows<'_> {
         for ((option, label), width) in options.iter().zip(widths) {
             let cell = Rect::from_min_size(pos2(left, place.top()), vec2(width, place.height()));
             left += width;
-            let response = self.ui.interact(cell, self.ui.id().with((name, option)), Sense::click());
+            let response = self.ui.interact(cell, self.ui.scope_id().with((name, option)), Sense::click());
             if response.clicked() {
                 *value = option.to_string();
             }
             let selected = value.eq_ignore_ascii_case(option);
-            response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, *label));
+            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, *label));
             let fill = match (selected, response.hovered()) {
                 (true, _) => look.accent,
                 (false, true) => BUTTON_HOVER,
