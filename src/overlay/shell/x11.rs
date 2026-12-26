@@ -1145,10 +1145,11 @@ impl Shell {
             }
         }
         let code = event.keycode as u8;
-        // A layout without Latin letters still has them in the first group,
-        // for shortcuts.
-        let key = keys::from_symbol(symbol as u32)
-            .or_else(|| keys::from_symbol(unsafe { (x.xlib.XkbKeycodeToKeysym)(x.display, code, 0, 0) } as u32));
+        // A layout without Latin letters: shortcuts use the key's letter in
+        // the first group that has one, as desktop toolkits do.
+        let key = keys::from_symbol(symbol as u32).or_else(|| {
+            (0..4).find_map(|group| keys::from_symbol(unsafe { (x.xlib.XkbKeycodeToKeysym)(x.display, code, group, 0) } as u32))
+        });
         let repeat = if pressed {
             self.keys.press(code)
         } else {
