@@ -362,7 +362,19 @@ fn make_executable(path: &std::path::Path) -> Result<(), String> {
 /// libraries that this system does not have.
 #[cfg(target_os = "linux")]
 fn starts(program: &std::path::Path) -> Result<(), String> {
-    let output = std::process::Command::new(program).arg("--version").output().map_err(|e| e.to_string())?;
+    let mut tries = 0;
+    let output = loop {
+        match std::process::Command::new(program).arg("--version").output() {
+            Ok(output) => break output,
+            // A program started by another thread can hold the file open for
+            // a moment, from when it was written.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
     if output.status.success() && output.stdout.starts_with(b"scythe ") {
         return Ok(());
     }

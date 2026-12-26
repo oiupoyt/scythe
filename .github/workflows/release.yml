@@ -13,238 +13,102 @@ jobs:
   build-linux:
     name: Build Linux Packages (.tar.gz, .deb, .rpm, .AppImage)
     runs-on: ubuntu-24.04
+    # The oldest system the packages run on: a program needs at least the
+    # glibc it was built with.
+    container: ubuntu:22.04
+    env:
+      FFMPEG_PREFIX: /opt/scythe-ffmpeg
     steps:
+      - name: Install System Dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl wget git file xz-utils build-essential nasm pkg-config clang libclang-dev \
+            libva-dev libdrm-dev libopus-dev libssl-dev \
+            libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-composite0-dev \
+            libasound2-dev libwayland-dev libxkbcommon-dev \
+            dpkg-dev rpm ffmpeg python3
+
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install System Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config clang libva-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev \
-            libavfilter-dev libavdevice-dev \
-            libpipewire-0.3-dev libgtk-3-dev libgtk-layer-shell-dev libxcb1-dev libasound2-dev \
-            rpm wget patchelf
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Release Binaries
-        run: cargo build --release
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: /opt/scythe-ffmpeg
+          key: ffmpeg-ubuntu22.04-${{ hashFiles('packaging/linux/ffmpeg.sh') }}
 
-      - name: Package Linux Tarball (Unified Binary)
-        run: |
-          mkdir -p dist/scythe-linux-x86_64
-          cp target/release/scythe dist/scythe-linux-x86_64/
-          ln -sf scythe dist/scythe-linux-x86_64/scythe-daemon
-          ln -sf scythe dist/scythe-linux-x86_64/scythe-ui
-          cp packaging/scythe.desktop dist/scythe-linux-x86_64/
-          cp assets/logo/scythe.svg assets/logo/scythe-256.png dist/scythe-linux-x86_64/
-          cp LICENSE NOTICE.md dist/scythe-linux-x86_64/
-          tar -czvf dist/scythe-linux-x86_64.tar.gz -C dist scythe-linux-x86_64
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: bash
+        run: packaging/linux/ffmpeg.sh "$FFMPEG_PREFIX"
 
-      - name: Build Debian Package (.deb)
+      - name: Build Release Binary
+        shell: bash
         run: |
-          # A v* tag names the version; any other ref (a branch dispatch for a
-          # dry run) takes it from Cargo.toml, so a branch name never becomes
-          # a package version.
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "${GITHUB_REF_NAME}" ]; then
+          PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig" cargo build --locked --release --features bundled
+          objdump -p target/release/scythe | awk '/NEEDED/ {print $2}'
+          if objdump -p target/release/scythe | grep -E 'NEEDED.*lib(av|sw|x264|opus|ssl|crypto)'; then
+            echo "::error::these libraries should be inside the program"
+            exit 1
+          fi
+
+      - name: Package
+        shell: bash
+        run: |
+          # A v* tag names the version. Any other ref, for a dry run, takes it
+          # from Cargo.toml.
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME#v}" != "${GITHUB_REF_NAME}" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
             VERSION=$(grep '^version' Cargo.toml | head -n1 | cut -d '"' -f2)
           fi
-          echo "Packaging Debian version: ${VERSION}"
-          mkdir -p "deb/scythe_${VERSION}/DEBIAN" "deb/scythe_${VERSION}/usr/bin" "deb/scythe_${VERSION}/usr/share/applications"
-          install -Dm644 assets/logo/scythe-256.png "deb/scythe_${VERSION}/usr/share/icons/hicolor/256x256/apps/scythe.png"
-          install -Dm644 LICENSE "deb/scythe_${VERSION}/usr/share/doc/scythe/copyright"
-          install -Dm644 NOTICE.md "deb/scythe_${VERSION}/usr/share/doc/scythe/NOTICE.md"
-          install -Dm644 assets/logo/scythe.svg "deb/scythe_${VERSION}/usr/share/icons/hicolor/scalable/apps/scythe.svg"
-          cat > "deb/scythe_${VERSION}/DEBIAN/control" << EOF
-          Package: scythe
-          Version: ${VERSION}
-          Section: video
-          Priority: optional
-          Architecture: amd64
-          Maintainer: oiupoyt
-          Description: High-performance GPU hardware screen recorder and instant replay overlay
-          Depends: libavcodec60, libavformat60, libavutil58, libswresample4, libswscale7, libpipewire-0.3-0, libxcb1, libasound2, libva2
-          EOF
-          cp target/release/scythe "deb/scythe_${VERSION}/usr/bin/scythe"
-          ln -sf scythe "deb/scythe_${VERSION}/usr/bin/scythe-daemon"
-          ln -sf scythe "deb/scythe_${VERSION}/usr/bin/scythe-ui"
-          cp packaging/scythe.desktop "deb/scythe_${VERSION}/usr/share/applications/"
-          dpkg-deb --build "deb/scythe_${VERSION}" "dist/scythe_${VERSION}_amd64.deb"
-
-      - name: Build RPM Package (.rpm)
-        run: |
-          # A v* tag names the version; any other ref (a branch dispatch for a
-          # dry run) takes it from Cargo.toml, so a branch name never becomes
-          # a package version.
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "${GITHUB_REF_NAME}" ]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION=$(grep '^version' Cargo.toml | head -n1 | cut -d '"' -f2)
-          fi
-          echo "Packaging RPM version: ${VERSION}"
-
-          # The requirements are derived from the binary that was actually
-          # built, so the package always describes its own linkage. Building
-          # through alien instead dropped libva2, because it has no Debian to
-          # RPM name rule for it, which would have left hardware encoding
-          # unavailable on an RPM install.
-          REQUIRES=""
-          for soname in $(objdump -p target/release/scythe | awk '/NEEDED/ {print $2}' | sort -u); do
-            case "$soname" in
-              libc.so.6|libm.so.6|libgcc_s.so.1|ld-linux*.so.2) continue ;;
-            esac
-            REQUIRES="${REQUIRES}Requires:       ${soname}()(64bit)\n"
-          done
-          # libva is opened at runtime by the FFmpeg VAAPI device, so it is
-          # not a link time dependency but is still needed for hardware
-          # encoding to work.
-          REQUIRES="${REQUIRES}Requires:       libva.so.2()(64bit)\n"
-
-          mkdir -p rpmbuild
-          cat > rpmbuild/scythe.spec << 'SPEC'
-          Name:           scythe
-          Version:        RPM_VERSION
-          Release:        1%{?dist}
-          Summary:        High-performance GPU hardware screen recorder and instant replay overlay
-          License:        GPL-3.0-only
-          URL:            https://github.com/oiupoyt/scythe
-          BuildArch:      x86_64
-          RPM_REQUIRES
-
-          %description
-          High-performance GPU hardware screen recorder and instant replay overlay for Wayland and X11.
-
-          %prep
-
-          %build
-
-          %install
-          rm -rf %{buildroot}
-          mkdir -p %{buildroot}%{_bindir} %{buildroot}%{_datadir}/applications
-          install -m 0755 %{_binary_path} %{buildroot}%{_bindir}/scythe
-          ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/scythe-daemon
-          ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/scythe-ui
-          install -m 0644 %{_desktop_path} %{buildroot}%{_datadir}/applications/scythe.desktop
-          install -D -m 0644 %{_logo_dir}/scythe-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/scythe.png
-          install -D -m 0644 %{_logo_dir}/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/scythe.svg
-          install -D -m 0644 %{_src_dir}/LICENSE %{buildroot}%{_datadir}/licenses/scythe/LICENSE
-          install -D -m 0644 %{_src_dir}/NOTICE.md %{buildroot}%{_datadir}/licenses/scythe/NOTICE.md
-
-          %files
-          %{_bindir}/scythe
-          %{_bindir}/scythe-daemon
-          %{_bindir}/scythe-ui
-          %{_datadir}/applications/scythe.desktop
-          %{_datadir}/icons/hicolor/256x256/apps/scythe.png
-          %{_datadir}/icons/hicolor/scalable/apps/scythe.svg
-          %{_datadir}/licenses/scythe/LICENSE
-          %{_datadir}/licenses/scythe/NOTICE.md
-
-          %changelog
-          * Tue Oct 21 2026 oiupoyt - RPM_VERSION-1
-          - Unified multicall binary with the compatibility symlinks
-          - Dropped the retired GTK 3 requirements
-          - Runtime dependencies taken from the built binary
-          SPEC
-
-          sed -i "s|RPM_VERSION|${VERSION}|g" rpmbuild/scythe.spec
-          # The literal \n sequences are expanded by sed itself. Passing real
-          # newlines instead would split the s command across lines and sed
-          # would reject it as unterminated.
-          sed -i "s|RPM_REQUIRES|${REQUIRES}|" rpmbuild/scythe.spec
-
-          rpmbuild --define "_topdir ${PWD}/rpmbuild" \
-                   --define "_binary_path ${PWD}/target/release/scythe" \
-                   --define "_desktop_path ${PWD}/packaging/scythe.desktop" \
-                   --define "_logo_dir ${PWD}/assets/logo" \
-                   --define "_src_dir ${PWD}" \
-                   -bb rpmbuild/scythe.spec
-          mv rpmbuild/RPMS/x86_64/*.rpm dist/
-
-          rpm -qp --requires dist/*.rpm | grep -q "libva.so.2" \
-            || { echo "::error::libva requirement missing from the RPM"; exit 1; }
-          rpm -qp --requires dist/*.rpm | grep -q "libavcodec" \
-            || { echo "::error::FFmpeg requirement missing from the RPM"; exit 1; }
-
-      - name: Package Standalone AppImage
-        run: |
-          mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/applications
-          cp target/release/scythe AppDir/usr/bin/
-          ln -sf scythe AppDir/usr/bin/scythe-ui
-          ln -sf scythe AppDir/usr/bin/scythe-daemon
-          cp packaging/scythe.desktop AppDir/usr/share/applications/
-
-          # Bundle the shared library closure. Without this the image only
-          # runs on a host that happens to carry the exact FFmpeg build the
-          # binary was linked against, which defeats the point of an
-          # AppImage. ldd already resolves the full transitive closure.
-          ldd target/release/scythe | awk '/=>/ {print $3}' | sort -u | while read -r lib; do
-            [ -e "$lib" ] || continue
-            base=$(basename "$lib")
-            # The C runtime stays on the host: bundling a different glibc
-            # than the kernel and the other system libraries expect breaks
-            # the image in ways that are hard to diagnose.
-            case "$base" in
-              libc.so.6|libm.so.6|libgcc_s.so.1|ld-linux*.so.2|libpthread.so.0|libdl.so.2|librt.so.1) continue ;;
-            esac
-            cp -L "$lib" "AppDir/usr/lib/$base"
-          done
-          # libva is opened at runtime by the FFmpeg VAAPI device, so it is
-          # not part of the link time closure and ldd never reports it.
-          va_path=$(ldconfig -p | awk '$1=="libva.so.2" {print $NF; exit}')
-          if [ -n "$va_path" ]; then
-            cp -L "$va_path" AppDir/usr/lib/libva.so.2
-          else
-            echo "::error::libva.so.2 not found, hardware encoding would not work in the image"
-            exit 1
-          fi
-
-          # Prefer the bundled copies over anything the host provides.
-          patchelf --set-rpath '$ORIGIN/../lib' AppDir/usr/bin/scythe
-          patchelf --print-rpath AppDir/usr/bin/scythe
-
-          cat > AppDir/AppRun << 'EOF'
-          #!/bin/sh
-          HERE="$(dirname "$(readlink -f "${0}")")"
-          export LD_LIBRARY_PATH="${HERE}/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          exec "${HERE}/usr/bin/scythe" "$@"
-          EOF
-          chmod +x AppDir/AppRun
-
-          # The desktop entry says Icon=scythe; appimagetool looks for that
-          # name at the top of the AppDir.
-          install -Dm644 assets/logo/scythe-256.png AppDir/usr/share/icons/hicolor/256x256/apps/scythe.png
-          install -Dm644 assets/logo/scythe.svg AppDir/usr/share/icons/hicolor/scalable/apps/scythe.svg
-          cp assets/logo/scythe-256.png AppDir/scythe.png
-          ln -s scythe.png AppDir/.DirIcon
-          ln -s usr/share/applications/scythe.desktop AppDir/scythe.desktop
-
-          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
-          chmod +x appimagetool
-          ./appimagetool --appimage-extract-and-run AppDir dist/scythe-x86_64.AppImage || true
-
-          # The image is only useful if the libraries actually made it in.
-          lib_count=$(ls -1 AppDir/usr/lib | wc -l)
-          echo "bundled libraries: ${lib_count}"
-          if [ "${lib_count}" -lt 8 ]; then
-            echo "::error::AppImage bundled only ${lib_count} libraries, expected the FFmpeg closure"
-            exit 1
-          fi
-          if [ ! -f dist/scythe-x86_64.AppImage ]; then
-            echo "::error::AppImage was not produced"
-            exit 1
-          fi
+          packaging/linux/package.sh target/release/scythe "$VERSION" dist
 
       - name: Upload Linux Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: linux-packages
           path: dist/*
+
+  test-linux:
+    name: ${{ matrix.image }}
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - debian:12
+          - debian:13
+          - fedora:latest
+          - opensuse/tumbleweed
+          - archlinux:latest
+    steps:
+      - name: Checkout repository
+        run: |
+          if command -v apt-get; then apt-get update && apt-get install -y git ca-certificates;
+          elif command -v dnf; then dnf install -y git;
+          elif command -v zypper; then zypper --non-interactive install git tar gzip;
+          else pacman -Syu --noconfirm git; fi
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist
+
+      - name: Install, start and record with every package that fits
+        run: sh packaging/linux/test-package.sh dist
 
   build-windows:
     name: Build Windows Binaries (.exe)
@@ -377,10 +241,10 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-linux, build-windows]
+    needs: [build-linux, test-linux, build-windows]
     # Publish only for a pushed v* tag. A manual dispatch on a branch still
     # builds every package as a dry run, but must not create a release.
-    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success')
+    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build-linux.result == 'success' && needs.test-linux.result == 'success' && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
