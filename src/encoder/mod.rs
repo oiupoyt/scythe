@@ -1,21 +1,18 @@
 //! Encoding video and audio with FFmpeg.
 
 mod audio;
+mod choice;
 #[cfg(target_os = "linux")]
 mod dmabuf;
 mod ffi;
 #[cfg(target_os = "linux")]
 mod gpu;
+mod memory;
 #[cfg(target_os = "linux")]
 mod vaapi;
-#[cfg(target_os = "windows")]
-mod windows;
 
 pub use audio::AudioEncoder;
-#[cfg(target_os = "linux")]
-pub use vaapi::VaapiEncoder as VideoEncoder;
-#[cfg(target_os = "windows")]
-pub use windows::WindowsHwEncoder as VideoEncoder;
+pub use choice::VideoEncoder;
 
 use crate::config::ScytheConfig;
 use ffi::{Codec, range};
@@ -38,6 +35,19 @@ impl VideoCodec {
             _ => Self::H264,
         }
     }
+}
+
+/// Whose encoder it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    #[cfg(target_os = "linux")]
+    Vaapi,
+    Nvidia,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Amd,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Intel,
+    Software,
 }
 
 /// How to encode video.

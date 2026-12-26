@@ -218,7 +218,6 @@ impl Scaler {
     }
 
     /// The image converted last.
-    #[cfg(target_os = "windows")]
     pub(super) fn output(&mut self) -> &mut AvFrame {
         &mut self.output
     }

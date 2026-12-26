@@ -3,23 +3,41 @@
 use super::dmabuf::Mappings;
 use super::ffi::{AvFrame, BufferRef, Codec, Scaler, check};
 use super::gpu::GpuConverter;
-use super::{Layout, VideoCodec, VideoOptions, configure};
+use super::{Layout, VideoOptions, configure};
 use crate::capture::{DmaBuf, Frame};
 use crate::ring::Packet;
 use ffmpeg_next::ffi::*;
-use std::os::fd::AsFd;
+use std::ffi::{CStr, CString};
 use std::ptr;
 
 /// Set to any value to convert colour on the CPU with swscale, as before.
 const CPU_CONVERSION_ENV: &str = "SCYTHE_CPU_CONVERSION";
 
-/// Memory layouts of screen buffers that the CPU can read: rows one after the
-/// other, or not said.
-const READABLE_LAYOUTS: [u64; 2] = [0, 0x00ff_ffff_ffff_ffff];
-
 /// Conversions on the GPU that may fail in a row before it is given up. One
 /// alone can be a moment without a free surface.
 const MAX_GPU_FAILURES: u32 = 30;
+
+/// Every GPU, in the kernel's order. FFmpeg alone would stop at the first,
+/// which on many laptops is an NVIDIA card that VAAPI cannot encode on.
+fn render_nodes() -> Vec<CString> {
+    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+        .filter_map(|entry| CString::new(entry.path().into_os_string().into_encoded_bytes()).ok())
+        .collect();
+    nodes.sort();
+    nodes
+}
+
+/// Ways to open an encoder: low power or not, and the rate control. New Intel
+/// GPUs have only the low-power encoder, others only the full one, and not
+/// every driver has every rate control.
+fn variants(options: &VideoOptions) -> [(bool, &'static CStr); 4] {
+    let (wanted, rate_control) = (options.low_power, if options.constant_bitrate { c"CBR" } else { c"VBR" });
+    [(wanted, rate_control), (!wanted, rate_control), (wanted, c"auto"), (!wanted, c"auto")]
+}
 
 pub struct VaapiEncoder {
     codec: Codec,
@@ -41,32 +59,27 @@ pub struct VaapiEncoder {
 }
 
 impl VaapiEncoder {
-    /// Opens the chosen codec, or H.264 if the GPU cannot encode it.
-    pub fn open(options: VideoOptions) -> Result<Self, String> {
-        let name = match options.codec {
-            VideoCodec::Hevc => c"hevc_vaapi",
-            VideoCodec::Av1 => c"av1_vaapi",
-            VideoCodec::H264 => c"h264_vaapi",
-        };
-        let opened = Self::open_codec(name, &options);
-        match opened {
-            Err(e) if options.codec != VideoCodec::H264 => {
-                eprintln!("{} does not work here ({}); using H.264", name.to_string_lossy(), e);
-                Self::open_codec(c"h264_vaapi", &options)
-            }
-            opened => opened,
-        }
-    }
-
-    fn open_codec(name: &std::ffi::CStr, options: &VideoOptions) -> Result<Self, String> {
+    /// Opens an encoder on the first GPU that has it.
+    pub(super) fn open(name: &CStr, options: &VideoOptions) -> Result<Self, String> {
         let found = unsafe { avcodec_find_encoder_by_name(name.as_ptr()) };
         if found.is_null() {
-            return Err(format!("FFmpeg was built without {}", name.to_string_lossy()));
+            return Err("not in this FFmpeg".into());
         }
+        let mut why = "no GPU".to_string();
+        for node in render_nodes() {
+            match Self::open_on(&node, found, options) {
+                Ok(encoder) => return Ok(encoder),
+                Err(e) => why = format!("{}: {}", node.to_string_lossy(), e),
+            }
+        }
+        Err(why)
+    }
+
+    fn open_on(node: &CStr, found: *const AVCodec, options: &VideoOptions) -> Result<Self, String> {
         let mut device = ptr::null_mut();
-        let created = unsafe { av_hwdevice_ctx_create(&mut device, AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI, ptr::null(), ptr::null_mut(), 0) };
-        check(created, "no GPU with VAAPI")?;
-        let device = BufferRef::take(device, "no GPU with VAAPI")?;
+        let created = unsafe { av_hwdevice_ctx_create(&mut device, AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI, node.as_ptr(), ptr::null_mut(), 0) };
+        check(created, "no VAAPI driver")?;
+        let device = BufferRef::take(device, "no VAAPI driver")?;
         let uploads = BufferRef::surface_pool(&device, AVPixelFormat::AV_PIX_FMT_NV12, options.width, options.height, 20)?;
 
         let gpu = if std::env::var_os(CPU_CONVERSION_ENV).is_some() {
@@ -74,18 +87,23 @@ impl VaapiEncoder {
         } else {
             GpuConverter::new(&device, options.width, options.height, options.fps, options.full_range)
         };
-        match &gpu {
-            Ok(_) => println!("Colour conversion: GPU (scale_vaapi)"),
-            Err(why) => println!("Colour conversion: CPU, because {}", why),
-        }
+        let conversion = match &gpu {
+            Ok(_) => "Colour conversion: GPU (scale_vaapi)".to_string(),
+            Err(why) => format!("Colour conversion: CPU, because {}", why),
+        };
         let gpu = gpu.ok();
 
         // The encoder takes the converter's surfaces when there is one.
         let surfaces = || gpu.as_ref().map_or_else(|| uploads.another(), GpuConverter::output_pool);
-        let codec = Self::start(found, options, options.low_power, surfaces()).or_else(|e| {
-            // Not every driver has the low-power entry point.
-            if options.low_power { Self::start(found, options, false, surfaces()) } else { Err(e) }
-        })?;
+        let mut opened = Err(String::new());
+        for (low_power, rate_control) in variants(options) {
+            opened = Self::start(found, options, low_power, rate_control, surfaces());
+            if opened.is_ok() {
+                break;
+            }
+        }
+        let codec = opened?;
+        println!("{}", conversion);
 
         Ok(Self {
             codec,
@@ -101,12 +119,12 @@ impl VaapiEncoder {
         })
     }
 
-    fn start(found: *const AVCodec, options: &VideoOptions, low_power: bool, surfaces: *mut AVBufferRef) -> Result<Codec, String> {
+    fn start(found: *const AVCodec, options: &VideoOptions, low_power: bool, rate_control: &CStr, surfaces: *mut AVBufferRef) -> Result<Codec, String> {
         let mut codec = Codec::new(found)?;
         configure(&mut codec, options);
         codec.get().pix_fmt = AVPixelFormat::AV_PIX_FMT_VAAPI;
         codec.get().hw_frames_ctx = surfaces;
-        codec.option(c"rc_mode", if options.constant_bitrate { c"CBR" } else { c"VBR" });
+        codec.option(c"rc_mode", rate_control);
         codec.option(c"async_depth", if options.low_power { c"2" } else { c"4" });
         if low_power {
             codec.option(c"low_power", c"1");
@@ -179,11 +197,8 @@ impl VaapiEncoder {
                 }
             }
         }
-        if !READABLE_LAYOUTS.contains(&buffer.modifier) {
-            return Err("the GPU driver cannot read the compositor's screen buffers".into());
-        }
-        let (start, _) = self.mappings.map(buffer.fd.as_fd(), buffer.len())?;
-        unsafe { self.convert(start.add(buffer.offset as usize), buffer.stride as i32) }
+        let pixels = self.mappings.pixels(buffer)?;
+        unsafe { self.convert(pixels, buffer.stride as i32) }
     }
 
     /// Converts a BGRX image to a surface the encoder takes: on the GPU when
@@ -235,7 +250,7 @@ mod tests {
     #[test]
     fn test_encoding_on_the_gpu() {
         let options = VideoOptions::from_config(&ScytheConfig::default(), (1920, 1080));
-        let Ok(mut encoder) = VaapiEncoder::open(options) else {
+        let Ok(mut encoder) = VaapiEncoder::open(c"h264_vaapi", &options) else {
             eprintln!("skipped: no VAAPI");
             return;
         };
@@ -250,5 +265,17 @@ mod tests {
         assert!(packets[0].is_keyframe());
         assert!(packets.len() >= 50, "{} packets from {} frames", packets.len(), frames);
         assert!(average.as_millis() < 35, "{:?} per frame", average);
+    }
+
+    /// Intel Arc and Core Ultra GPUs refused to open: they have only the
+    /// low-power encoder, and it was tried only when the setting was on.
+    #[test]
+    fn test_both_entry_points_are_tried() {
+        for low_power in [false, true] {
+            let options = VideoOptions { low_power, ..VideoOptions::from_config(&ScytheConfig::default(), (1920, 1080)) };
+            let variants = variants(&options);
+            assert_eq!(variants[0], (low_power, c"CBR"), "the setting comes first");
+            assert_eq!(variants[1], (!low_power, c"CBR"));
+        }
     }
 }
