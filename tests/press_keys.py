@@ -61,7 +61,7 @@ def events_until(done):
             sys.exit("the compositor closed the connection")
         received += more
 
-REGISTRY, FIRST_SYNC, SEAT, MANAGER, KEYBOARD, LAST_SYNC = range(2, 8)
+REGISTRY, FIRST_SYNC = 2, 3
 send(1, 1, struct.pack("I", REGISTRY))
 send(1, 0, struct.pack("I", FIRST_SYNC))
 globals_ = {}
@@ -76,10 +76,13 @@ def bind(interface, version, new_id):
     send(REGISTRY, 0, struct.pack("I", globals_[interface]) + text(interface) + struct.pack("II", version, new_id))
 
 kwin = "zwp_virtual_keyboard_manager_v1" not in globals_
+# New objects have to be numbered without a gap.
 if kwin:
+    KEYBOARD, LAST_SYNC = 4, 5
     bind("org_kde_kwin_fake_input", 4, KEYBOARD)
     send(KEYBOARD, 0, text("scythe tests") + text("pressing hotkeys"))
 else:
+    SEAT, MANAGER, KEYBOARD, LAST_SYNC = range(4, 8)
     bind("wl_seat", 1, SEAT)
     bind("zwp_virtual_keyboard_manager_v1", 1, MANAGER)
     send(MANAGER, 0, struct.pack("II", SEAT, KEYBOARD))

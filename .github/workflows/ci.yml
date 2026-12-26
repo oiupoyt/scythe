@@ -106,6 +106,11 @@ jobs:
           tests/hotkeys_x11.sh target/release/scythe
           tests/hotkeys_sway.sh target/release/scythe
 
+      - name: Controller hotkeys on a pad made in the kernel
+        run: |
+          sudo modprobe uinput || { sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe uinput; }
+          tests/controller.sh target/release/scythe
+
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:

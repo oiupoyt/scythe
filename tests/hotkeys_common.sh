@@ -37,7 +37,8 @@ start_scythe() {
     PIDS+=($!)
 }
 
-presses() { grep -c '^Hotkey: Mute' "$T/log" || true; }
+HEARD='^Hotkey: Mute'
+presses() { grep -c "$HEARD" "$T/log" || true; }
 
 # expect <what> <presses expected> <command...>: runs the command and counts
 # the hotkeys Scythe heard.

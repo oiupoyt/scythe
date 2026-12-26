@@ -107,7 +107,13 @@ pub fn listen(enabled: bool, on_press: impl Fn(HotkeyAction) + Send + 'static) {
         return;
     }
     let shown = Arc::clone(&running.problem);
-    match Controllers::start(hotkeys::Hotkeys::default(), false, on_press, move |problem| *lock(&shown) = problem) {
+    let show = move |problem: Option<String>| {
+        if let Some(problem) = &problem {
+            eprintln!("Controllers: {}", problem);
+        }
+        *lock(&shown) = problem;
+    };
+    match Controllers::start(hotkeys::Hotkeys::default(), false, on_press, show) {
         Ok(controllers) => running.controllers = Some(controllers),
         Err(e) => {
             eprintln!("Controllers: {}", e);
