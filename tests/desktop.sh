@@ -83,6 +83,7 @@ FOUND=$(record)
 echo "$FOUND"
 WAYLAND_DISPLAY=$(basename "$XDG_RUNTIME_DIR"/wayland-?) grim "$T/truth.png"
 echo "What Sway shows: $(ffmpeg -v error -i "$T/truth.png" -vf "crop=2:2:iw/2:ih/2,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1)"
+cp "$HOME"/Videos/Recording*.mp4 "$T/truth.png" "${SHOTS:-$T}/"
 expect "it records Sway" "[ '$(echo "$FOUND" | head -1)' = 1920,1080 ]"
 expect "in the right colours" "is_orange $(echo "$FOUND" | tail -1)"
 expect "it saves a replay" "'$HOME/.local/bin/scythe' --save && ls '$HOME'/Videos/Replay*.mp4"

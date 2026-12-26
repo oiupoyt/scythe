@@ -208,7 +208,7 @@ fn format_changed(format: &mut VideoInfoRaw, param: &Pod) {
         _ => return,
     }
     match format.parse(param) {
-        Ok(_) => println!("Wayland Stream Negotiated: {}x{}", format.size().width, format.size().height),
+        Ok(_) => println!("Wayland Stream Negotiated: {}x{} {:?}", format.size().width, format.size().height, format.format()),
         Err(e) => eprintln!("Cannot read the screencast's new format: {}", e),
     }
 }

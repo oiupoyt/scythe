@@ -152,7 +152,15 @@ jobs:
       - name: Log in and out with the recorder as a service
         run: |
           chmod +x built/scythe
-          bash tests/desktop.sh built/scythe
+          mkdir -p sway
+          SHOTS=$PWD/sway bash tests/desktop.sh built/scythe
+
+      - name: Upload what Sway showed and what was recorded
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sway-recording
+          path: sway
 
   build-arch:
     # The Ubuntu job links FFmpeg 6.1 (libavcodec.so.60), which an Arch host
