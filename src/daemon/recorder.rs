@@ -330,6 +330,7 @@ impl Recorder {
             println!("The screen is {}x{} now, not {}x{}", size.0, size.1, self.size.0, self.size.1);
             return After::Replace(Box::new(self.config.clone()));
         }
+        crate::trace(format_args!("arrive due={}", self.pacer.due_for_arrival(now)));
         self.screen.latest = Some(frame);
         self.screen.paused = None;
         self.screen.fresh = self.capture_needed();
@@ -366,6 +367,7 @@ impl Recorder {
             self.screen.latest = self.screen.paused.take();
             self.screen.fresh = true;
         }
+        crate::trace(format_args!("tick due={}", self.pacer.due_for_repeat(now)));
         if self.pacer.due_for_repeat(now) {
             self.encode(now);
         }
@@ -376,6 +378,8 @@ impl Recorder {
         let Some(frame) = &self.screen.latest else { return };
         let pts = self.video_clock.next(now.duration_since(self.start), self.config.fps);
         self.pacer.encoded(now);
+        let raw = (now.duration_since(self.start).as_secs_f64() * self.config.fps as f64).round() as i64;
+        crate::trace(format_args!("encode fresh={} pts={} raw={}", self.screen.fresh, pts, raw));
 
         let encoded_before = pixels(frame).zip(self.screen.encoded.as_ref()).is_some_and(|(now, before)| Arc::ptr_eq(now, before));
         let result = if self.screen.fresh && !encoded_before {

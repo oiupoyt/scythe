@@ -139,6 +139,7 @@ fn run(
         .process(move |stream, format| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
             // Copying a frame nobody has room for would be a waste.
+            crate::trace(format_args!("pipewire full={}", frames.is_full()));
             if frames.is_full() {
                 return;
             }
