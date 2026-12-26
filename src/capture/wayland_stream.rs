@@ -182,7 +182,8 @@ fn run(
     stream.connect(
         spa::utils::Direction::Input,
         Some(node),
-        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+        // Without the last one it would wait for ever once the portal is gone.
+        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::DONT_RECONNECT,
         &mut params,
     )?;
 

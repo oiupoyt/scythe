@@ -171,7 +171,11 @@ pub struct WaylandCapture {
     retry_after: Duration,
     /// Set when only the user can bring the screen back: why it is gone.
     ended: Option<String>,
+    checked_at: Instant,
 }
+
+/// How often a screen that sends nothing is checked for being gone.
+const QUIET_CHECK: Duration = Duration::from_secs(1);
 
 impl WaylandCapture {
     /// Asks the portal for a screen. `asking` is called when that may open a
@@ -221,7 +225,22 @@ impl WaylandCapture {
             retry_at: Instant::now(),
             retry_after: FIRST_RETRY,
             ended: None,
+            checked_at: Instant::now(),
         })
+    }
+
+    /// Whether a screen that sends nothing is gone rather than unchanged.
+    /// PipeWire does not always say so.
+    fn is_gone(&mut self) -> bool {
+        if self.checked_at.elapsed() < QUIET_CHECK {
+            return false;
+        }
+        let gone = self.ended.is_some() || self.closed.seen.load(Ordering::SeqCst) || crate::session::current().is_none();
+        // One that is gone stays gone until it was opened again.
+        if !gone {
+            self.checked_at = Instant::now();
+        }
+        gone
     }
 
     /// Where the shared monitor lies on the desktop, in the portal's units.
@@ -299,7 +318,10 @@ impl FrameSource for WaylandCapture {
     }
 
     fn next_frame_timeout(&mut self, limit: Duration) -> Result<Frame, Error> {
-        let received = self.stream.receive(limit);
+        let received = match self.stream.receive(limit) {
+            Err(RecvTimeoutError::Timeout) if self.is_gone() => Err(RecvTimeoutError::Disconnected),
+            received => received,
+        };
         if received.is_ok() {
             self.retry_after = FIRST_RETRY;
         }
