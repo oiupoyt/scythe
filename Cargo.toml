@@ -41,6 +41,9 @@ memmap2 = "0.9.11"
 # The overlay's windows and drawing.
 smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
 wayland-egl = "0.32.11"
+# Only for its feature: libwayland is loaded at run time, an X11 desktop may
+# have none.
+wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 glow = "0.17.0"
 egui_glow = "0.38.1"

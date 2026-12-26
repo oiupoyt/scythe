@@ -88,6 +88,14 @@ pub fn find_certificates() {
     }
 }
 
+/// Fails if a library that this program can do without is not there. The
+/// packages load such libraries at run time, see packaging/linux/optional.sh.
+#[cfg(target_os = "linux")]
+pub fn library(soname: &std::ffi::CStr) -> Result<(), String> {
+    let found = unsafe { libc::dlopen(soname.as_ptr(), libc::RTLD_LAZY) };
+    if found.is_null() { Err(format!("{} is not installed", soname.to_string_lossy())) } else { Ok(()) }
+}
+
 /// Names Scythe to the desktop. Portals remember what the user allowed under
 /// this name.
 pub const APP_ID: &str = "com.scythe.Scythe";
@@ -151,6 +159,13 @@ mod tests {
         let updated = std::path::Path::new("/nowhere/bin/scythe (deleted)");
         assert_eq!(replaced_by(updated), Some("/nowhere/bin/scythe".into()));
         assert_eq!(replaced_by(std::path::Path::new("/nowhere/bin/scythe")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_a_missing_library_is_named() {
+        assert_eq!(library(c"libc.so.6"), Ok(()));
+        assert_eq!(library(c"libnowhere.so.1"), Err("libnowhere.so.1 is not installed".to_string()));
     }
 
     /// A hotkey or login entry with the path of a mounted AppImage works

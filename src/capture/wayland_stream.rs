@@ -36,6 +36,7 @@ pub struct PipeWireStream {
 impl PipeWireStream {
     /// Connects to the screencast a portal has opened.
     pub fn new(node: u32, remote: OwnedFd) -> Result<Self, Error> {
+        crate::platform::library(c"libpipewire-0.3.so.0")?;
         let (frames_tx, frames) = bounded(2);
         let (control, requests) = pw::channel::channel();
         let (connected_tx, connected) = bounded(1);

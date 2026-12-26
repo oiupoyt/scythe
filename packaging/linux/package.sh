@@ -51,7 +51,7 @@ Architecture: amd64
 Maintainer: oiupoyt
 Homepage: https://github.com/oiupoyt/scythe
 Depends: $DEPENDS
-Recommends: pulseaudio-utils, ffmpeg, xdg-desktop-portal, va-driver-all | va-driver
+Recommends: libpipewire-0.3-0, libwayland-client0, libwayland-egl1, libxkbcommon0, libegl1, libgles2, libva2, libva-drm2, libdrm2, va-driver-all | va-driver, pulseaudio-utils, xdg-desktop-portal
 Description: Screen recorder with instant replay
  Records the screen on Wayland and X11, encodes on the GPU where it can, and
  saves the last minutes on a key press.
@@ -73,9 +73,9 @@ URL: https://github.com/oiupoyt/scythe
 BuildArch: x86_64
 AutoReqProv: no
 $REQUIRES
+$(printf 'Recommends: %s()(64bit)\n' libpipewire-0.3.so.0 libwayland-client.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libEGL.so.1 libGLESv2.so.2 libva.so.2 libva-drm.so.2 libdrm.so.2)
 Recommends: pulseaudio-utils
 Recommends: xdg-desktop-portal
-Recommends: /usr/bin/ffmpeg
 
 %description
 Records the screen on Wayland and X11, encodes on the GPU where it can, and

@@ -2806,6 +2806,7 @@ dependencies = [
  "serde_json",
  "smithay-client-toolkit",
  "tokio",
+ "wayland-backend",
  "wayland-egl",
  "windows 0.58.0",
  "x11-dl",

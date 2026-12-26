@@ -33,13 +33,6 @@ install -Dm755 "$PROGRAM" "$BIN_DIR/scythe"
 ln -sf scythe "$BIN_DIR/scythe-daemon"
 ln -sf scythe "$BIN_DIR/scythe-ui"
 
-# Notifications in the style of gpu-screen-recorder-ui.
-if [ -f assets/gsr-notify/gsr-notify ]; then
-    install -m 755 assets/gsr-notify/gsr-notify "$BIN_DIR/gsr-notify"
-    mkdir -p "$DATA_DIR/gsr-notify/images"
-    install -m 644 assets/gsr-notify/images/* "$DATA_DIR/gsr-notify/images/"
-fi
-
 # The portals know Scythe by this file name.
 install -d "$DATA_DIR/applications"
 sed "s|^Exec=scythe-ui |Exec=\"$BIN_DIR/scythe\" |" "$ENTRY" > "$DATA_DIR/applications/com.scythe.Scythe.desktop"

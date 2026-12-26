@@ -68,6 +68,10 @@ fn wayland_has_layer_shell() -> bool {
         }
     }
 
+    // Loaded at run time. An X11 desktop may have neither.
+    if crate::platform::library(c"libxkbcommon.so.0").is_err() || !wayland_egl::is_available() {
+        return false;
+    }
     let Ok(connection) = Connection::connect_to_env() else { return false };
     let Ok((globals, _)) = registry_queue_init::<Probe>(&connection) else { return false };
     globals.contents().with_list(|list| list.iter().any(|global| global.interface == "zwlr_layer_shell_v1"))

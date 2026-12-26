@@ -25,7 +25,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl wget git file xz-utils build-essential nasm pkg-config clang libclang-dev \
+            ca-certificates curl wget git file xz-utils build-essential nasm meson pkg-config clang libclang-dev \
             libva-dev libdrm-dev libopus-dev libssl-dev \
             libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-composite0-dev \
             libasound2-dev libwayland-dev libxkbcommon-dev \
@@ -42,7 +42,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/scythe-deps
-          key: deps-ubuntu22.04-${{ hashFiles('packaging/linux/deps.sh') }}
+          key: deps-ubuntu22.04-${{ hashFiles('packaging/linux/deps.sh', 'packaging/linux/optional.sh') }}
 
       - name: Build FFmpeg and headers
         if: steps.deps.outputs.cache-hit != 'true'
@@ -52,10 +52,14 @@ jobs:
       - name: Build Release Binary
         shell: bash
         run: |
-          PKG_CONFIG_PATH="$DEPS/lib/pkgconfig" cargo build --locked --release --features bundled
+          PKG_CONFIG_PATH="$DEPS/lib/pkgconfig" RUSTFLAGS="-L native=$DEPS/lib" cargo build --locked --release --features bundled
           objdump -p target/release/scythe | awk '/NEEDED/ {print $2}'
           if objdump -p target/release/scythe | grep -E 'NEEDED.*lib(av|sw|x264|opus|ssl|crypto)'; then
             echo "::error::these libraries should be inside the program"
+            exit 1
+          fi
+          if objdump -p target/release/scythe | grep -E 'NEEDED.*lib(va|drm|pipewire|wayland|xkbcommon|EGL|X11)'; then
+            echo "::error::the recorder has to start without these libraries"
             exit 1
           fi
 
@@ -78,7 +82,7 @@ jobs:
           path: dist/*
 
   test-linux:
-    name: ${{ matrix.image }}
+    name: ${{ matrix.image }}${{ matrix.bare && ' without Wayland, PipeWire and GPU libraries' || '' }}
     needs: build-linux
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
@@ -93,6 +97,9 @@ jobs:
           - fedora:latest
           - opensuse/tumbleweed
           - archlinux:latest
+        include:
+          - image: debian:13
+            bare: true
     steps:
       - name: Checkout repository
         run: |
@@ -108,7 +115,7 @@ jobs:
           path: dist
 
       - name: Install, start and record with every package that fits
-        run: sh packaging/linux/test-package.sh dist
+        run: sh packaging/linux/test-package.sh dist ${{ matrix.bare && 'bare' || '' }}
 
   build-windows:
     name: Build Windows Binaries (.exe)

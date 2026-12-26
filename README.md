@@ -101,7 +101,7 @@ Video is encoded on the GPU: with VAAPI on AMD and Intel (`libva-mesa-driver` or
 
 If nothing is recorded, `scythe --status` says why. To start the recorder at login, turn it on in Settings.
 
-At runtime Scythe uses `parec` for audio, `grim` for screenshots on Sway and Hyprland, and the `ffmpeg` command for trimming clips and scaling screenshots.
+For system sound Scythe uses `parec` (`pulseaudio-utils`, or `libpulse` on Arch), and for screenshots on Sway and Hyprland `grim`. Nothing else has to be installed: without Wayland, PipeWire or GPU libraries it still records X11.
 
 ### From source
 

@@ -21,12 +21,13 @@ The overlay's X11 window (`src/overlay/shell/x11.rs`) follows how gpu-screen-rec
 
 The Windows packages include FFmpeg and its dependencies as built by MSYS2. Their licences travel with those projects' own distributions.
 
-The Linux packages have these inside the program. [`packaging/linux/deps.sh`](packaging/linux/deps.sh) builds them and names the exact version or commit of the first three; the other two come from Ubuntu 22.04.
+The Linux packages have these inside the program. [`packaging/linux/deps.sh`](packaging/linux/deps.sh) builds them and names the exact version or commit of the first four; the other two come from Ubuntu 22.04.
 
 | Library | From | Licence |
 |---|---|---|
 | FFmpeg | [ffmpeg.org](https://ffmpeg.org/), built with `--enable-gpl --enable-version3` | GPL-3.0-or-later |
 | x264 | [videolan.org](https://www.videolan.org/developers/x264.html) | GPL-2.0-or-later |
+| dav1d | [videolan.org](https://code.videolan.org/videolan/dav1d) | BSD-2-Clause |
 | nv-codec-headers | [FFmpeg/nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT |
 | Opus | [opus-codec.org](https://opus-codec.org/) | BSD-3-Clause |
 | OpenSSL | [openssl.org](https://www.openssl.org/) | Apache-2.0 |

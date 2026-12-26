@@ -74,6 +74,9 @@ impl VaapiEncoder {
         if found.is_null() {
             return Err("not in this FFmpeg".into());
         }
+        for soname in [c"libva.so.2", c"libva-drm.so.2", c"libdrm.so.2"] {
+            crate::platform::library(soname)?;
+        }
         let mut why = "no GPU".to_string();
         for node in render_nodes() {
             match Self::open_on(&node, found, options) {

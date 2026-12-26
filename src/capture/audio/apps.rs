@@ -208,6 +208,7 @@ impl Linker {
 }
 
 fn record(app: &str, sink: Sink, stopped: pw::channel::Receiver<()>) -> Result<(), Error> {
+    crate::platform::library(c"libpipewire-0.3.so.0")?;
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
@@ -330,6 +331,7 @@ const LIST_LIMIT: Duration = Duration::from_secs(2);
 
 /// The names of the applications that play, and every other node.
 pub(super) fn list() -> Result<(Vec<String>, Vec<Node>), Error> {
+    crate::platform::library(c"libpipewire-0.3.so.0")?;
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
