@@ -66,11 +66,12 @@ rm ~/.config/scythe/config.json
 
 echo "== Sway"
 mkdir -p ~/.config/sway ~/.config/xdg-desktop-portal ~/.config/xdg-desktop-portal-wlr
+# The daemon must not wake the portal in the moment before Sway has told
+# systemd about itself.
 cat > ~/.config/sway/config <<C
 output HEADLESS-1 resolution 1920x1080
 output * bg #ff8020 solid_color
-exec systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP
-exec dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=sway
+exec sleep 3 && systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP && dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=sway
 C
 printf '[preferred]\ndefault=wlr\n' > ~/.config/xdg-desktop-portal/portals.conf
 printf '[screencast]\nmax_fps=60\nchooser_type=none\noutput_name=HEADLESS-1\n' > ~/.config/xdg-desktop-portal-wlr/config
