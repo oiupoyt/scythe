@@ -38,7 +38,7 @@ Scythe is a cross-platform, ultra-low-overhead desktop screen recorder, instant 
 ### Core Capabilities:
 1. **Unified Multicall Binary Architecture**: UI overlay, CLI client, and headless daemon engine are consolidated into a single executable ([`src/main.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/main.rs)) with subcommands (`scythe daemon`, `scythe record`, `scythe save`, etc.) and backward-compatible symlinks (`scythe-daemon`, `scythe-ui`).
 2. **Zero-Copy Hardware Video Encoding**:
-   - **Linux**: FFmpeg VA-API (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`) with direct DRM DMA-BUF import for Intel and AMD GPUs. Automatic low-power hardware fallback handles drivers lacking `VAEntrypointEncSliceLP`.
+   - **Linux**: FFmpeg VA-API (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`) for Intel and AMD GPUs, NVENC for NVIDIA, and x264 on the CPU where neither works.
    - **Windows**: Native NVENC, AMD AMF, Intel QuickSync (QSV), and multithreaded software fallbacks via DirectX Graphics Infrastructure (DXGI) desktop duplication.
 3. **High-Fidelity Audio Engine**:
    - Multi-source routing: System Audio, Microphone, Both, or Muted.
@@ -111,6 +111,7 @@ The protocol is implemented in [`src/ipc.rs`](file:///home/oiupoyt/my%20stuff%20
 - Every command is answered with `Ok` or the reason it failed (`Reply`), once it has been carried out: a start when the file is open, a stop or save when the file is finished. `GetStatus` is answered with `DaemonStatus`.
 - Old daemons close the connection without an answer. The client then asks for the status: a daemon that is still there took the command.
 - A daemon that is restarting turns commands away. One that is still starting makes them wait for up to 10 s.
+- A daemon that cannot record stays up. `DaemonStatus.problem` says why, and commands fail with the same text. See "Starting" in section 4.
 
 ### Message Payload:
 Packets are framed with a 4-byte little-endian length prefix followed by JSON-serialized structs:
@@ -154,10 +155,18 @@ pub enum Frame {
 ```
 Pixels are BGRA. `DmaBuf` owns a duplicate of PipeWire's file descriptor, so the buffer cannot disappear before it is encoded.
 
+### Starting (`src/daemon/mod.rs`, `src/daemon/capture.rs`, `src/session.rs`):
+- The display decides what the session is, not `XDG_SESSION_TYPE`: that is `tty` for a compositor started from a console.
+- A daemon without a session waits for one. It then runs itself again in the same process with that session's environment, taken from systemd or from the sockets in `$XDG_RUNTIME_DIR`. When a session ends it goes back to waiting.
+- What does not open is a `Failure` with a `Retry`: `Soon` for a desktop or portal that is not up yet, `WhenAsked` for a share dialog that was cancelled (only starting a recording or stream opens it again), `WhenChanged` for the encoder.
+- `tests/launch.sh` starts the daemon in every such state with a private D-Bus and a fake portal. `tests/desktop.sh` logs in and out of X11 and Sway with the systemd unit. Both run in CI.
+
 ### Platform Implementations:
 1. **Wayland ([`src/capture/wayland.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/wayland.rs) & [`src/capture/wayland_stream.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/wayland_stream.rs))**:
    - Uses `xdg-desktop-portal` and PipeWire screencast stream.
-   - Takes shared memory or DMA-BUF, whichever the portal sends. Hyprland's portal sends shared memory, because no modifiers are asked for.
+   - Takes shared memory or DMA-BUF, whichever the portal sends. Portals send shared memory, because no modifiers are asked for. `to_bgrx` converts every other pixel format that is asked for.
+   - The user's choice is kept: the portal's restore token is in `~/.local/state/scythe/screen-share.json` and changes at every start. Sway's portal gives none unless `XDPW_PERSIST_MODE=permanent` is set for it.
+   - A share that the user stopped on GNOME or KDE is not opened again until they start a recording.
    - Opens the screencast again when it ends, waiting longer after every try until a frame arrives.
 2. **X11 ([`src/capture/x11.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/x11.rs))**:
    - Uses MIT-SHM (`xcb::shm`) for direct shared-memory frame transfer from the X server.
@@ -174,15 +183,16 @@ Pixels are BGRA. `DmaBuf` owns a duplicate of PipeWire's file descriptor, so the
 
 ## 5. Video Encoding Pipeline
 
-The encoders are in [`src/encoder/`](src/encoder/): `vaapi.rs` and `windows.rs` for video, `audio.rs`, `gpu.rs` (colour conversion with `scale_vaapi`), `dmabuf.rs` (reading GPU buffers through the CPU) and `ffi.rs` (FFmpeg objects that free themselves).
+The encoders are in [`src/encoder/`](src/encoder/): `choice.rs` picks the video encoder, `vaapi.rs` and `memory.rs` are the two kinds, `audio.rs`, `gpu.rs` (colour conversion with `scale_vaapi`), `dmabuf.rs` (reading GPU buffers through the CPU) and `ffi.rs` (FFmpeg objects that free themselves).
 
 ### Linux Encoder (`VaapiEncoder`):
-- FFmpeg with VA-API: `h264_vaapi`, `hevc_vaapi`, `av1_vaapi`. HEVC and AV1 fall back to H.264 on a GPU without them.
+- FFmpeg with VA-API: `h264_vaapi`, `hevc_vaapi`, `av1_vaapi`, on the first GPU in `/dev/dri` that has them. Low power and full are both tried: new Intel GPUs have only the first.
 - Colour conversion runs on the GPU, or with swscale where the driver cannot. `SCYTHE_CPU_CONVERSION=1` forces swscale.
 - BT.709 with the range set in Settings.
 
-### Windows Encoder (`WindowsHwEncoder`):
-- Hardware Probing Priority:
+### Pictures in memory (`MemoryEncoder`):
+- Linux, after VA-API: `h264_nvenc` (and HEVC, AV1), then H.264 on the hardware, then `libx264`, `libopenh264`, `libsvtav1`. `SCYTHE_ENCODER=vaapi`, `nvidia` or `software` tries only those.
+- Windows:
   - H.264: `h264_nvenc` -> `h264_amf` -> `h264_qsv` -> `libx264`
   - HEVC: `hevc_nvenc` -> `hevc_amf` -> `hevc_qsv` -> `libx265`
   - AV1: `av1_nvenc` -> `av1_amf` -> `av1_qsv` -> `libsvtav1`
@@ -316,8 +326,8 @@ Implemented in [`src/config.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/
 
 ### Autostart Integration:
 `ScytheConfig::apply_autostart_system(enable_replay, enable_overlay)` manages:
-1. Systemd user service: `systemctl --user enable/disable scythe-daemon.service`.
-2. Standard XDG autostart desktop entries in `~/.config/autostart/scythe-daemon.desktop` and `scythe-overlay.desktop`.
+1. The systemd user service [`packaging/linux/scythe-daemon.service`](packaging/linux/scythe-daemon.service). Packages install it; for a tarball or AppImage it is written to `~/.config/systemd/user` with their path.
+2. XDG autostart entries, for the recorder only where there is no systemd.
 
 Linux only. The Windows path is a no-op: there is no registry `Run` key write in either the overlay toggle or the NSIS installer, so the autostart switch in the UI currently has no effect on Windows.
 
@@ -352,7 +362,8 @@ Implemented in [`src/updater.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects
 3. Downloads the singular platform package:
    - Linux: `scythe-v<version>-linux-x86_64.tar.gz`
    - Windows: `scythe-v<version>-windows-x86_64.zip` (includes standalone portable FFmpeg DLLs).
-4. Atomically swaps the executable in `~/.local/bin/scythe` or `%USERPROFILE%\.local\bin\scythe.exe`.
+4. Runs the download with `--version` and stops there if it does not start.
+5. Atomically swaps the executable in `~/.local/bin/scythe` or `%USERPROFILE%\.local\bin\scythe.exe`.
 
 ---
 
@@ -376,7 +387,7 @@ cargo build --release
 bash install.sh
 
 # End-to-end run of a CI build with the mock capture source, isolated from
-# your own config and daemon (needs a GPU, so it runs locally, not in CI)
+# your own config and daemon (CI runs it too, without a GPU)
 bash tests/e2e_mock.sh path/to/scythe
 ```
 
@@ -413,9 +424,10 @@ The version has to be new. `v0.2.18` was already published to Forgejo on 2026-10
 
 Packaging details worth knowing:
 
-- The Debian dependencies are taken from the dynamic section of the binary the workflow built, not from a hand maintained list.
-- The RPM is built with `rpmbuild` from a generated spec for the same reason. `alien` was used before and silently dropped `libva2`.
-- The AppImage bundles the shared library closure that `ldd` resolves and sets `RPATH=$ORIGIN/../lib` on the binary. The C runtime is left on the host.
+- The Linux binary is built in an Ubuntu 22.04 container, so it runs with glibc 2.35 and newer. [`packaging/linux/deps.sh`](packaging/linux/deps.sh) builds the FFmpeg that goes inside it (`--features bundled`). libva is taken from the system, because it has to fit the GPU driver there.
+- [`packaging/linux/package.sh`](packaging/linux/package.sh) makes the tarball, deb, rpm and AppImage from that one binary. The deb and rpm read their dependencies off it.
+- [`packaging/linux/test-package.sh`](packaging/linux/test-package.sh) installs them on seven distributions and records there. A release needs all of that to pass.
+- The desktop file is `com.scythe.Scythe.desktop`: portals keep the user's choice under that name.
 - The Windows bundle copies the FFmpeg DLLs next to the executable, so the portable build is self-contained.
 
 The CI workflow is the only thing that compiles the Windows target on a routine basis, and it exists because the Windows build had already rotted: `src/config.rs` calls `GetSystemPowerStatus` but the `windows` crate feature list never enabled `Win32_System_Power`, so `cargo build --target x86_64-pc-windows-gnu` failed with `E0432`. Tag pushes were the only previous trigger, so nothing caught it before a release was attempted.
