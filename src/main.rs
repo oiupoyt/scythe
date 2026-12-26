@@ -20,8 +20,11 @@ fn main() {
     });
     #[cfg(all(target_os = "linux", feature = "bundled"))]
     scythe::platform::find_certificates();
+    // The daemon looks for its session itself, and waits for it.
     #[cfg(target_os = "linux")]
-    scythe::session::complete_env();
+    if request != scythe::cli::Request::Daemon {
+        scythe::session::complete_env();
+    }
     if let Err(e) = scythe::client::run(request) {
         eprintln!("scythe: {}", e);
         std::process::exit(1);

@@ -81,16 +81,12 @@ fn x_server_answers(display: &str) -> bool {
 }
 
 /// A running session of this user, and the environment programs in it have.
-pub fn find() -> Option<Env> {
+fn find(announced: &Option<Env>) -> Option<Env> {
+    if let Some(env) = announced.as_ref().filter(|env| running(env).is_some()) {
+        return Some(env.clone());
+    }
     let runtime_dir = crate::ipc::runtime_dir();
     let mut sockets = wayland_sockets(&runtime_dir);
-    if sockets.is_empty() && !Path::new("/tmp/.X11-unix").exists() {
-        return None;
-    }
-    if let Some(env) = systemd_env().filter(|env| running(env).is_some()) {
-        return Some(env);
-    }
-    // The compositor told systemd nothing.
     sockets.retain(|socket| UnixStream::connect(socket).is_ok());
     let display = sockets.first()?.file_name()?.to_str()?.to_string();
     let mut env = Env::from([("WAYLAND_DISPLAY".to_string(), display), ("XDG_SESSION_TYPE".to_string(), "wayland".to_string())]);
@@ -135,16 +131,38 @@ fn parse(text: &str) -> Env {
         .collect()
 }
 
-/// The session to change to, if this process has none that runs, or knows
-/// only that it is a Wayland one.
-pub fn better_env() -> Option<Env> {
-    let own = own_env();
-    let complete = match running(&own) {
+/// Whether this process has a session that runs, and knows its display.
+fn is_complete(own: &Env) -> bool {
+    match running(own) {
         Some(Session::Wayland) => own.contains_key("WAYLAND_DISPLAY"),
         Some(Session::X11) => true,
         None => false,
-    };
-    if complete { None } else { find().filter(|found| *found != own) }
+    }
+}
+
+/// Whether anything looks like a desktop, before systemd is asked.
+fn is_there_any() -> bool {
+    Path::new("/tmp/.X11-unix").exists() || !wayland_sockets(&crate::ipc::runtime_dir()).is_empty()
+}
+
+/// The session a daemon should change to, if it has none that runs.
+///
+/// Where there is systemd, only one that it knows. A compositor has its
+/// socket a moment before it tells systemd, and a portal that is started in
+/// between has no display and stays useless until the user logs out.
+pub fn better_env() -> Option<Env> {
+    let own = own_env();
+    if is_complete(&own) || !is_there_any() {
+        return None;
+    }
+    let announced = systemd_env();
+    let found = if announced.is_some() { announced.filter(|env| running(env).is_some()) } else { find(&None) };
+    found.filter(|found| *found != own)
+}
+
+/// Whether the desktop has told systemd about itself. None without systemd.
+pub fn is_announced() -> Option<bool> {
+    systemd_env().map(|env| running(&env).is_some())
 }
 
 /// Every name of a session, with its value or None to unset it.
@@ -155,7 +173,11 @@ pub fn changes(env: &Env) -> impl Iterator<Item = (&'static str, Option<&String>
 /// Fills in the session for a program started without it. For the start of
 /// the program only, before there are threads.
 pub fn complete_env() {
-    let Some(found) = better_env() else { return };
+    let own = own_env();
+    if is_complete(&own) || !is_there_any() {
+        return;
+    }
+    let Some(found) = find(&systemd_env()) else { return };
     for (name, value) in changes(&found) {
         match value {
             Some(value) => unsafe { std::env::set_var(name, value) },
