@@ -82,12 +82,29 @@ expect "the service finds the Sway session" "wait_for ready"
 wait_for "pgrep swaybg"; sleep 1
 FOUND=$(record)
 echo "$FOUND"
-WAYLAND_DISPLAY=$(basename "$XDG_RUNTIME_DIR"/wayland-?) grim "$T/truth.png"
-echo "What Sway shows: $(ffmpeg -v error -i "$T/truth.png" -vf "crop=2:2:iw/8:ih*3/4,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1)"
-cp "$HOME"/Videos/Recording*.mp4 "$T/truth.png" "${SHOTS:-$T}/"
+shot() { WAYLAND_DISPLAY=$(basename "$XDG_RUNTIME_DIR"/wayland-?) grim "$T/$1.png"; cp "$T/$1.png" "${SHOTS:-$T}/" 2>/dev/null; }
+# What Sway shows in the same place.
+shown() { shot now; ffmpeg -v error -i "$T/now.png" -vf "crop=2:2:iw/8:ih*3/4,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1; }
+shot truth
+echo "What Sway shows: $(shown)"
+cp "$HOME"/Videos/Recording*.mp4 "${SHOTS:-$T}/"
 expect "it records Sway" "[ '$(echo "$FOUND" | head -1)' = 1920,1080 ]"
 expect "in the right colours" "is_orange $(echo "$FOUND" | tail -1)"
 expect "it saves a replay" "'$HOME/.local/bin/scythe' --save && ls '$HOME'/Videos/Replay*.mp4"
+overlay() { pgrep -f 'scythe overlay$'; }
+menu() { "$HOME/.local/bin/scythe" --menu; }
+expect "the recorder has loaded the overlay, hidden" "wait_for overlay && is_orange \$(shown)"
+menu
+expect "the menu command shows it" "wait_for '! is_orange \$(shown)'"
+shot overlay
+menu
+expect "and hides it again" "wait_for 'is_orange \$(shown)'"
+OLD=$(overlay); kill -9 $OLD
+expect "an overlay that crashed comes back" "wait_for 'overlay && [ \"\$(overlay)\" != \"$OLD\" ]'"
+sleep 1; menu
+expect "and can be opened" "wait_for '! is_orange \$(shown)'"
+menu; wait_for 'is_orange $(shown)'
+
 systemctl --user kill -s KILL xdg-desktop-portal-wlr
 expect "it notices that the portal crashed, and recovers" "wait_for 'journalctl --user -u scythe-daemon | grep -q \"screencast is open again\"' && record | grep -q 1920,1080"
 kill $S

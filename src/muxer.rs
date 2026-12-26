@@ -348,7 +348,7 @@ fn copy_streams(from: &str, to: &str, format: Option<&CStr>, part: Option<Part>)
     // Where the copy begins, once it is known.
     let mut from_here = None;
     if let Some(part) = &part {
-        unsafe { av_seek_frame(input.0, -1, begins + part.start, AVSEEK_FLAG_BACKWARD as i32) };
+        unsafe { av_seek_frame(input.0, -1, begins + part.start, AVSEEK_FLAG_BACKWARD) };
         from_here = picture.is_none().then_some(begins + part.start);
     }
     let unused = AVRational { num: 1, den: 1 };

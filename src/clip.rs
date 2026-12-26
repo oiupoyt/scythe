@@ -32,7 +32,7 @@ fn open(path: &Path) -> Result<Input, String> {
 pub fn length(path: &Path) -> Option<f32> {
     let input = open(path).ok()?;
     let duration = unsafe { (*input.as_ptr()).duration };
-    (duration > 0).then(|| duration as f32 / AV_TIME_BASE as f32)
+    (duration > 0).then_some(duration as f32 / AV_TIME_BASE as f32)
 }
 
 /// Copies the part from `start` to `end`, in seconds, without encoding it
@@ -91,7 +91,7 @@ pub fn still(path: &Path, at: f32) -> Option<Picture> {
 
         let begins = if (*stream).start_time == AV_NOPTS_VALUE { 0 } else { (*stream).start_time };
         let wanted = begins + (at.max(0.0) as f64 * (*stream).time_base.den as f64 / (*stream).time_base.num.max(1) as f64) as i64;
-        av_seek_frame(input.as_ptr(), index, wanted, AVSEEK_FLAG_BACKWARD as i32);
+        av_seek_frame(input.as_ptr(), index, wanted, AVSEEK_FLAG_BACKWARD);
 
         let (frame, next, packet) = (Frame(av_frame_alloc()), Frame(av_frame_alloc()), Packet(av_packet_alloc()));
         if frame.0.is_null() || next.0.is_null() || packet.0.is_null() {
