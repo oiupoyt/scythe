@@ -46,11 +46,15 @@ closed_by_its_key() {  # closed_by_its_key <now|released>
     wait "$hog"
 }
 expect "a press the overlay took, which lets go once the key is up" 0 closed_by_its_key released
+# Or holding a key would prove nothing.
+[ "$(awk '/^presses/ {print $2}' "$T/hog.log")" -gt 5 ] && pass "this X server repeats held keys" || fail "this X server repeats no keys"
 expect "a press the overlay took, which lets go at once" 0 closed_by_its_key now
 expect "afterwards the hotkey works again" 1 xdotool key alt+n
 
 start_scythe "$T/second.log" DISPLAY="$DISPLAY"
 if wait_for "Another program has this key" "$T/second.log"; then pass "a key another program has is reported"; else fail "a key another program has is not reported"; fi
+# It would compete for the next key.
+kill -TERM -- "-${PIDS[-1]}"
 
 write_cfg "Ctrl+Shift+F9" "Alt+N"
 sleep 2
