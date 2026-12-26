@@ -169,6 +169,8 @@ impl Host for Daemon {
         if crate::hotkey::hotkeys_changed(old, new) {
             crate::hyprland_binds::unregister_hyprland_binds();
         }
+        // The new daemon would not know that it has to end this.
+        self.audio = None;
         super::lifecycle::restart();
     }
 }

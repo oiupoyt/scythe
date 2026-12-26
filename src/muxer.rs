@@ -170,7 +170,7 @@ impl Muxer {
                 let ret = avio_open2(&mut (*self.fmt_ctx).pb, path.as_ptr(), AVIO_FLAG_WRITE, std::ptr::null(), &mut io);
                 av_dict_free(&mut io);
                 if ret < 0 {
-                    return Err(format!("Failed to open output URL/file (code {})", ret));
+                    return Err(crate::encoder::error_text(ret));
                 }
             }
             (*self.fmt_ctx).avoid_negative_ts = 2; // AVFMT_AVOID_NEG_TS_MAKE_ZERO: Shift timestamps so that they start at 0

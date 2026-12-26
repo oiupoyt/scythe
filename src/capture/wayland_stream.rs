@@ -5,12 +5,13 @@ use crate::capture::{DmaBuf, Error, Frame};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded};
 use pipewire as pw;
 use pw::spa;
-use spa::buffer::DataType;
+use spa::buffer::{ChunkFlags, DataType};
 use spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use spa::param::video::{VideoFormat, VideoInfoRaw};
 use spa::pod::Pod;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Requests sent to the PipeWire thread, which owns the stream.
@@ -22,8 +23,12 @@ enum Control {
 /// How long connecting to the screencast may take.
 const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 
+/// The size of the frames once it is agreed on, or 0. Width in the upper half.
+type Size = Arc<AtomicU64>;
+
 pub struct PipeWireStream {
     frames: Receiver<Frame>,
+    size: Size,
     control: pw::channel::Sender<Control>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -34,13 +39,15 @@ impl PipeWireStream {
         let (frames_tx, frames) = bounded(2);
         let (control, requests) = pw::channel::channel();
         let (connected_tx, connected) = bounded(1);
+        let size = Size::default();
+        let agreed = Arc::clone(&size);
         let thread = std::thread::spawn(move || {
-            if let Err(e) = run(node, remote, frames_tx, requests, &connected_tx) {
+            if let Err(e) = run(node, remote, frames_tx, agreed, requests, &connected_tx) {
                 // Nobody listens any more if the error came later.
                 let _ = connected_tx.try_send(Err(e.to_string()));
             }
         });
-        let mut stream = Self { frames, control, thread: Some(thread) };
+        let mut stream = Self { frames, size, control, thread: Some(thread) };
         match connected.recv_timeout(CONNECT_LIMIT) {
             Ok(Ok(())) => Ok(stream),
             Ok(Err(e)) => Err(format!("cannot connect to the screencast: {}", e).into()),
@@ -59,6 +66,14 @@ impl PipeWireStream {
             while self.frames.try_recv().is_ok() {}
         }
         let _ = self.control.send(Control::Active(active));
+    }
+
+    /// Known shortly before the first frame.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        match self.size.load(Ordering::Relaxed) {
+            0 => None,
+            size => Some(((size >> 32) as u32, size as u32)),
+        }
     }
 
     pub fn receive(&self, limit: Duration) -> Result<Frame, RecvTimeoutError> {
@@ -82,6 +97,7 @@ fn run(
     node: u32,
     remote: OwnedFd,
     frames: Sender<Frame>,
+    size: Size,
     requests: pw::channel::Receiver<Control>,
     connected: &Sender<Result<(), String>>,
 ) -> Result<(), Error> {
@@ -112,11 +128,12 @@ fn run(
             }
             ended.quit();
         })
-        .param_changed(|_, format, id, param| {
+        .param_changed(move |_, format, id, param| {
             if id == spa::param::ParamType::Format.as_raw()
                 && let Some(param) = param
             {
                 format_changed(format, param);
+                size.store((format.size().width as u64) << 32 | format.size().height as u64, Ordering::Relaxed);
             }
         })
         .process(move |stream, format| {
@@ -139,6 +156,23 @@ fn run(
         spa::param::ParamType::EnumFormat,
         spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
         spa::pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+        // The first is the default, the rest are the choice. `to_bgrx` has to
+        // know every one of them.
+        spa::pod::property!(
+            FormatProperties::VideoFormat,
+            Choice,
+            Enum,
+            Id,
+            VideoFormat::BGRx,
+            VideoFormat::BGRx,
+            VideoFormat::BGRA,
+            VideoFormat::RGBx,
+            VideoFormat::RGBA,
+            VideoFormat::BGR,
+            VideoFormat::RGB,
+            VideoFormat::xRGB_210LE,
+            VideoFormat::xBGR_210LE
+        ),
     );
     let wanted = spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(wanted))
         .map_err(|e| format!("cannot describe the video format: {:?}", e))?
@@ -185,6 +219,11 @@ fn format_changed(format: &mut VideoInfoRaw, param: &Pod) {
 /// The screen buffer PipeWire handed out, or a copy of its pixels.
 fn to_frame(data: &mut spa::buffer::Data, format: &VideoInfoRaw) -> Option<Frame> {
     let (width, height) = (format.size().width, format.size().height);
+    // Some compositors send a buffer without a picture when only the cursor
+    // moved.
+    if data.chunk().flags().contains(ChunkFlags::CORRUPTED) || (data.chunk().size() == 0 && data.type_() != DataType::DmaBuf) {
+        return None;
+    }
     let (stride, offset) = (data.chunk().stride() as u32, data.chunk().offset());
     // Shared memory has a file descriptor too, but no GPU can import it.
     if data.type_() == DataType::DmaBuf {
@@ -203,7 +242,43 @@ fn to_frame(data: &mut spa::buffer::Data, format: &VideoInfoRaw) -> Option<Frame
     }
     let pixels = data.data()?.get(offset as usize..)?;
     let len = pixels.len().min(stride as usize * height as usize);
-    Some(Frame::Raw { width, height, stride, data: Arc::new(pixels[..len].to_vec()) })
+    let (stride, pixels) = to_bgrx(format.format(), width, stride, &pixels[..len])?;
+    Some(Frame::Raw { width, height, stride, data: Arc::new(pixels) })
+}
+
+/// A copy of the pixels as BGRX, and the length of its rows. None for a
+/// format that was not asked for.
+fn to_bgrx(format: VideoFormat, width: u32, stride: u32, pixels: &[u8]) -> Option<(u32, Vec<u8>)> {
+    let ten_bits = |pixel: &[u8]| {
+        let bits = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+        [(bits >> 2) as u8, (bits >> 12) as u8, (bits >> 22) as u8]
+    };
+    let convert = |size: usize, bgr: &dyn Fn(&[u8]) -> [u8; 3]| {
+        let row = width as usize * size;
+        let mut out = Vec::with_capacity(pixels.len() / stride as usize * width as usize * 4);
+        for line in pixels.chunks(stride as usize).filter(|line| line.len() >= row) {
+            for pixel in line[..row].chunks_exact(size) {
+                let [b, g, r] = bgr(pixel);
+                out.extend_from_slice(&[b, g, r, 255]);
+            }
+        }
+        (width * 4, out)
+    };
+    if stride == 0 {
+        return None;
+    }
+    Some(match format {
+        VideoFormat::BGRx | VideoFormat::BGRA => (stride, pixels.to_vec()),
+        VideoFormat::RGBx | VideoFormat::RGBA => convert(4, &|p| [p[2], p[1], p[0]]),
+        VideoFormat::BGR => convert(3, &|p| [p[0], p[1], p[2]]),
+        VideoFormat::RGB => convert(3, &|p| [p[2], p[1], p[0]]),
+        VideoFormat::xRGB_210LE => convert(4, &|p| ten_bits(p)),
+        VideoFormat::xBGR_210LE => convert(4, &|p| {
+            let [r, g, b] = ten_bits(p);
+            [b, g, r]
+        }),
+        _ => return None,
+    })
 }
 
 /// The DRM name of a pixel format.
@@ -224,7 +299,7 @@ mod tests {
     fn stream() -> (PipeWireStream, Sender<Frame>, pw::channel::Receiver<Control>) {
         let (frames_tx, frames) = bounded(2);
         let (control, requests) = pw::channel::channel();
-        (PipeWireStream { frames, control, thread: None }, frames_tx, requests)
+        (PipeWireStream { frames, size: Size::default(), control, thread: None }, frames_tx, requests)
     }
 
     fn frame() -> Frame {
@@ -270,6 +345,32 @@ mod tests {
         stream.set_active(false);
         stream.set_active(true);
         assert!(stream.receive(Duration::ZERO).is_err());
+    }
+
+    /// Portals that send red first gave recordings with red and blue
+    /// swapped, and 24-bit ones none at all.
+    #[test]
+    fn test_every_format_asked_for_becomes_bgrx() {
+        // One orange pixel in each of two rows, with padding after it.
+        let (r, g, b) = (0xff_u8, 0x80_u8, 0x20_u8);
+        let ten = |high: u8, low: u8| ((high as u32) << 22 | (g as u32) << 12 | (low as u32) << 2).to_le_bytes().to_vec();
+        for (format, pixel) in [
+            (VideoFormat::BGRx, vec![b, g, r, 255]),
+            (VideoFormat::RGBx, vec![r, g, b, 0]),
+            (VideoFormat::RGBA, vec![r, g, b, 9]),
+            (VideoFormat::BGR, vec![b, g, r]),
+            (VideoFormat::RGB, vec![r, g, b]),
+            (VideoFormat::xRGB_210LE, ten(r, b)),
+            (VideoFormat::xBGR_210LE, ten(b, r)),
+        ] {
+            let mut row = pixel;
+            row.resize(8, 0);
+            let (stride, pixels) = to_bgrx(format, 1, 8, &row.repeat(2)).unwrap();
+            let second = stride as usize;
+            assert_eq!(pixels[..4], [b, g, r, 255], "{:?}", format);
+            assert_eq!(pixels[second..second + 4], [b, g, r, 255], "{:?}, second row", format);
+        }
+        assert!(to_bgrx(VideoFormat::NV12, 1, 8, &[0; 16]).is_none());
     }
 
     #[test]

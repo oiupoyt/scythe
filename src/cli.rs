@@ -10,6 +10,8 @@ pub enum Request {
     ToggleOverlay,
     /// Opens the overlay unless it is open already.
     ShowOverlay,
+    /// Keeps the overlay loaded, hidden until it is asked for.
+    Overlay,
     /// Listens for global hotkeys until it is stopped.
     HotkeyLoop,
     Act(HotkeyAction),
@@ -72,6 +74,7 @@ const ENTRIES: &[Entry] = &[
     Entry { names: &["--reload"], help: Some("Have the recorder read its settings again"), request: |_| Request::Reload },
     Entry { names: &["--quit", "quit"], help: Some("Stop the recorder"), request: |_| Request::Quit },
     Entry { names: &["daemon", "--daemon", "--mock"], help: Some("Run the recorder in this process"), request: |_| Request::Daemon },
+    Entry { names: &["overlay"], help: Some("Keep the overlay loaded, hidden until it is opened"), request: |_| Request::Overlay },
     Entry { names: &["--hotkeys", "--background"], help: Some("Listen for global hotkeys (X11 and Windows)"), request: |_| Request::HotkeyLoop },
     Entry {
         names: &["--toast"],

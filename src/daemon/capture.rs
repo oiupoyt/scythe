@@ -1,6 +1,7 @@
 //! Choosing where frames come from, and the thread that fetches them.
 
 use crate::capture::{Frame, FrameSource, is_no_frame_yet};
+use super::state::{DaemonState, Failure, Retry};
 use crate::config::ScytheConfig;
 use crossbeam_channel::Sender;
 use std::sync::Arc;
@@ -18,80 +19,65 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(3);
 /// How often a paused capture thread checks whether to resume.
 const CAPTURE_PAUSED_POLL: Duration = Duration::from_millis(20);
 
-/// Opens the capture for this session. None if there is none that works.
-pub(super) async fn open_source(config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
+/// Opens the capture for this session.
+pub(super) async fn open_source(config: &ScytheConfig, state: &DaemonState) -> Result<Box<dyn FrameSource>, Failure> {
     if std::env::args().any(|arg| arg == "--mock") {
         println!("Initializing MOCK capture...");
-        return Some(Box::new(crate::capture::mock::MockCapture::new()));
+        return Ok(Box::new(crate::capture::mock::MockCapture::new()));
     }
-    open_screen(config).await
+    open_screen(config, state).await
 }
 
 #[cfg(target_os = "windows")]
-async fn open_screen(_config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
+async fn open_screen(_config: &ScytheConfig, _state: &DaemonState) -> Result<Box<dyn FrameSource>, Failure> {
     println!("Initializing Windows DXGI capture...");
-    let capture = crate::capture::windows::WindowsCapture::new();
-    capture.inspect_err(|e| eprintln!("DXGI capture failed: {}", e)).ok().map(|capture| Box::new(capture) as _)
+    match crate::capture::windows::WindowsCapture::new() {
+        Ok(capture) => Ok(Box::new(capture)),
+        Err(e) => Err(Failure { why: format!("cannot capture the screen: {}", e), retry: Retry::Soon }),
+    }
 }
 
 #[cfg(target_os = "linux")]
-async fn open_screen(config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
-    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "x11".to_string());
-    println!("Detected session type: {}", session);
-    if session.eq_ignore_ascii_case("wayland") {
-        return open_wayland(config).await;
+async fn open_screen(config: &ScytheConfig, state: &DaemonState) -> Result<Box<dyn FrameSource>, Failure> {
+    use crate::session::{self, Session};
+    // Started without a session, or left over from one that has ended.
+    if let Some(env) = session::better_env() {
+        println!("Found a desktop session");
+        super::lifecycle::run_in_session(&env);
     }
-    println!("Initializing X11 capture...");
-    let capture = crate::capture::x11::X11Capture::new();
-    capture.inspect_err(|e| eprintln!("X11 capture failed: {}", e)).ok().map(|capture| Box::new(capture) as _)
+    let session = session::current();
+    println!("Session: {:?}", session);
+    match session {
+        Some(Session::Wayland) => open_wayland(config, state).await,
+        Some(Session::X11) => match crate::capture::x11::X11Capture::new() {
+            Ok(capture) => Ok(Box::new(capture)),
+            Err(e) => Err(Failure { why: format!("cannot capture the X11 screen: {}", e), retry: Retry::Soon }),
+        },
+        None => Err(Failure { why: "no desktop is running yet".into(), retry: Retry::Soon }),
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-async fn open_screen(_config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
-    None
+async fn open_screen(_config: &ScytheConfig, _state: &DaemonState) -> Result<Box<dyn FrameSource>, Failure> {
+    Err(Failure { why: "this system is not supported".into(), retry: Retry::WhenAsked })
 }
 
 #[cfg(target_os = "linux")]
-async fn open_wayland(config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
-    const ATTEMPTS: u32 = 5;
-    for attempt in 1..=ATTEMPTS {
-        println!("Initializing Wayland capture (cursor: {}, attempt {}/{})...", config.show_cursor, attempt, ATTEMPTS);
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "start", "xdg-desktop-portal-hyprland"])
-            .status();
-        let error = match crate::capture::wayland::WaylandCapture::new_with_cursor(config.show_cursor).await {
-            Ok(capture) => return Some(Box::new(capture)),
-            Err(e) => e.to_string(),
-        };
-        eprintln!("Wayland capture attempt {} failed: {}", attempt, error);
-        if !worth_retrying(&error) {
-            eprintln!(
-                "The ScreenCast portal rejected the request; retrying will not change that. \
-                 Check the share picker configured for xdg-desktop-portal."
-            );
-            return None;
-        }
-        if attempt < ATTEMPTS {
-            tokio::time::sleep(Duration::from_millis(600)).await;
-        }
+async fn open_wayland(config: &ScytheConfig, state: &DaemonState) -> Result<Box<dyn FrameSource>, Failure> {
+    use crate::capture::wayland::{PortalRequest, PortalSource, ShareError, WaylandCapture};
+    if crate::hyprland_binds::is_hyprland() {
+        // Hyprland's part of the portal does not always start by itself.
+        let _ = std::process::Command::new("systemctl").args(["--user", "start", "xdg-desktop-portal-hyprland"]).status();
     }
-    None
+    let request = PortalRequest { cursor: config.show_cursor, source: PortalSource::Monitor, screen: String::new() };
+    WaylandCapture::open(request, || state.set_problem(Some("choose what to record in the screen share dialog".into()))).await.map(|capture| Box::new(capture) as _).map_err(|e| Failure {
+        why: e.to_string(),
+        retry: if matches!(e, ShareError::NotReady(_)) { Retry::Soon } else { Retry::WhenAsked },
+    })
 }
 
-/// Whether a Wayland capture that failed to start may work a moment later.
-///
-/// Only a portal that is not on the session bus yet (the daemon raced the
-/// portal at login) is transient. A request the portal rejected or the user
-/// cancelled is rejected the same way on every attempt. The shared portal
-/// service is never restarted: it serves every application in the session,
-/// and bouncing it does not change how the backend answers a request.
-#[cfg(any(target_os = "linux", test))]
-fn worth_retrying(error: &str) -> bool {
-    error.contains("ServiceUnknown") || error.contains("NameHasNoOwner")
-}
-
-/// The first frame, which decides the size to encode at. Black 1080p if none
-/// comes.
+/// The first frame, which decides the size to encode at. If none comes, a
+/// black one of the size the source has announced, or 1080p.
 pub(super) fn first_frame(source: &mut dyn FrameSource) -> Frame {
     let deadline = std::time::Instant::now() + FIRST_FRAME_WAIT;
     loop {
@@ -103,9 +89,10 @@ pub(super) fn first_frame(source: &mut dyn FrameSource) -> Frame {
         if left.is_zero() {
             break;
         }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    let (width, height) = (1920u32, 1080u32);
-    let pixels = [0, 0, 0, 255].repeat((width * height) as usize);
+    let (width, height) = source.size().unwrap_or((1920, 1080));
+    let pixels = [0, 0, 0, 255].repeat(width as usize * height as usize);
     Frame::Raw { data: Arc::new(pixels), width, height, stride: width * 4 }
 }
 
@@ -117,24 +104,37 @@ pub(super) fn frame_size(frame: &Frame) -> (u32, u32) {
     }
 }
 
+/// What the capture thread tells the rest of the daemon.
+pub(super) trait Watcher: Send {
+    /// The screen is lost, or back if there is no reason.
+    fn screen_lost(&mut self, why: Option<String>);
+    /// Whether the user asked for the screen since the last time.
+    fn asked_again(&mut self) -> bool;
+}
+
 /// Fetches frames for as long as they are wanted.
 struct CaptureLoop {
     source: Box<dyn FrameSource>,
     frames: Sender<Frame>,
+    watcher: Box<dyn Watcher>,
     active: bool,
     errors: u32,
 }
 
 /// Starts the capture thread. While `wanted` is false it takes no frames and
 /// the source is paused.
-pub(super) fn spawn(source: Box<dyn FrameSource>, frames: Sender<Frame>, wanted: Arc<AtomicBool>) {
-    let mut capture = CaptureLoop { source, frames, active: true, errors: 0 };
+pub(super) fn spawn(source: Box<dyn FrameSource>, frames: Sender<Frame>, watcher: Box<dyn Watcher>, wanted: Arc<AtomicBool>) {
+    let mut capture = CaptureLoop { source, frames, watcher, active: true, errors: 0 };
     std::thread::spawn(move || {
         loop {
             capture.step(wanted.load(Ordering::Relaxed));
         }
     });
 }
+
+/// Errors in a row before the screen counts as lost. A mode change alone can
+/// give a few.
+const LOST_AFTER: u32 = 30;
 
 impl CaptureLoop {
     /// Fetches one frame, or waits a moment. Never waits long: a static
@@ -148,16 +148,25 @@ impl CaptureLoop {
             std::thread::sleep(CAPTURE_PAUSED_POLL);
             return;
         }
+        if self.watcher.asked_again() {
+            self.source.reopen();
+        }
         match self.source.next_frame_timeout(CAPTURE_POLL) {
             Ok(frame) => {
+                if self.errors >= LOST_AFTER {
+                    self.watcher.screen_lost(None);
+                }
                 self.errors = 0;
                 let _ = self.frames.try_send(frame);
             }
             Err(e) if is_no_frame_yet(e.as_ref()) => {}
             Err(e) => {
-                self.errors += 1;
-                if self.errors % 60 == 1 {
-                    eprintln!("Capture transient error: {}", e);
+                self.errors = self.errors.saturating_add(1);
+                if self.errors == 1 {
+                    eprintln!("Capture error: {}", e);
+                }
+                if self.errors == LOST_AFTER {
+                    self.watcher.screen_lost(Some(e.to_string()));
                 }
                 std::thread::sleep(Duration::from_millis(16));
             }
@@ -195,7 +204,7 @@ mod tests {
     fn test_capture_pauses_and_resumes_on_a_static_screen() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let (frames, _queue) = crossbeam_channel::bounded(1);
-        let mut capture = CaptureLoop { source: Box::new(StaticScreen(calls.clone())), frames, active: true, errors: 0 };
+        let mut capture = CaptureLoop { source: Box::new(StaticScreen(calls.clone())), frames, watcher: Box::new(Told(Arc::default())), active: true, errors: 0 };
         for wanted in [true, false, false, true] {
             capture.step(wanted);
         }
@@ -203,11 +212,39 @@ mod tests {
         assert_eq!(capture.errors, 0, "a quiet screen was counted as an error");
     }
 
+    struct Told(Arc<Mutex<Vec<String>>>);
+
+    impl Watcher for Told {
+        fn screen_lost(&mut self, why: Option<String>) {
+            self.0.lock().unwrap().push(why.unwrap_or("back".into()));
+        }
+
+        fn asked_again(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// Fails as often as it is told to, then has a frame.
+    struct Flaky(u32);
+
+    impl FrameSource for Flaky {
+        fn next_frame(&mut self) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
+            self.0 = self.0.saturating_sub(1);
+            if self.0 > 0 { Err("the screencast ended".into()) } else { Ok(Frame::Raw { width: 1, height: 1, stride: 4, data: Arc::new(vec![0; 4]) }) }
+        }
+    }
+
+    /// The recording went on with a frozen picture, and nobody was told.
     #[test]
-    fn test_only_a_missing_portal_is_worth_another_try() {
-        assert!(worth_retrying("org.freedesktop.DBus.Error.ServiceUnknown: no such name"));
-        assert!(worth_retrying("NameHasNoOwner"));
-        assert!(!worth_retrying("Portal request was cancelled"));
-        assert!(!worth_retrying("Failed to initialize XDG ScreenCast portal"));
+    fn test_a_lost_screen_is_reported_once_and_again_when_it_is_back() {
+        for (failures, expected) in [(3, vec![]), (LOST_AFTER * 2, vec!["the screencast ended", "back"])] {
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let (frames, _queue) = crossbeam_channel::bounded(1);
+            let mut capture = CaptureLoop { source: Box::new(Flaky(failures + 1)), frames, watcher: Box::new(Told(told.clone())), active: true, errors: 0 };
+            for _ in 0..=failures {
+                capture.step(true);
+            }
+            assert_eq!(*told.lock().unwrap(), expected, "{} errors", failures);
+        }
     }
 }

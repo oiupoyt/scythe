@@ -4,9 +4,17 @@ use crate::ring::Packet;
 use ffmpeg_next::ffi::*;
 use std::ptr;
 
-/// A message for an FFmpeg error code.
+/// An FFmpeg error code in words, "Permission denied" for example.
+pub fn error_text(code: i32) -> String {
+    let mut text = [0 as std::ffi::c_char; 128];
+    unsafe {
+        av_strerror(code, text.as_mut_ptr(), text.len());
+        std::ffi::CStr::from_ptr(text.as_ptr()).to_string_lossy().into_owned()
+    }
+}
+
 pub(super) fn check(code: i32, what: &str) -> Result<i32, String> {
-    if code < 0 { Err(format!("{} (code {})", what, code)) } else { Ok(code) }
+    if code < 0 { Err(format!("{} ({})", what, error_text(code))) } else { Ok(code) }
 }
 
 pub(super) struct AvFrame(*mut AVFrame);
@@ -218,7 +226,6 @@ impl Scaler {
     }
 
     /// The image converted last.
-    #[cfg(target_os = "windows")]
     pub(super) fn output(&mut self) -> &mut AvFrame {
         &mut self.output
     }
