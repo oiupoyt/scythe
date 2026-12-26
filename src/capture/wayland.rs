@@ -117,7 +117,7 @@ fn declined(e: ashpd::Error) -> ShareError {
 /// Tells the portal who asks, before anything else on this connection. It
 /// keeps the user's choice under that name, and otherwise guesses one from
 /// how the daemon was started. Portals before 1.20 cannot be told.
-async fn name_ourselves() {
+pub async fn name_ourselves() {
     let _ = crate::platform::ensure_desktop_entry();
     if let Ok(id) = ashpd::AppID::try_from(crate::platform::APP_ID) {
         let _ = ashpd::register_host_app(id).await;

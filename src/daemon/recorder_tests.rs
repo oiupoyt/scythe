@@ -122,6 +122,12 @@ impl Host for World {
         answer(job.reply, Ok(()));
     }
 
+    fn save_screenshot(&mut self, frame: Frame, path: String, reply: Option<Sender<Reply>>) {
+        let Frame::Raw { data, .. } = frame else { panic!("not a raw frame") };
+        self.log.add(format!("screenshot {} to {}", data[0], path));
+        answer(reply, Ok(()));
+    }
+
     fn set_capture_wanted(&mut self, wanted: bool) {
         self.log.add(format!("capture {}", wanted));
     }
@@ -476,4 +482,32 @@ fn test_lost_sound_is_started_again_less_and_less_often() {
     }
     let tries = bench.log.take().iter().filter(|entry| *entry == "restart audio").count();
     assert!((3..=6).contains(&tries), "{} tries in a minute", tries);
+}
+
+/// On GNOME and KDE screenshots failed: the tool for them only works on
+/// other compositors.
+#[test]
+fn test_a_screenshot_wakes_the_capture_and_lets_it_sleep_again() {
+    let mut bench = Bench::new(ScytheConfig { replay_enabled: false, ..ScytheConfig::default() }, World::default());
+    bench.tick(0);
+    let _ = bench.log.take();
+    let reply = bench.ask(Command::Screenshot("a.png".into()), 1000);
+    bench.tick(1010);
+    assert!(reply.try_recv().is_err(), "answered without a picture");
+    bench.frame(7, 1020);
+    bench.tick(1030);
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    let log = bench.log.take();
+    let seen: Vec<&str> = log.iter().map(String::as_str).filter(|entry| entry.starts_with("capture") || entry.starts_with("screenshot")).collect();
+    assert_eq!(seen, ["capture true", "screenshot 7 to a.png", "capture false"]);
+}
+
+#[test]
+fn test_a_screenshot_without_a_picture_is_an_error() {
+    let mut bench = Bench::new(ScytheConfig { replay_enabled: false, ..ScytheConfig::default() }, World::default());
+    let reply = bench.ask(Command::Screenshot("a.png".into()), 0);
+    for ms in [10, 1000, 2100] {
+        bench.tick(ms);
+    }
+    assert!(reply.try_recv().unwrap().is_err());
 }
