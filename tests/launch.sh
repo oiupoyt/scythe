@@ -113,6 +113,31 @@ if [ "$(id -u)" != 0 ]; then
     expect "a folder without permission is a reason in words" "ask StartRecording | grep -q 'Permission denied'"
 fi
 
+# client [VAR=value ...] -- arguments: the command line, next to that daemon.
+client() {
+    local vars=()
+    while [ "$1" != -- ]; do vars+=("$1"); shift; done; shift
+    env -i PATH="$PATH" LANG=C HOME="$R/home" XDG_RUNTIME_DIR="$R/run" DBUS_SESSION_BUS_ADDRESS="$BUS" "${vars[@]}" timeout 20 "$BIN" "$@" >> "$R/log" 2>&1
+}
+size_of() { ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 "$R/home/Pictures/Screenshots/"* 2>&1; }
+
+scene picture
+daemon -- --mock
+client XDG_SESSION_TYPE=wayland -- --screenshot
+expect "a screenshot comes from the recorder's own capture" "size_of | grep -qx png,1920,1080"
+rm -rf "$R/home/Pictures"
+echo '{"screenshot_format": "jpg", "replay_enabled": false}' > "$R/home/.config/scythe/config.json"
+client -- --reload; sleep 1
+client XDG_SESSION_TYPE=wayland -- --screenshot
+expect "a JPEG while nothing is recorded, too" "size_of | grep -qx mjpeg,1920,1080"
+
+scene picture-portal
+portal cancel
+ffmpeg -v error -f lavfi -i color=red:s=320x200 -frames:v 1 "$R/portal picture.png"
+client XDG_SESSION_TYPE=wayland -- --screenshot
+expect "without a recorder the screenshot comes from the portal" "size_of | grep -qx png,320,200"
+expect "without a dialog" "grep -q 'screenshot interactive=False' $R/portal"
+
 if command -v Xvfb >/dev/null; then
     scene x11
     setsid Xvfb :987 -screen 0 1280x720x24 >/dev/null 2>&1 & PIDS+=($!)
@@ -120,6 +145,8 @@ if command -v Xvfb >/dev/null; then
     daemon DISPLAY=:987
     ask StartRecording >/dev/null; sleep 3; ask StopRecording >/dev/null
     F=$(find "$R/home" -name 'Recording*.mp4' | head -1)
+    client DISPLAY=:987 -- --screenshot
+    expect "an X11 screenshot needs no other program" "size_of | grep -qx png,1280,720"
     expect "X11 without a session type records" "[ -n '$F' ] && ffprobe -v error -show_entries stream=width,height -of csv=p=0 '$F' | grep -q 1280,720"
 else
     echo "NOTE  no Xvfb: X11 not checked"
