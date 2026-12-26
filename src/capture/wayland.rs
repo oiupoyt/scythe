@@ -83,12 +83,8 @@ fn not_ready(e: ashpd::Error) -> ShareError {
         eprintln!("The ScreenCast portal does not answer: {}", detail);
         *last = detail;
     }
-    if crate::session::is_announced() == Some(false) {
-        return ShareError::NotReady(
-            "the desktop has not told systemd that it runs, so the screen cannot be shared. \
-             Have it run at its start: dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"
-                .into(),
-        );
+    if crate::session::is_unannounced() {
+        return ShareError::NotReady(crate::session::UNANNOUNCED.into());
     }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     ShareError::NotReady(format!("sharing the screen on Wayland needs xdg-desktop-portal and {}, and they do not answer", backend(&desktop)))

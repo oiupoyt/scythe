@@ -160,9 +160,15 @@ pub fn better_env() -> Option<Env> {
     found.filter(|found| *found != own)
 }
 
-/// Whether the desktop has told systemd about itself. None without systemd.
-pub fn is_announced() -> Option<bool> {
-    systemd_env().map(|env| running(&env).is_some())
+/// What to tell the user if `is_unannounced`.
+pub const UNANNOUNCED: &str = "the desktop has not told systemd that it runs, so the screen cannot be shared. \
+     Have it run at its start: dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP";
+
+/// Whether there is a Wayland desktop that systemd does not know. Portals
+/// start through systemd, so they do not find it either.
+pub fn is_unannounced() -> bool {
+    let runs = wayland_sockets(&crate::ipc::runtime_dir()).iter().any(|socket| UnixStream::connect(socket).is_ok());
+    runs && systemd_env().is_some_and(|env| running(&env).is_none())
 }
 
 /// Every name of a session, with its value or None to unset it.

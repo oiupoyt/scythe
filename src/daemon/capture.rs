@@ -59,6 +59,7 @@ async fn open_screen(config: &ScytheConfig, state: &DaemonState) -> Result<Box<d
             Ok(capture) => Ok(Box::new(capture)),
             Err(e) => Err(Failure { why: format!("cannot capture the X11 screen: {}", e), retry: Retry::Soon }),
         },
+        None if session::is_unannounced() => Err(Failure { why: session::UNANNOUNCED.into(), retry: Retry::Soon }),
         None => Err(Failure { why: "no desktop is running yet".into(), retry: Retry::Soon }),
     }
 }
