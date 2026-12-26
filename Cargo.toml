@@ -32,7 +32,7 @@ egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 futures-util = { version = "0.3", default-features = false }
 ashpd = { version = "0.13.13", features = ["screencast"] }
 pipewire = "0.10.1"
-xcb = { version = "1.7.1", features = ["shm", "xfixes"] }
+xcb = { version = "1.7.1", features = ["shm", "xfixes", "randr", "composite"] }
 memmap2 = "0.9.11"
 # The overlay's windows and drawing.
 smithay-client-toolkit = { version = "0.21.1", features = ["system"] }

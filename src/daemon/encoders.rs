@@ -2,6 +2,7 @@
 //! tested without a GPU.
 
 use crate::capture::Frame;
+use crate::capture::target::View;
 use crate::capture::audio::{CHANNELS, SAMPLE_RATE};
 use crate::config::ScytheConfig;
 use crate::encoder::{AudioEncoder, VideoEncoder, VideoOptions};
@@ -9,7 +10,8 @@ use crate::muxer::StreamParams;
 use crate::ring::Packet;
 
 pub(super) trait Encoders {
-    fn video(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String>;
+    /// Encodes the part of a frame the view names, in its place.
+    fn video(&mut self, frame: &Frame, view: &View, pts: i64) -> Result<Vec<Packet>, String>;
     /// Encodes the previous frame once more. Fails if there is none.
     fn video_again(&mut self, pts: i64) -> Result<Vec<Packet>, String>;
     /// Makes the next video frame a keyframe.
@@ -27,8 +29,9 @@ pub(super) struct HardwareEncoders {
 }
 
 impl HardwareEncoders {
-    pub(super) fn open(config: &ScytheConfig, size: (u32, u32)) -> Result<Self, String> {
-        let video = VideoEncoder::open(VideoOptions::from_config(config, size))?;
+    /// Opens them for a picture of this size.
+    pub(super) fn open(config: &ScytheConfig, canvas: (u32, u32)) -> Result<Self, String> {
+        let video = VideoEncoder::open(VideoOptions::from_config(config, canvas))?;
         let tracks = config.sound_tracks().len();
         let audio = (0..tracks).map(|_| AudioEncoder::new_with_codec(SAMPLE_RATE as i32, CHANNELS as i32, &config.audio_codec));
         let audio = audio
@@ -40,8 +43,8 @@ impl HardwareEncoders {
 }
 
 impl Encoders for HardwareEncoders {
-    fn video(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
-        self.video.encode_frame(frame, pts)
+    fn video(&mut self, frame: &Frame, view: &View, pts: i64) -> Result<Vec<Packet>, String> {
+        self.video.encode_frame(frame, view, pts)
     }
 
     fn video_again(&mut self, pts: i64) -> Result<Vec<Packet>, String> {

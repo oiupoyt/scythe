@@ -10,6 +10,7 @@ pub mod wayland_stream;
 pub mod x11;
 #[cfg(target_os = "windows")]
 pub mod windows;
+pub mod target;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -58,12 +59,38 @@ pub trait FrameSource: Send {
     /// that capture only when asked need nothing: not calling next_frame
     /// is enough.
     fn set_active(&mut self, _active: bool) {}
+    /// What this source shows. A whole screen, unless it says otherwise.
+    fn capturing(&self) -> target::Capturing {
+        target::Capturing::default()
+    }
     /// The size of the frames, if it is known before the first one.
     fn size(&self) -> Option<(u32, u32)> {
         None
     }
     /// Opens a screen that was lost again, though it may need a dialog.
     fn reopen(&mut self) {}
+}
+
+/// The screens of this desktop, for the overlay's picker. Through X11, which
+/// on Wayland is Xwayland where there is one. Empty where neither is there.
+pub fn list_screens() -> Vec<target::Monitor> {
+    #[cfg(target_os = "linux")]
+    if let Ok(screens) = x11::list_screens() {
+        return screens;
+    }
+    Vec::new()
+}
+
+/// The windows that can be captured one by one: on X11 only. On Wayland the
+/// portal lets the user pick, and Xwayland sees only some of them.
+pub fn list_windows() -> Vec<target::WindowInfo> {
+    #[cfg(target_os = "linux")]
+    if crate::session::current() == Some(crate::session::Session::X11)
+        && let Ok(windows) = x11::list_windows()
+    {
+        return windows;
+    }
+    Vec::new()
 }
 
 /// A source waited and no frame came. Not a failure: a screencast sends

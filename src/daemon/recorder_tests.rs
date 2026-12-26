@@ -1,6 +1,7 @@
 //! The recorder with a fake encoder and nothing real around it.
 
 use super::*;
+use crate::capture::target::{Capturing, View};
 use crate::config::AudioTrack;
 use crate::muxer::StreamParams;
 use crate::muxer::testing::{packet, params};
@@ -25,6 +26,8 @@ impl Log {
 /// Holds one frame back, like the hardware encoders do.
 struct FakeEncoders {
     log: Log,
+    /// The size of the encoded picture.
+    canvas: (u32, u32),
     held: Option<Packet>,
     keyframe: bool,
     error: Option<String>,
@@ -41,13 +44,19 @@ impl FakeEncoders {
 }
 
 impl Encoders for FakeEncoders {
-    fn video(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
-        let id = match frame {
-            Frame::Raw { data, .. } => data[0],
+    fn video(&mut self, frame: &Frame, view: &View, pts: i64) -> Result<Vec<Packet>, String> {
+        let (id, size) = match frame {
+            Frame::Raw { data, width, height, .. } => (data[0], (*width, *height)),
             #[cfg(target_os = "linux")]
             Frame::DmaBuf(_) => panic!("not a raw frame"),
         };
-        self.log.add(format!("picture {}", id));
+        use crate::capture::target::Rect;
+        if view.area == Rect::sized(size.0, size.1) && view.place == Rect::sized(self.canvas.0, self.canvas.1) {
+            self.log.add(format!("picture {}", id));
+        } else {
+            let place = view.place;
+            self.log.add(format!("picture {} at {},{} {}x{}", id, place.x, place.y, place.width, place.height));
+        }
         self.push(pts)
     }
 
@@ -142,7 +151,9 @@ impl Host for World {
         true
     }
 
-    fn notify(&mut self, _title: &str, _text: &str, _icon: ToastIcon) {}
+    fn notify(&mut self, _title: &str, text: &str, _icon: ToastIcon) {
+        self.log.add(format!("notify {}", text));
+    }
 
     fn rebind_hotkeys(&mut self, _config: &ScytheConfig) {
         self.log.add("rebind");
@@ -167,15 +178,20 @@ const CHUNK: usize = 960;
 
 impl Bench {
     fn new(config: ScytheConfig, world: World) -> Self {
+        Self::framed(config, world, Framing::new((1, 1), &Capturing::default()))
+    }
+
+    fn framed(config: ScytheConfig, world: World, framing: Framing) -> Self {
         let start = Instant::now();
         let log = world.log.clone();
-        let encoders = FakeEncoders { log: log.clone(), held: None, keyframe: false, error: world.encode_error.clone() };
+        let canvas = framing.canvas();
+        let encoders = FakeEncoders { log: log.clone(), canvas, held: None, keyframe: false, error: world.encode_error.clone() };
         let recorder = Recorder::new(
             config,
             Box::new(encoders),
             Box::new(world),
             Arc::new(DaemonState::new()),
-            (1, 1),
+            framing,
             start,
         )
         .unwrap();
@@ -426,11 +442,15 @@ fn test_frames_keep_the_configured_rate_and_are_all_new() {
 
 /// Applies a config. Returns whether the daemon goes on.
 fn reload(bench: &mut Bench, config: ScytheConfig) -> bool {
-    match bench.recorder.apply_config(config, None) {
+    reload_and_answer(bench, config, None)
+}
+
+fn reload_and_answer(bench: &mut Bench, config: ScytheConfig, reply: Option<Sender<Reply>>) -> bool {
+    match bench.recorder.apply_config(config, reply) {
         After::GoOn => true,
-        After::Replace(new) => {
+        After::Replace(new, reply) => {
             let now = bench.at(3000);
-            bench.recorder.replace_daemon(&new, &bench.inputs, now);
+            bench.recorder.replace_daemon(&new, reply, &bench.inputs, now);
             false
         }
     }
@@ -496,7 +516,65 @@ fn test_another_screen_size_takes_a_new_daemon() {
     let mut bench = Bench::new(no_replay(), World::default());
     let now = bench.at(1000);
     let wider = Frame::Raw { data: Arc::new(vec![0; 8]), width: 2, height: 1, stride: 8 };
-    assert!(matches!(bench.recorder.frame_arrived(wider, now), After::Replace(_)));
+    assert!(matches!(bench.recorder.frame_arrived(wider, now), After::Replace(_, None)));
+}
+
+fn sized(value: u8, width: u32, height: u32) -> Frame {
+    Frame::Raw { data: Arc::new(vec![value; (width * height * 4) as usize]), width, height, stride: width * 4 }
+}
+
+/// Resizing a captured window replaced the daemon, once for every step of
+/// the drag, and ended the recording each time.
+#[test]
+fn test_a_resized_window_goes_on_in_the_same_recording() {
+    let window = Capturing { resizes: true, ..Capturing::default() };
+    let mut bench = Bench::framed(no_replay(), World::default(), Framing::new((320, 160), &window));
+    let started = bench.ask(Command::StartRecording, 1000);
+    for (i, (width, height)) in [(320, 160), (160, 160), (640, 160), (320, 160)].into_iter().enumerate() {
+        let now = bench.at(1000 + i as u64 * 20);
+        assert!(matches!(bench.recorder.frame_arrived(sized(i as u8, width, height), now), After::GoOn), "{}x{} ended it", width, height);
+    }
+    assert_eq!(started.try_recv(), Ok(Ok(())));
+    let pictures: Vec<String> = bench.log.take().into_iter().filter(|entry| entry.starts_with("picture")).collect();
+    assert_eq!(pictures, ["picture 0", "picture 1 at 80,0 160x160", "picture 2 at 0,40 320x80", "picture 3"]);
+}
+
+/// A new target is captured by a new daemon. The recording is finished
+/// first, whoever asked hears once it is written, and the user is told.
+#[test]
+fn test_a_new_target_finishes_the_recording_and_says_so() {
+    let (mut bench, _) = recording(World::default());
+    bench.log.take();
+    let (reply, answer) = bounded(1);
+    let region = ScytheConfig { capture_target: "region".into(), capture_region: Some([0, 0, 800, 600]), ..no_replay() };
+    assert!(!reload_and_answer(&mut bench, region, Some(reply)));
+    assert_eq!(answer.try_recv(), Ok(Ok(())));
+    assert_eq!(bench.log.take(), ["finish", "wait for files", "notify Now capturing Region 800x600", "restart daemon"]);
+}
+
+#[test]
+fn test_a_new_target_with_replay_on_says_the_replay_starts_over() {
+    let mut bench = Bench::new(with_replay(), World::default());
+    bench.log.take();
+    let window = ScytheConfig { capture_target: "window".into(), ..with_replay() };
+    assert!(!reload(&mut bench, window));
+    assert_eq!(bench.log.take(), ["wait for files", "notify Now capturing a window; the replay starts over", "restart daemon"]);
+}
+
+/// Drawing a region while the screen is captured keeps it for later.
+#[test]
+fn test_settings_of_a_target_not_in_use_change_nothing() {
+    let mut bench = Bench::new(with_replay(), World::default());
+    for ms in (1000..1200).step_by(20) {
+        bench.frame(ms as u8, ms);
+    }
+    let buffered = bench.recorder.replay.content().len();
+    bench.log.take();
+    let drawn = ScytheConfig { capture_region: Some([0, 0, 640, 480]), capture_window: "0x3a00007".into(), ..with_replay() };
+    assert!(reload(&mut bench, drawn));
+    assert_eq!(bench.recorder.replay.content().len(), buffered);
+    let other_screen = ScytheConfig { capture_screen: "HDMI-1".into(), ..with_replay() };
+    assert!(!reload(&mut bench, other_screen), "another screen is not captured");
 }
 
 /// When the sound server restarted, everything recorded later was silent.

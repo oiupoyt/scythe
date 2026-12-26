@@ -1,5 +1,6 @@
 //! Choosing where frames come from, and the thread that fetches them.
 
+use crate::capture::target::Target;
 use crate::capture::{Frame, FrameSource, is_no_frame_yet};
 use super::state::{DaemonState, Failure, Retry};
 use crate::config::ScytheConfig;
@@ -23,7 +24,7 @@ const CAPTURE_PAUSED_POLL: Duration = Duration::from_millis(20);
 pub(super) async fn open_source(config: &ScytheConfig, state: &DaemonState) -> Result<Box<dyn FrameSource>, Failure> {
     if std::env::args().any(|arg| arg == "--mock") {
         println!("Initializing MOCK capture...");
-        return Ok(Box::new(crate::capture::mock::MockCapture::new()));
+        return Ok(Box::new(crate::capture::mock::MockCapture::for_target(&Target::from_config(config))));
     }
     open_screen(config, state).await
 }
@@ -49,7 +50,7 @@ async fn open_screen(config: &ScytheConfig, state: &DaemonState) -> Result<Box<d
     println!("Session: {:?}", session);
     match session {
         Some(Session::Wayland) => open_wayland(config, state).await,
-        Some(Session::X11) => match crate::capture::x11::X11Capture::new() {
+        Some(Session::X11) => match crate::capture::x11::X11Capture::open(Target::from_config(config), config.fps, config.show_cursor) {
             Ok(capture) => Ok(Box::new(capture)),
             Err(e) => Err(Failure { why: format!("cannot capture the X11 screen: {}", e), retry: Retry::Soon }),
         },
@@ -75,8 +76,17 @@ async fn open_wayland(config: &ScytheConfig, state: &DaemonState) -> Result<Box<
         // Hyprland's part of the portal does not always start by itself.
         let _ = std::process::Command::new("systemctl").args(["--user", "start", "xdg-desktop-portal-hyprland"]).status();
     }
-    let request = PortalRequest { cursor: config.show_cursor, source: PortalSource::Monitor, screen: String::new() };
-    WaylandCapture::open(request, || state.set_problem(Some("choose what to record in the screen share dialog".into()))).await.map(|capture| Box::new(capture) as _).map_err(|e| Failure {
+    let target = Target::from_config(config);
+    // A window is picked in the portal's dialog. A region is cut from the
+    // screen picked there.
+    let source = if matches!(target, Target::Window { .. }) { PortalSource::Window } else { PortalSource::Monitor };
+    let request = PortalRequest { cursor: config.show_cursor, source, screen: config.capture_screen.trim().to_string() };
+    let opened = WaylandCapture::open(request, || state.set_problem(Some("choose what to record in the screen share dialog".into()))).await;
+    let opened = opened.map(|capture| match target {
+        Target::Region(region) => capture.crop_to(region),
+        _ => capture,
+    });
+    opened.map(|capture| Box::new(capture) as _).map_err(|e| Failure {
         why: e.to_string(),
         retry: if matches!(e, ShareError::NotReady(_)) { Retry::Soon } else { Retry::WhenAsked },
     })

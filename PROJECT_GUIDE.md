@@ -161,6 +161,9 @@ Pixels are BGRA. `DmaBuf` owns a duplicate of PipeWire's file descriptor, so the
    - Opens the screencast again when it ends, waiting longer after every try until a frame arrives.
 2. **X11 ([`src/capture/x11.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/x11.rs))**:
    - Uses MIT-SHM (`xcb::shm`) for direct shared-memory frame transfer from the X server.
+   - One screen through RandR, not the whole root; a region is read from the root directly. Follows mode changes.
+   - A window through XComposite, so it shows while covered; it follows moves, picks up a new size once the resize has settled for 150 ms, and says when it closes.
+   - Frames at the configured rate. The cursor is drawn from XFixes when `show_cursor` is on.
 3. **Windows ([`src/capture/windows.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/windows.rs))**:
    - Uses the DirectX Graphics Infrastructure (DXGI) Desktop Duplication API (`IDXGIOutputDuplication`).
    - Iterates through all display adapters and outputs to probe and select the active desktop.
@@ -169,6 +172,19 @@ Pixels are BGRA. `DmaBuf` owns a duplicate of PipeWire's file descriptor, so the
    - Ensures fallback / idle frames generate opaque black (`[0, 0, 0, 255]`) to prevent uninitialized green chroma artifacts.
 4. **Mock Capture ([`src/capture/mock.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/capture/mock.rs))**:
    - Generates simulated 1080p frames for headless unit tests and CI runners where no display server is attached.
+   - Follows `capture_target`: a region is cropped as on Wayland, and a window changes size every two seconds.
+
+### What is captured
+
+[`src/capture/target.rs`](src/capture/target.rs) turns `capture_target`, `capture_screen`, `capture_region` and `capture_window` into a `Target`. Each source says what it shows (`FrameSource::capturing`): a label for `DaemonStatus.capturing`, a crop, or that its frames change size. From that and the first frame the daemon builds a `Framing`: the size the encoder is opened at, and for every frame a `View`, the part of the frame to read and where it goes on that canvas.
+
+- **Screen**: the whole frame, less an odd last row or column.
+- **Region**: on Wayland a crop of the screen the portal shares, mapped through the position and size the portal gives (scaled desktops included). On X11 only the region is read. The part outside the screen is left out, and the label says so.
+- **Window**: a fixed canvas, the window's size when capture starts, or the screen's when the window is under half of it. Later sizes are scaled to fit and letterboxed, so a resize neither restarts the daemon nor changes the resolution of the file.
+- Every canvas is scaled to between 160 and 4096 pixels a side, sizes all hardware encoders take.
+- Cropping and scaling run on the GPU (`crop` and `scale_vaapi` in one filter graph) where it can, else in swscale. The bars of a letterboxed picture are painted on the CPU: `pad_vaapi` left them green on radeonsi.
+- A frame of another size from a screen or region means its mode changed, and the daemon restarts. So does a change of target: a running recording is finished first, the reload's reply waits for it, and a toast names the new target.
+- `capture::list_screens()` and `capture::list_windows()` feed the overlay's pickers (X11 or Xwayland; on Wayland the portal picks the window).
 
 ---
 
@@ -378,6 +394,8 @@ bash install.sh
 # your own config and daemon (needs a GPU, so it runs locally, not in CI)
 bash tests/e2e_mock.sh path/to/scythe
 ```
+
+`tests/e2e_targets.sh` records a region of the mock's colour bars, on the GPU and on the CPU, and compares the pixels with the bars that should be there; then a mock window that changes size. `tests/x11_targets.sh`, run inside a headless Wayland session such as `kwin_wayland --virtual`, starts its own rootful Xwayland and checks screen, region, window (covered, moved, resized, closed) and cursor capture by their pixels.
 
 `tests/e2e_mock.sh` never touches a running daemon. It starts the binary it is given with a private `HOME` and `XDG_RUNTIME_DIR`, so the test daemon has its own socket, lock and config, and checks afterwards that the real config file is unchanged. It records, saves a replay, reloads with a new bitrate and sends SIGTERM during a recording, and checks each file with `ffprobe` (length, keyframe first, no decode errors, and audio within 250 ms of video when a sound server is reachable).
 

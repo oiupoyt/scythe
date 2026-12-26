@@ -1,6 +1,7 @@
 //! What the recorder is doing, for whoever asks over IPC.
 
 use crate::capture::audio::AudioLevels;
+use crate::capture::target::Label;
 use crate::config::ScytheConfig;
 use crate::ipc::DaemonStatus;
 use crossbeam_channel::{Receiver, Sender, bounded};
@@ -101,6 +102,8 @@ pub(super) struct DaemonState {
     pub(super) replay_seconds: AtomicU32,
     pub(super) audio_muted: AtomicBool,
     pub(super) audio_levels: Arc<AudioLevels>,
+    /// What is captured, kept up to date by the capture source.
+    pub(super) capturing: Mutex<Label>,
     problem: Mutex<Option<String>>,
     /// A changed setting is reason enough to try again.
     settings_help: AtomicBool,
@@ -123,6 +126,14 @@ impl DaemonState {
             settings_help: AtomicBool::new(false),
             try_again: bounded(1),
             reopen: AtomicBool::new(false),
+            capturing: Mutex::new(Label::default()),
+        }
+    }
+
+    /// Shows what this source captures in the status from now on.
+    pub(super) fn set_capturing(&self, label: Label) {
+        if let Ok(mut shown) = self.capturing.lock() {
+            *shown = label;
         }
     }
 
@@ -198,6 +209,7 @@ impl DaemonState {
             system_level_peak: self.audio_levels.get_system_peak(),
             is_streaming: streaming.is_some(),
             streaming_duration_sec: streaming.unwrap_or(0),
+            capturing: self.capturing.lock().map(|label| label.get()).unwrap_or_default(),
             is_paused: self.recording.is_paused(),
             replay_buffered_sec: self.replay_seconds.load(Ordering::Relaxed),
             problem: self.problem(),

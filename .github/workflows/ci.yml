@@ -38,6 +38,7 @@ jobs:
             libavcodec-dev libavformat-dev libavutil-dev \
             libswresample-dev libswscale-dev libavfilter-dev libavdevice-dev \
             libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev \
+            libxcb-randr0-dev libxcb-composite0-dev libxcb-render0-dev \
             libasound2-dev libwayland-dev libxkbcommon-dev \
             mesa-vulkan-drivers libvulkan1 \
             ffmpeg xvfb dbus python3-dbus python3-gi

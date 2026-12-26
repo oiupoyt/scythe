@@ -5,6 +5,7 @@ use super::memory::MemoryEncoder;
 use super::vaapi::VaapiEncoder;
 use super::{Maker, VideoCodec, VideoOptions};
 use crate::capture::Frame;
+use crate::capture::target::View;
 use crate::ring::Packet;
 use ffmpeg_next::ffi::AVCodecContext;
 use std::ffi::CStr;
@@ -55,7 +56,8 @@ fn candidates(codec: VideoCodec, only: Option<&str>) -> Vec<Candidate> {
 
 pub enum VideoEncoder {
     #[cfg(target_os = "linux")]
-    Vaapi(VaapiEncoder),
+    // Boxed: it holds far more than the other.
+    Vaapi(Box<VaapiEncoder>),
     Memory(MemoryEncoder),
 }
 
@@ -67,7 +69,7 @@ impl VideoEncoder {
         for (name, maker) in candidates(options.codec, only.as_deref()) {
             let opened = match maker {
                 #[cfg(target_os = "linux")]
-                Maker::Vaapi => VaapiEncoder::open(name, &options).map(Self::Vaapi),
+                Maker::Vaapi => VaapiEncoder::open(name, &options).map(|encoder| Self::Vaapi(Box::new(encoder))),
                 _ => MemoryEncoder::open(name, maker, &options).map(Self::Memory),
             };
             let name = name.to_string_lossy();
@@ -104,11 +106,11 @@ impl VideoEncoder {
         }
     }
 
-    pub fn encode_frame(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
+    pub fn encode_frame(&mut self, frame: &Frame, view: &View, pts: i64) -> Result<Vec<Packet>, String> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Vaapi(encoder) => encoder.encode_frame(frame, pts),
-            Self::Memory(encoder) => encoder.encode_frame(frame, pts),
+            Self::Vaapi(encoder) => encoder.encode_frame(frame, view, pts),
+            Self::Memory(encoder) => encoder.encode_frame(frame, view, pts),
         }
     }
 
