@@ -336,9 +336,14 @@ fn copy_streams(from: &str, to: &str, format: Option<&CStr>, part: Option<Part>)
     let input = Input::open(from)?;
     let is_picture = |stream: *mut AVStream| unsafe { (*(*stream).codecpar).codec_type == AVMediaType::AVMEDIA_TYPE_VIDEO };
     let picture = input.streams().iter().position(|stream| is_picture(*stream));
-    let begins = match unsafe { (*input.0).start_time } {
-        AV_NOPTS_VALUE => 0,
-        begins => begins,
+    // Players count from the first picture. The sound can begin a moment
+    // before it.
+    let begins = unsafe {
+        let (time, time_base) = match picture {
+            Some(index) => ((*input.streams()[index]).start_time, (*input.streams()[index]).time_base),
+            None => ((*input.0).start_time, AVRational { num: 1, den: 1_000_000 }),
+        };
+        if time == AV_NOPTS_VALUE { 0 } else { micros(time, time_base) }
     };
     // Where the copy begins, once it is known.
     let mut from_here = None;

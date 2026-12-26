@@ -231,7 +231,7 @@ mod tests {
         let tracks = crate::muxer::testing::track_names(copy.to_str().unwrap());
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(length.is_some_and(|seconds| (0.9..1.2).contains(&seconds)), "{:?}", length);
-        assert_eq!([first.unwrap(), last.unwrap()].each_ref().map(middle), [[false, true, false]; 2]);
+        assert_eq!([first.unwrap(), last.unwrap()].each_ref().map(middle), [[false, true, false]; 2], "other pictures than the green ones");
         assert_eq!(tracks, ["Game", "Voice"]);
     }
 
