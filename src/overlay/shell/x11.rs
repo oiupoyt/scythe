@@ -535,8 +535,12 @@ impl X {
                 // Freed once both sides let go, even if this process dies.
                 libc::shmctl(segment.shmid, libc::IPC_RMID, null_mut());
                 if ERRORS.load(Ordering::Relaxed) == errors {
+                    let asked = Instant::now();
                     if (shared.XShmGetImage)(display, self.root, image, place.x, place.y, !0) != 0 {
+                        let copied = ms(asked);
+                        let converting = Instant::now();
                         pixels = Self::read_image(&*image, place);
+                        debug(format_args!("x11: the server copied the desktop in {:.1} ms, turned into pixels in {:.1} ms", copied, ms(converting)));
                     }
                     (shared.XShmDetach)(display, &mut segment);
                     (xlib.XSync)(display, xlib::False);
