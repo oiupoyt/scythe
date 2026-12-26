@@ -95,6 +95,8 @@ expect "the choice is remembered" "grep -q 'select persist=2 token=token-' $R/po
 
 scene tty
 portal wait
+python3 -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(60)' "$R/run/wayland-1" & PIDS+=($!)
+wait_for "[ -S $R/run/wayland-1 ]"
 daemon XDG_SESSION_TYPE=tty WAYLAND_DISPLAY="$R/run/wayland-1" DISPLAY=:987
 expect "a compositor started from a tty is Wayland" "wait_for '[ \$(starts) -ge 1 ]'"
 

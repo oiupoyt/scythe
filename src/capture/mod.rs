@@ -1,6 +1,8 @@
 //! Where frames and sound come from.
 
 #[cfg(target_os = "linux")]
+mod share_token;
+#[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
 pub mod wayland_stream;
@@ -56,6 +58,12 @@ pub trait FrameSource: Send {
     /// that capture only when asked need nothing: not calling next_frame
     /// is enough.
     fn set_active(&mut self, _active: bool) {}
+    /// The size of the frames, if it is known before the first one.
+    fn size(&self) -> Option<(u32, u32)> {
+        None
+    }
+    /// Opens a screen that was lost again, though it may need a dialog.
+    fn reopen(&mut self) {}
 }
 
 /// A source waited and no frame came. Not a failure: a screencast sends

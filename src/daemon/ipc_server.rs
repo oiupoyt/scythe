@@ -132,7 +132,7 @@ impl IpcServer {
                 show_overlay();
                 Ok(())
             }
-            Command::StopDaemon => shut_down(&self.shutdown, "StopDaemon requested"),
+            Command::StopDaemon => shut_down(&self.state, &self.shutdown, "StopDaemon requested"),
             command => self.ask_recorder(command),
         }
     }
@@ -148,6 +148,7 @@ impl IpcServer {
 
     fn ask_recorder(&self, command: Command) -> Reply {
         let deadline = Instant::now() + START_LIMIT;
+        let mut tried = false;
         loop {
             match self.state.phase() {
                 Phase::Ready => break,
@@ -159,9 +160,25 @@ impl IpcServer {
                 }
                 // Left to wait, a recording would start whenever the dialog
                 // is answered.
-                Phase::Starting if Instant::now() >= deadline => return Err("the recorder is still starting".to_string()),
+                Phase::Starting if Instant::now() >= deadline => {
+                    return Err(self.state.problem().unwrap_or_else(|| "the recorder is still starting".to_string()));
+                }
                 Phase::Starting => std::thread::sleep(Duration::from_millis(50)),
+                Phase::Failed if command == Command::ReloadConfig => {
+                    if self.state.settings_help() {
+                        self.state.try_again();
+                    }
+                    return Ok(());
+                }
+                Phase::Failed if starts_something(&command) && !tried => {
+                    tried = true;
+                    self.state.try_again();
+                }
+                Phase::Failed => return Err(self.state.problem().unwrap_or_else(|| "the recorder could not start".to_string())),
             }
+        }
+        if starts_something(&command) && self.state.problem().is_some() {
+            self.state.ask_to_reopen();
         }
         let stopped = || "the recorder has stopped".to_string();
         let (reply, answer) = bounded(1);
@@ -174,6 +191,12 @@ impl IpcServer {
     }
 }
 
+/// Commands that show the user wants the screen recorded. Anything else is no
+/// reason to open a share dialog again.
+fn starts_something(command: &Command) -> bool {
+    matches!(command, Command::StartRecording | Command::ToggleRecording | Command::StartStreaming | Command::ToggleStreaming)
+}
+
 /// Opens the overlay without closing one that is open.
 fn show_overlay() {
     if crate::pidfile::other_owner(&crate::ipc::get_overlay_pid_path()).is_none() {
@@ -183,6 +206,7 @@ fn show_overlay() {
 
 #[cfg(test)]
 mod tests {
+    use super::super::state::{Failure, Retry};
     use super::*;
 
     fn server() -> (IpcServer, crossbeam_channel::Receiver<Request>) {
@@ -207,6 +231,44 @@ mod tests {
         server.state.set_phase(Phase::Ready);
         std::thread::spawn(move || drop(requests.recv()));
         assert!(server.ask_recorder(Command::StartRecording).is_err());
+    }
+
+    fn failed(retry: Retry) -> (IpcServer, crossbeam_channel::Receiver<Request>) {
+        let (server, requests) = server();
+        server.state.fail(&Failure { why: "the dialog was closed".into(), retry });
+        (server, requests)
+    }
+
+    /// The daemon used to exit instead, and the user was told that the
+    /// recorder is not running.
+    #[test]
+    fn test_a_daemon_that_cannot_record_says_why() {
+        let (server, requests) = failed(Retry::WhenAsked);
+        assert_eq!(server.state.status().problem.as_deref(), Some("the dialog was closed"));
+        assert_eq!(server.ask_recorder(Command::SaveReplay), Err("the dialog was closed".to_string()));
+        assert_eq!(server.state.phase(), Phase::Failed, "saving a replay opened the dialog again");
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn test_a_recording_has_it_try_again_once() {
+        let (server, _requests) = failed(Retry::WhenAsked);
+        let state = Arc::clone(&server.state);
+        let tries = std::thread::spawn(move || {
+            state.wait_to_try_again(None);
+            state.fail(&Failure { why: "closed again".into(), retry: Retry::WhenAsked });
+        });
+        assert_eq!(server.ask_recorder(Command::StartRecording), Err("closed again".to_string()));
+        tries.join().unwrap();
+    }
+
+    #[test]
+    fn test_settings_only_help_where_they_matter() {
+        for (retry, phase) in [(Retry::WhenAsked, Phase::Failed), (Retry::WhenChanged, Phase::Starting)] {
+            let (server, _requests) = failed(retry);
+            assert_eq!(server.ask_recorder(Command::ReloadConfig), Ok(()));
+            assert_eq!(server.state.phase(), phase, "{:?}", retry);
+        }
     }
 
     /// The overlay saves settings while the share dialog is still open.

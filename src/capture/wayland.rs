@@ -1,10 +1,13 @@
 //! Capturing a Wayland screen through the ScreenCast portal.
 
 use crate::capture::wayland_stream::PipeWireStream;
-use crate::capture::{Error, Frame, FrameSource, NoFrameYet};
+use crate::capture::{Error, Frame, FrameSource, NoFrameYet, share_token};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
 use ashpd::desktop::PersistMode;
 use crossbeam_channel::RecvTimeoutError;
+use futures_util::StreamExt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long to wait before a lost screencast is opened again. Doubles with
@@ -21,8 +24,6 @@ pub struct PortalRequest {
     /// The output named in the config. The portal cannot be told which one to
     /// share; this only tells restore tokens apart.
     pub screen: String,
-    /// Lets the portal skip its picker and share what it shared last time.
-    pub restore_token: Option<String>,
 }
 
 /// What the user picks in the portal's dialog.
@@ -55,88 +56,159 @@ pub struct PortalGeometry {
     pub height: i32,
 }
 
+/// Why the screen is not shared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareError {
+    /// The portal is missing or not up yet. No dialog was opened.
+    NotReady(String),
+    /// The user or the desktop said no. Another try opens another dialog.
+    Declined(String),
+}
+
+impl std::fmt::Display for ShareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NotReady(why) | Self::Declined(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl std::error::Error for ShareError {}
+
+fn not_ready(e: ashpd::Error) -> ShareError {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let detail = e.to_string();
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // This is tried every few seconds.
+    if *last != detail {
+        eprintln!("The ScreenCast portal does not answer: {}", detail);
+        *last = detail;
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    ShareError::NotReady(format!("sharing the screen on Wayland needs xdg-desktop-portal and {}, and they do not answer", backend(&desktop)))
+}
+
+/// The package that shares the screen on a desktop.
+fn backend(desktop: &str) -> &'static str {
+    let desktop = desktop.to_lowercase();
+    let is = |names: &[&str]| names.iter().any(|name| desktop.contains(name));
+    if is(&["hyprland"]) {
+        "xdg-desktop-portal-hyprland"
+    } else if is(&["kde", "plasma"]) {
+        "xdg-desktop-portal-kde"
+    } else if is(&["gnome", "niri"]) {
+        "xdg-desktop-portal-gnome"
+    } else if is(&["cosmic"]) {
+        "xdg-desktop-portal-cosmic"
+    } else if is(&["sway", "wlroots", "river", "wayfire", "labwc"]) {
+        "xdg-desktop-portal-wlr"
+    } else {
+        "the portal of your desktop"
+    }
+}
+
+fn declined(e: ashpd::Error) -> ShareError {
+    use ashpd::desktop::ResponseError;
+    ShareError::Declined(match e {
+        ashpd::Error::Response(ResponseError::Cancelled) => "the screen share was cancelled. Start a recording to choose a screen".into(),
+        e => format!("the desktop did not share the screen: {}", e),
+    })
+}
+
+/// Notices when the desktop ends the share, as its "stop sharing" button does.
+struct Closed {
+    seen: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Closed {
+    fn watch(session: ashpd::desktop::Session<Screencast>) -> Self {
+        let seen = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&seen);
+        let task = tokio::spawn(async move {
+            if let Ok(closed) = session.receive_closed().await {
+                let mut closed = std::pin::pin!(closed);
+                if closed.next().await.is_some() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+        Self { seen, task }
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Whether an ended share means that the user ended it. The others also end
+/// it when a screen is unplugged, and have no such button.
+fn has_stop_button(desktop: &str) -> bool {
+    let desktop = desktop.to_lowercase();
+    desktop.contains("gnome") || desktop.contains("kde")
+}
+
 pub struct WaylandCapture {
     _proxy: Screencast,
-    _session: ashpd::desktop::Session<Screencast>,
+    closed: Closed,
     stream: PipeWireStream,
     request: PortalRequest,
-    restore_token: Option<String>,
     geometry: Option<PortalGeometry>,
+    /// Where the portal's connection lives.
+    runtime: tokio::runtime::Handle,
     retry_at: Instant,
     retry_after: Duration,
+    /// Set when only the user can bring the screen back: why it is gone.
+    ended: Option<String>,
 }
 
 impl WaylandCapture {
-    pub async fn open(request: PortalRequest) -> Result<Self, Error> {
-        let proxy = Screencast::new().await.map_err(|e| {
-            format!(
-                "Failed to initialize XDG ScreenCast portal ({:?}).\n\
-                 Ensure xdg-desktop-portal and your compositor's backend are installed and running:\n\
-                 - Hyprland: xdg-desktop-portal-hyprland\n\
-                 - Sway / wlroots: xdg-desktop-portal-wlr\n\
-                 - GNOME: xdg-desktop-portal-gnome\n\
-                 - KDE Plasma: xdg-desktop-portal-kde",
-                e
-            )
-        })?;
+    /// Asks the portal for a screen. `asking` is called when that may open a
+    /// dialog.
+    pub async fn open(request: PortalRequest, asking: impl FnOnce()) -> Result<Self, ShareError> {
+        let proxy = Screencast::new().await.map_err(not_ready)?;
+        let session = proxy.create_session(Default::default()).await.map_err(not_ready)?;
 
-        let session = proxy.create_session(Default::default()).await.map_err(|e| {
-            format!("Failed to create ScreenCast portal session: {:?}", e)
-        })?;
-
-        let cursor_mode = if request.cursor {
-            CursorMode::Embedded
-        } else {
-            CursorMode::Hidden
-        };
+        let cursor_mode = if request.cursor { CursorMode::Embedded } else { CursorMode::Hidden };
         let source = match request.source {
             PortalSource::Monitor => SourceType::Monitor,
             PortalSource::Window => SourceType::Window,
         };
-
+        let token = share_token::load(&request.key());
         let select_opts = ashpd::desktop::screencast::SelectSourcesOptions::default()
             .set_multiple(false)
             .set_cursor_mode(cursor_mode)
             .set_sources(ashpd::enumflags2::BitFlags::from_flag(source))
-            .set_persist_mode(PersistMode::DoNot);
+            .set_restore_token(token.as_deref())
+            .set_persist_mode(PersistMode::ExplicitlyRevoked);
+        proxy.select_sources(&session, select_opts).await.map_err(not_ready)?.response().map_err(declined)?;
 
-        proxy.select_sources(&session, select_opts).await.map_err(|e| {
-            format!("Failed to select ScreenCast sources: {:?}", e)
-        })?;
+        asking();
+        let response = proxy.start(&session, None, Default::default()).await.map_err(declined)?.response().map_err(declined)?;
+        share_token::save(&request.key(), response.restore_token());
 
-        let response = proxy.start(&session, None, Default::default()).await
-            .map_err(|e| format!("Failed to start ScreenCast session: {:?}", e))?
-            .response()
-            .map_err(|e| format!("Failed to get ScreenCast response: {:?}", e))?;
-
-        let restore_token = response.restore_token().map(str::to_string);
-        let stream = response.streams().first().ok_or("No ScreenCast streams returned by portal")?;
+        let broken = |e: String| ShareError::Declined(format!("the desktop shared the screen, but it cannot be received: {}", e));
+        let stream = response.streams().first().ok_or_else(|| broken("there is no stream".into()))?;
         let node_id = stream.pipe_wire_node_id();
         let geometry = match (stream.position(), stream.size()) {
             (Some((x, y)), Some((width, height))) => Some(PortalGeometry { x, y, width, height }),
             _ => None,
         };
-
-        let fd = proxy.open_pipe_wire_remote(&session, Default::default()).await
-            .map_err(|e| format!("Failed to open PipeWire remote descriptor: {:?}", e))?;
-
-        let stream = PipeWireStream::new(node_id, fd)?;
+        let fd = proxy.open_pipe_wire_remote(&session, Default::default()).await.map_err(|e| broken(e.to_string()))?;
+        let stream = PipeWireStream::new(node_id, fd).map_err(|e| broken(e.to_string()))?;
 
         Ok(Self {
             _proxy: proxy,
-            _session: session,
+            closed: Closed::watch(session),
             stream,
             request,
-            restore_token,
             geometry,
+            runtime: tokio::runtime::Handle::current(),
             retry_at: Instant::now(),
             retry_after: FIRST_RETRY,
+            ended: None,
         })
-    }
-
-    /// The token the portal handed back, for the next time.
-    pub fn restore_token(&self) -> Option<&str> {
-        self.restore_token.as_deref()
     }
 
     /// Where the shared monitor lies on the desktop, in the portal's units.
@@ -146,42 +218,39 @@ impl WaylandCapture {
 
     /// Opens the screencast again after it ended. Returns whether it runs.
     fn reconnect(&mut self) -> bool {
-        if Instant::now() < self.retry_at {
+        if self.ended.is_some() || Instant::now() < self.retry_at || crate::session::current().is_none() {
+            return false;
+        }
+        // PipeWire can be faster to tell than the portal.
+        std::thread::sleep(Duration::from_millis(300));
+        if self.closed.seen.load(Ordering::SeqCst) && has_stop_button(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
+            self.ended = Some("the screen share was stopped. Start a recording to share again".into());
             return false;
         }
         eprintln!("The Wayland screencast ended; opening it again...");
-        let request = self.request.clone();
+        let (request, runtime) = (self.request.clone(), self.runtime.clone());
         // On a thread of its own, so block_on never meets a Tokio runtime.
-        let opened = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-            runtime.block_on(Self::open(request))
-        })
-        .join();
-        match opened {
+        let opened = std::thread::spawn(move || runtime.block_on(Self::open(request, || {}))).join();
+        let retry_after = self.retry_after;
+        let opened = match opened {
             Ok(Ok(capture)) => {
                 eprintln!("The screencast is open again.");
-                self._proxy = capture._proxy;
-                self._session = capture._session;
-                self.stream = capture.stream;
-                self.restore_token = capture.restore_token;
-                self.geometry = capture.geometry;
-                // It may end at once again.
-                self.wait_longer();
+                *self = capture;
                 true
             }
-            failed => {
-                if let Ok(Err(e)) = failed {
-                    eprintln!("Could not open the screencast: {}", e);
+            Ok(Err(e)) => {
+                eprintln!("Could not open the screencast: {}", e);
+                if matches!(e, ShareError::Declined(_)) {
+                    self.ended = Some(e.to_string());
                 }
-                self.wait_longer();
                 false
             }
-        }
-    }
-
-    fn wait_longer(&mut self) {
-        self.retry_at = Instant::now() + self.retry_after;
-        self.retry_after = (self.retry_after * 2).min(LONGEST_RETRY);
+            Err(_) => false,
+        };
+        // Even one that opened may end at once again.
+        self.retry_at = Instant::now() + retry_after;
+        self.retry_after = (retry_after * 2).min(LONGEST_RETRY);
+        opened
     }
 }
 
@@ -203,6 +272,15 @@ impl FrameSource for WaylandCapture {
         self.stream.set_active(active);
     }
 
+    fn size(&self) -> Option<(u32, u32)> {
+        self.stream.size()
+    }
+
+    fn reopen(&mut self) {
+        self.ended = None;
+        self.retry_at = Instant::now();
+    }
+
     fn next_frame(&mut self) -> Result<Frame, Error> {
         self.next_frame_timeout(Duration::from_secs(1))
     }
@@ -212,7 +290,10 @@ impl FrameSource for WaylandCapture {
         if received.is_ok() {
             self.retry_after = FIRST_RETRY;
         }
-        outcome(received, || self.reconnect())
+        outcome(received, || self.reconnect()).map_err(|e| match &self.ended {
+            Some(why) if !crate::capture::is_no_frame_yet(e.as_ref()) => why.clone().into(),
+            _ => e,
+        })
     }
 }
 
@@ -231,5 +312,11 @@ mod tests {
         assert!(is_no_frame_yet(back.unwrap_err().as_ref()), "a screencast that is back counts as an error");
         let gone = outcome(Err(RecvTimeoutError::Disconnected), || false);
         assert!(!is_no_frame_yet(gone.unwrap_err().as_ref()), "nobody is told that the screencast is gone");
+    }
+
+    #[test]
+    fn test_only_a_stop_button_ends_a_share_for_good() {
+        assert!(has_stop_button("ubuntu:GNOME") && has_stop_button("KDE"));
+        assert!(!has_stop_button("Hyprland") && !has_stop_button("sway"));
     }
 }
