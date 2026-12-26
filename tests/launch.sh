@@ -123,6 +123,7 @@ size_of() { ffprobe -v error -show_entries stream=codec_name,width,height -of cs
 
 scene picture
 daemon -- --mock
+wait_for '[ "$(problem)" = None ]'
 client XDG_SESSION_TYPE=wayland -- --screenshot
 expect "a screenshot comes from the recorder's own capture" "size_of | grep -qx png,1920,1080"
 rm -rf "$R/home/Pictures"
