@@ -2,6 +2,7 @@
 //! without touching its config file.
 
 use crate::config::ScytheConfig;
+#[cfg(unix)]
 use crate::hotkey::HotkeyAction;
 #[cfg(unix)]
 use std::env;

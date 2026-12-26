@@ -2,10 +2,8 @@
 //! without a sound server.
 
 use super::convert::{ResampleState, convert_to_stereo_48k};
-use super::levels::AudioLevels;
-use super::{Error, Source};
+use super::{Error, Sink};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use crossbeam_channel::Sender;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -42,6 +40,15 @@ pub(super) fn microphone(wanted: Option<&str>) -> Result<cpal::Device, Error> {
         .ok_or_else(|| "there is no microphone".into())
 }
 
+/// The names of the devices that record.
+pub(super) fn names() -> Vec<String> {
+    inputs().map(|device| name(&device)).collect()
+}
+
+pub(super) fn named(wanted: &str) -> Result<cpal::Device, Error> {
+    inputs().find(|device| name(device) == wanted).ok_or_else(|| "there is no such device".into())
+}
+
 /// A device being recorded. Ends when dropped.
 pub(super) struct Recording {
     _stream: cpal::Stream,
@@ -55,29 +62,25 @@ impl Recording {
     }
 }
 
-pub(super) fn start(device: &cpal::Device, source: Source, gain: f32, levels: Arc<AudioLevels>, out: Sender<Vec<f32>>) -> Result<Recording, Error> {
+pub(super) fn start(device: &cpal::Device, sink: Sink) -> Result<Recording, Error> {
     let ended = Arc::new(AtomicBool::new(false));
     let config = device.default_input_config().or_else(|_| device.default_output_config())?;
     let stream = match config.sample_format() {
-        cpal::SampleFormat::F32 => open(device, config, |sample: f32| sample, source, gain, levels, out, ended.clone())?,
-        cpal::SampleFormat::I16 => open(device, config, |sample: i16| sample as f32 / 32_768.0, source, gain, levels, out, ended.clone())?,
-        cpal::SampleFormat::I32 => open(device, config, |sample: i32| sample as f32 / 2_147_483_648.0, source, gain, levels, out, ended.clone())?,
-        cpal::SampleFormat::U16 => open(device, config, |sample: u16| (sample as f32 - 32_768.0) / 32_768.0, source, gain, levels, out, ended.clone())?,
+        cpal::SampleFormat::F32 => open(device, config, |sample: f32| sample, sink, ended.clone())?,
+        cpal::SampleFormat::I16 => open(device, config, |sample: i16| sample as f32 / 32_768.0, sink, ended.clone())?,
+        cpal::SampleFormat::I32 => open(device, config, |sample: i32| sample as f32 / 2_147_483_648.0, sink, ended.clone())?,
+        cpal::SampleFormat::U16 => open(device, config, |sample: u16| (sample as f32 - 32_768.0) / 32_768.0, sink, ended.clone())?,
         other => return Err(format!("sound in {} samples is not supported", other).into()),
     };
     stream.play()?;
     Ok(Recording { _stream: stream, ended })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn open<T: cpal::SizedSample + 'static>(
     device: &cpal::Device,
     config: cpal::SupportedStreamConfig,
     to_f32: fn(T) -> f32,
-    source: Source,
-    gain: f32,
-    levels: Arc<AudioLevels>,
-    out: Sender<Vec<f32>>,
+    sink: Sink,
     ended: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, Error> {
     let (channels, rate) = (config.channels(), config.sample_rate());
@@ -86,9 +89,9 @@ fn open<T: cpal::SizedSample + 'static>(
         config.into(),
         move |samples: &[T], _: &cpal::InputCallbackInfo| {
             let samples: Vec<f32> = samples.iter().map(|sample| to_f32(*sample)).collect();
-            let samples = convert_to_stereo_48k(&samples, channels, rate, gain, &mut resampling);
-            levels.update(source, &samples);
-            let _ = out.try_send(samples);
+            let samples = convert_to_stereo_48k(&samples, channels, rate, sink.volume, &mut resampling);
+            sink.levels.update(sink.meter, &samples);
+            sink.out.offer(samples);
         },
         move |e: cpal::Error| {
             eprintln!("Audio stream error: {}", e);

@@ -4,7 +4,8 @@
 use super::recorder::answer;
 use super::replay::SaveJob;
 use super::state::DaemonState;
-use crate::capture::audio::{AudioCapture, AudioOptions};
+use super::unfinished::Note;
+use crate::capture::audio::{AudioCapture, AudioOptions, Chunk};
 use crate::config::ScytheConfig;
 use crate::ipc::{Reply, ToastIcon};
 use crate::muxer::{Muxer, StreamParams};
@@ -20,13 +21,23 @@ pub(super) trait PacketSink: Send {
     fn finish(&mut self) -> Result<(), String>;
 }
 
-impl PacketSink for Muxer {
+/// A recording, noted down until it is finished.
+struct RecordingFile {
+    file: Muxer,
+    note: Option<Note>,
+}
+
+impl PacketSink for RecordingFile {
     fn write(&mut self, packet: &Packet) -> Result<(), String> {
-        self.write_packet(packet)
+        self.file.write_packet(packet)
     }
 
     fn finish(&mut self) -> Result<(), String> {
-        self.finalize()
+        self.file.finalize()?;
+        if let Some(note) = self.note.take() {
+            note.remove();
+        }
+        Ok(())
     }
 }
 
@@ -41,11 +52,13 @@ pub(super) trait Host {
     fn wait_for_files(&mut self);
     /// Tells the capture thread whether anything uses frames.
     fn set_capture_wanted(&mut self, wanted: bool);
-    /// Starts audio capture again with the config's source and volumes.
-    /// Returns whether it runs.
-    fn restart_audio(&mut self, config: &ScytheConfig) -> bool;
-    /// Whether audio capture ran and then ended by itself.
+    /// Starts audio capture again with the config's tracks and volumes. An
+    /// error says what of it does not record; the rest does.
+    fn restart_audio(&mut self, config: &ScytheConfig) -> Reply;
+    /// Whether a source of sound ended by itself, or did not start.
     fn audio_lost(&self) -> bool;
+    /// Starts the lost sources again. Returns the tracks they belong to.
+    fn revive_audio(&mut self) -> Vec<usize>;
     fn on_ac_power(&self) -> bool;
     fn notify(&mut self, title: &str, text: &str, icon: ToastIcon);
     fn rebind_hotkeys(&mut self, config: &ScytheConfig);
@@ -56,16 +69,15 @@ pub(super) trait Host {
 pub(super) struct Daemon {
     state: Arc<DaemonState>,
     capture_wanted: Arc<AtomicBool>,
-    audio_chunks: Sender<Vec<f32>>,
+    audio_chunks: Sender<Chunk>,
     audio: Option<AudioCapture>,
-    audio_lost: bool,
     /// Threads finishing files.
     writers: Vec<JoinHandle<()>>,
 }
 
 impl Daemon {
-    pub(super) fn new(state: Arc<DaemonState>, capture_wanted: Arc<AtomicBool>, audio_chunks: Sender<Vec<f32>>) -> Self {
-        Self { state, capture_wanted, audio_chunks, audio: None, audio_lost: false, writers: Vec::new() }
+    pub(super) fn new(state: Arc<DaemonState>, capture_wanted: Arc<AtomicBool>, audio_chunks: Sender<Chunk>) -> Self {
+        Self { state, capture_wanted, audio_chunks, audio: None, writers: Vec::new() }
     }
 
     fn in_background(&mut self, work: impl FnOnce() + Send + 'static) {
@@ -76,27 +88,25 @@ impl Daemon {
         }));
     }
 
-    /// Starts audio capture. The chunks go to `audio_chunks`. Returns whether
-    /// it runs.
-    pub(super) fn start_audio(&mut self, config: &ScytheConfig) -> bool {
-        let was_lost = self.audio_lost();
+    /// Starts audio capture. The chunks go to `audio_chunks`. An error says
+    /// what of it does not record.
+    pub(super) fn start_audio(&mut self, config: &ScytheConfig) -> Reply {
         // The old capture stops first, so the two do not mix.
         self.audio = None;
-        let options = AudioOptions::from_config(config);
-        self.audio = AudioCapture::start(&options, &self.state.audio_levels, self.audio_chunks.clone())
-            .inspect_err(|e| eprintln!("Audio capture did not start: {}", e))
-            .ok();
-        self.audio_lost = was_lost && self.audio.is_none();
-        self.audio.is_some()
+        let capture = AudioCapture::start(&AudioOptions::from_config(config), &self.state.audio_levels, self.audio_chunks.clone());
+        let problem = capture.problem();
+        self.audio = Some(capture);
+        problem.map_or(Ok(()), Err)
     }
 }
 
 impl Host for Daemon {
     fn open_recording(&mut self, config: &ScytheConfig, params: &StreamParams) -> Result<Box<dyn PacketSink>, String> {
         let path = config.resolve_save_path(&ScytheConfig::format_video_filename("Recording", "mp4"));
-        let file = Muxer::new(&path, params).map_err(|e| format!("{}: {}", path, e))?;
+        let file = Muxer::recording(&path, params).map_err(|e| format!("{}: {}", path, e))?;
+        let note = Note::leave(&path);
         println!("Started normal recording to {}", path);
-        Ok(Box::new(file))
+        Ok(Box::new(RecordingFile { file, note }))
     }
 
     fn finish_recording(&mut self, mut file: Box<dyn PacketSink>, error: Option<String>, reply: Option<Sender<Reply>>) {
@@ -127,12 +137,16 @@ impl Host for Daemon {
         self.capture_wanted.store(wanted, Ordering::Relaxed);
     }
 
-    fn restart_audio(&mut self, config: &ScytheConfig) -> bool {
+    fn restart_audio(&mut self, config: &ScytheConfig) -> Reply {
         self.start_audio(config)
     }
 
     fn audio_lost(&self) -> bool {
-        self.audio.as_ref().map_or(self.audio_lost, AudioCapture::has_ended)
+        self.audio.as_ref().is_some_and(AudioCapture::has_ended)
+    }
+
+    fn revive_audio(&mut self) -> Vec<usize> {
+        self.audio.as_mut().map(AudioCapture::revive).unwrap_or_default()
     }
 
     fn on_ac_power(&self) -> bool {
@@ -155,6 +169,8 @@ impl Host for Daemon {
         if crate::hotkey::hotkeys_changed(old, new) {
             crate::hyprland_binds::unregister_hyprland_binds();
         }
+        // The new daemon would not know that it has to end this.
+        self.audio = None;
         super::lifecycle::restart();
     }
 }

@@ -11,17 +11,20 @@ mod recorder;
 mod replay;
 mod segment;
 mod state;
+mod unfinished;
 
 use crate::config::ScytheConfig;
-use crossbeam_channel::bounded;
+use crate::capture::Frame;
+use crate::capture::audio::Chunk;
+use crossbeam_channel::{Sender, bounded};
 use encoders::HardwareEncoders;
 use host::Daemon;
 use ipc_server::IpcServer;
 use recorder::{Inputs, Recorder};
-use state::{DaemonState, Phase};
+use state::{DaemonState, Failure, Phase, Retry};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 type Outcome = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -44,27 +47,53 @@ async fn run() -> Outcome {
         }
     };
     let Some(listener) = ipc_server::listen()? else { return Ok(()) };
+    unfinished::recover();
 
     let config = ScytheConfig::load();
     crate::hyprland_binds::register_hyprland_binds(&config);
     crate::hyprland_binds::spawn_hyprland_reload_watcher();
 
-    let (frames_tx, frames) = bounded(2);
     let (requests_tx, requests) = bounded(32);
     let (shutdown_tx, shutdown) = bounded(1);
     let (audio_chunks, audio) = bounded(500);
     let state = Arc::new(DaemonState::new());
 
     IpcServer { state: Arc::clone(&state), recorder: requests_tx.clone(), shutdown: shutdown_tx.clone() }.spawn(listener);
-    tokio::spawn(lifecycle::shut_down_on_signal(shutdown_tx));
+    tokio::spawn(lifecycle::shut_down_on_signal(Arc::clone(&state), shutdown_tx.clone()));
+    lifecycle::spawn_power_watcher(requests_tx);
 
-    let capture_wanted = Arc::new(AtomicBool::new(true));
-    let mut daemon = Daemon::new(Arc::clone(&state), Arc::clone(&capture_wanted), audio_chunks);
-    let audio_running = daemon.start_audio(&config);
+    let mut wait = FIRST_RETRY;
+    loop {
+        let (frames_tx, frames) = bounded(2);
+        let inputs = Inputs { shutdown: shutdown.clone(), requests: requests.clone(), audio: audio.clone(), frames };
+        let Err(failure) = record(&state, inputs, frames_tx, audio_chunks.clone(), shutdown_tx.clone()).await else { return Ok(()) };
+        if state.problem().as_ref() != Some(&failure.why) {
+            eprintln!("Cannot record: {}", failure.why);
+        }
+        state.fail(&failure);
+        let limit = (failure.retry == Retry::Soon).then_some(wait);
+        wait = (wait * 2).min(LONGEST_RETRY);
+        let state = Arc::clone(&state);
+        tokio::task::spawn_blocking(move || state.wait_to_try_again(limit)).await?;
+    }
+}
 
-    let Some(mut source) = capture::open_source(&config).await else {
-        return Err("no screen capture works in this session".into());
-    };
+/// How long to wait before trying again what may only not be up yet. Doubles
+/// with every try.
+const FIRST_RETRY: Duration = Duration::from_millis(500);
+const LONGEST_RETRY: Duration = Duration::from_secs(5);
+
+/// Opens the screen and the encoders, and records until the daemon ends.
+/// Returns early only if something does not open.
+async fn record(
+    state: &Arc<DaemonState>,
+    inputs: Inputs,
+    frames_tx: Sender<Frame>,
+    audio_chunks: Sender<Chunk>,
+    shutdown: lifecycle::ShutdownSender,
+) -> Result<(), Failure> {
+    let config = ScytheConfig::load();
+    let mut source = capture::open_source(&config, state).await?;
     let first = capture::first_frame(source.as_mut());
     let size = capture::frame_size(&first);
     let capturing = source.capturing();
@@ -72,22 +101,48 @@ async fn run() -> Outcome {
     let canvas = framing.canvas();
     println!("Capturing {}: frames of {}x{}, recorded at {}x{}", capturing.label.get(), size.0, size.1, canvas.0, canvas.1);
     state.set_capturing(capturing.label);
-    let _ = frames_tx.send(first);
-    capture::spawn(source, frames_tx, capture_wanted);
-    lifecycle::spawn_power_watcher(requests_tx);
 
-    let inputs = Inputs { shutdown, requests, audio, frames };
+    let state = Arc::clone(state);
     let recorder = std::thread::spawn(move || -> Result<(), String> {
         let encoders = HardwareEncoders::open(&config, canvas)?;
+        let capture_wanted = Arc::new(AtomicBool::new(true));
+        let mut daemon = Daemon::new(Arc::clone(&state), Arc::clone(&capture_wanted), audio_chunks);
+        let _ = daemon.start_audio(&config);
         println!("Background recorder engine active and ready ({} fps, replay: {}).", config.fps, config.replay_enabled);
-        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), framing, audio_running, Instant::now())?;
+        let recorder = Recorder::new(config, Box::new(encoders), Box::new(daemon), Arc::clone(&state), framing, Instant::now())?;
+        let _ = frames_tx.send(first);
+        capture::spawn(source, frames_tx, Box::new(ScreenWatcher { state: Arc::clone(&state), shutdown }), capture_wanted);
+        state.set_problem(None);
         state.set_phase(Phase::Ready);
         recorder.run(&inputs);
         Ok(())
     });
-    match recorder.join() {
-        Ok(result) => result.map_err(|e| format!("the recorder could not start: {}", e).into()),
-        Err(_) => Err("the recorder crashed".into()),
+    let result = recorder.join().unwrap_or_else(|_| Err("the recorder crashed".into()));
+    result.map_err(|why| Failure { why, retry: Retry::WhenChanged })
+}
+
+/// Passes on what the capture thread notices.
+struct ScreenWatcher {
+    state: Arc<DaemonState>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    shutdown: lifecycle::ShutdownSender,
+}
+
+impl capture::Watcher for ScreenWatcher {
+    fn screen_lost(&mut self, why: Option<String>) {
+        if let Some(why) = &why {
+            #[cfg(target_os = "linux")]
+            if crate::session::current().is_none() {
+                lifecycle::start_over(&self.state, &self.shutdown);
+            }
+            eprintln!("The screen is lost: {}", why);
+            crate::overlay::show_shadowplay_toast("RECORDER", why, crate::ipc::ToastIcon::Error);
+        }
+        self.state.set_problem(why);
+    }
+
+    fn asked_again(&mut self) -> bool {
+        self.state.take_reopen()
     }
 }
 
