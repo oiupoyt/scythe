@@ -59,6 +59,7 @@ trait Listener {
 }
 
 /// Reads the pads until it is dropped.
+#[must_use]
 pub struct Controllers {
     _stop: evdev::Stop,
 }

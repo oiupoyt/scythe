@@ -104,6 +104,9 @@ impl DaemonState {
             hotkey_problems: crate::hotkey_binding::problems(),
             #[cfg(not(target_os = "linux"))]
             hotkey_problems: Vec::new(),
+            #[cfg(target_os = "linux")]
+            controller_problem: crate::controller::problem(),
+            #[cfg(not(target_os = "linux"))]
             controller_problem: None,
         }
     }

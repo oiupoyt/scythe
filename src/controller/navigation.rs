@@ -1,7 +1,8 @@
 //! Moving through the overlay with a pad.
 
-use super::{Input, Listener, Pad};
-use std::time::Instant;
+use super::{Button, Input, Listener, Pad};
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 /// One step in a menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,30 +17,81 @@ pub enum Navigation {
     Back,
 }
 
+/// How long a direction is held before it repeats, and how fast it does then.
+const FIRST_REPEAT: Duration = Duration::from_millis(400);
+const NEXT_REPEAT: Duration = Duration::from_millis(110);
+
+/// The same step on another pad within this time is the same controller:
+/// Steam shows one a second time.
+const SAME_PRESS: Duration = Duration::from_millis(100);
+
+fn step_of(button: Button) -> Option<Navigation> {
+    Some(match button {
+        Button::Up => Navigation::Up,
+        Button::Down => Navigation::Down,
+        Button::Left => Navigation::Left,
+        Button::Right => Navigation::Right,
+        Button::South => Navigation::Confirm,
+        Button::East => Navigation::Back,
+        Button::Home | Button::Other(_) => return None,
+    })
+}
+
 #[derive(Default)]
-pub(super) struct Steps {}
+pub(super) struct Steps {
+    /// The direction being held, on which pad, and when it repeats.
+    held: Option<(Navigation, Pad, Instant)>,
+    /// Pads with Home down. What is pressed with it is a hotkey.
+    home: HashSet<Pad>,
+    last: Option<(Navigation, Pad, Instant)>,
+}
 
 impl Listener for Steps {
     type Heard = Navigation;
 
-    fn input(&mut self, _pad: Pad, _input: Input, _now: Instant) -> Option<Navigation> {
-        None
+    fn input(&mut self, pad: Pad, input: Input, now: Instant) -> Option<Navigation> {
+        if input.button == Button::Home {
+            if input.pressed {
+                self.home.insert(pad);
+                self.held = self.held.filter(|(_, by, _)| *by != pad);
+            } else {
+                self.home.remove(&pad);
+            }
+            return None;
+        }
+        let step = step_of(input.button)?;
+        if !input.pressed {
+            self.held = self.held.filter(|(held, by, _)| (*held, *by) != (step, pad));
+            return None;
+        }
+        let twin = self.last.is_some_and(|(last, by, at)| last == step && by != pad && now.duration_since(at) < SAME_PRESS);
+        if twin || self.home.contains(&pad) {
+            return None;
+        }
+        self.last = Some((step, pad, now));
+        let direction = !matches!(step, Navigation::Confirm | Navigation::Back);
+        self.held = direction.then_some((step, pad, now + FIRST_REPEAT));
+        Some(step)
     }
 
-    fn forget(&mut self, _pad: Pad) {}
+    fn forget(&mut self, pad: Pad) {
+        self.home.remove(&pad);
+        self.held = self.held.filter(|(_, by, _)| *by != pad);
+    }
 
-    fn tick(&mut self, _now: Instant) -> Option<Navigation> {
-        None
+    fn tick(&mut self, now: Instant) -> Option<Navigation> {
+        let (step, _, at) = self.held.as_mut().filter(|(_, _, at)| *at <= now)?;
+        *at = now + NEXT_REPEAT;
+        Some(*step)
     }
 
     fn wake_at(&self) -> Option<Instant> {
-        None
+        self.held.map(|(_, _, at)| at)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::Button;
     use super::super::tests_support::*;
     use super::*;
     use std::time::Duration;

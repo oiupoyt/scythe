@@ -1,33 +1,99 @@
 //! Which buttons do what while a game runs.
 
-use super::{Input, Listener, Pad};
+use super::{Button, Input, Listener, Pad};
 use crate::hotkey::HotkeyAction;
-use std::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// How long Home is held to open the overlay. Longer than any tap, which
+/// Steam and desktops use, and shorter than what turns a pad off.
+const HOLD: Duration = Duration::from_millis(600);
+
+/// The same press on another pad within this time is the same controller:
+/// Steam shows one a second time.
+const SAME_PRESS: Duration = Duration::from_millis(300);
+
+fn with_home(button: Button) -> Option<HotkeyAction> {
+    match button {
+        Button::Down => Some(HotkeyAction::SaveReplay),
+        Button::Up => Some(HotkeyAction::Screenshot),
+        Button::Left => Some(HotkeyAction::ToggleRecord),
+        _ => None,
+    }
+}
 
 #[derive(Default)]
-pub(super) struct Hotkeys {}
+struct Held {
+    /// All but Home.
+    buttons: HashSet<Button>,
+    home: bool,
+    /// When Home will have been held long enough. None once another button
+    /// was pressed, or it has opened the overlay.
+    opens_at: Option<Instant>,
+}
+
+#[derive(Default)]
+pub(super) struct Hotkeys {
+    pads: HashMap<Pad, Held>,
+    last: Option<(HotkeyAction, Pad, Instant)>,
+}
+
+impl Hotkeys {
+    /// An action, unless another pad has just done the same.
+    fn once(&mut self, action: HotkeyAction, pad: Pad, now: Instant) -> Option<HotkeyAction> {
+        let again = self.last.is_some_and(|(last, by, at)| last == action && by != pad && now.duration_since(at) < SAME_PRESS);
+        if again {
+            return None;
+        }
+        self.last = Some((action, pad, now));
+        Some(action)
+    }
+}
 
 impl Listener for Hotkeys {
     type Heard = HotkeyAction;
 
-    fn input(&mut self, _pad: Pad, _input: Input, _now: Instant) -> Option<HotkeyAction> {
-        None
+    fn input(&mut self, pad: Pad, input: Input, now: Instant) -> Option<HotkeyAction> {
+        let held = self.pads.entry(pad).or_default();
+        match (input.button, input.pressed) {
+            (Button::Home, pressed) => {
+                held.home = pressed;
+                // With other buttons down it was pressed by accident.
+                held.opens_at = (pressed && held.buttons.is_empty()).then(|| now + HOLD);
+                None
+            }
+            (button, true) => {
+                held.opens_at = None;
+                let alone = held.buttons.is_empty();
+                held.buttons.insert(button);
+                let action = with_home(button).filter(|_| held.home && alone)?;
+                self.once(action, pad, now)
+            }
+            (button, false) => {
+                held.buttons.remove(&button);
+                None
+            }
+        }
     }
 
-    fn forget(&mut self, _pad: Pad) {}
+    fn forget(&mut self, pad: Pad) {
+        self.pads.remove(&pad);
+    }
 
-    fn tick(&mut self, _now: Instant) -> Option<HotkeyAction> {
-        None
+    fn tick(&mut self, now: Instant) -> Option<HotkeyAction> {
+        let (pad, held) = self.pads.iter_mut().find(|(_, held)| held.opens_at.is_some_and(|at| at <= now))?;
+        held.opens_at = None;
+        let pad = *pad;
+        self.once(HotkeyAction::Menu, pad, now)
     }
 
     fn wake_at(&self) -> Option<Instant> {
-        None
+        self.pads.values().filter_map(|held| held.opens_at).min()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::Button;
     use super::super::tests_support::*;
     use super::*;
     use std::time::Duration;

@@ -142,6 +142,7 @@ fn action_of(event: &str) -> Option<HotkeyAction> {
 struct Handle {
     messages: Sender<Message>,
     problems: Arc<Mutex<Vec<HotkeyProblem>>>,
+    on_press: OnPress,
 }
 
 static RUNNING: Mutex<Option<Handle>> = Mutex::new(None);
@@ -158,6 +159,7 @@ pub fn start(config: &ScytheConfig, on_press: impl Fn(HotkeyAction) + Send + Syn
     let problems = Arc::new(Mutex::new(Vec::new()));
     let (messages, inbox) = crossbeam_channel::unbounded();
     let on_press: OnPress = Arc::new(on_press);
+    let controller_press = Arc::clone(&on_press);
     let sender = messages.clone();
     let open = move || open_first(methods(is_wayland()), |method| {
         let opened = open(method, &on_press, &sender);
@@ -169,13 +171,20 @@ pub fn start(config: &ScytheConfig, on_press: impl Fn(HotkeyAction) + Send + Syn
     });
     let service = Service::new(config.clone(), Box::new(open), Arc::clone(&problems));
     std::thread::spawn(move || service.run(&inbox));
-    *running() = Some(Handle { messages, problems });
+    listen_on_controllers(config, &controller_press);
+    *running() = Some(Handle { messages, problems, on_press: controller_press });
+}
+
+fn listen_on_controllers(config: &ScytheConfig, on_press: &OnPress) {
+    let on_press = Arc::clone(on_press);
+    crate::controller::listen(config.controller_enabled, move |action| on_press(action));
 }
 
 /// Takes over a changed config.
 pub fn apply(config: &ScytheConfig) {
     if let Some(handle) = &*running() {
         let _ = handle.messages.send(Message::Settings(Box::new(config.clone())));
+        listen_on_controllers(config, &handle.on_press);
     }
 }
 

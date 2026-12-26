@@ -2,7 +2,6 @@
 
 use super::{Answer, Binder, by_hand, problem, wanted};
 use crate::config::ScytheConfig;
-use crate::hotkey::HotkeyAction;
 use crate::ipc::HotkeyProblem;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -148,6 +147,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hotkey::HotkeyAction;
     use crossbeam_channel::{bounded, unbounded};
 
     type Log = Arc<Mutex<Vec<String>>>;
