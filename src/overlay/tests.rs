@@ -38,6 +38,18 @@ use egui_kittest::kittest::Queryable;
 
 type Bench = Harness<'static, Overlay>;
 
+/// Keeps the jobs instead of doing them.
+#[derive(Clone, Default)]
+struct Jobs(std::rc::Rc<std::cell::RefCell<Vec<Job>>>);
+
+impl Work for Jobs {
+    fn run(&mut self, job: Job) {
+        self.0.borrow_mut().push(job);
+    }
+
+    fn watch(&mut self, _: bool) {}
+}
+
 fn bench(size: Vec2, set: impl FnOnce(&mut Overlay)) -> Bench {
     let mut overlay = Overlay { open: true, online: true, ..Overlay::default() };
     overlay.config.output_directory = "/home/user/Videos".into();
@@ -56,15 +68,18 @@ fn press(bench: &mut Bench, name: &str) {
 /// One click does the thing, on the tile itself.
 #[test]
 fn test_the_tiles_do_their_main_action_at_once() {
+    let jobs = Jobs::default();
+    let work = jobs.clone();
     let mut bench = bench(FULL_HD, |overlay| {
+        overlay.work = Some(Box::new(work));
         overlay.status.is_replay_active = true;
         overlay.config.stream_key = "key".into();
     });
     for name in ["Save", "Start", "Go live"] {
         press(&mut bench, name);
     }
-    let asked: Vec<Ask> = [Command::SaveReplay, Command::StartRecording, Command::StartStreaming].map(Ask::Tell).into();
-    assert_eq!(bench.state().asked, asked);
+    let told: Vec<Command> = jobs.0.take().into_iter().filter_map(|job| if let Job::Tell { command, .. } = job { Some(command) } else { None }).collect();
+    assert_eq!(told, [Command::SaveReplay, Command::StartRecording, Command::StartStreaming]);
 }
 
 #[test]
@@ -84,6 +99,65 @@ fn test_escape_goes_back_and_then_closes() {
     assert_eq!((bench.state().page, bench.state().open), (None, true));
     bench.key_press(egui::Key::Escape);
     bench.run_steps(2);
+    assert!(!bench.state().open);
+}
+
+fn saved(jobs: &Jobs) -> Vec<ConfigPatch> {
+    jobs.0.take().into_iter().filter_map(|job| if let Job::Save(patch) = job { Some(patch) } else { None }).collect()
+}
+
+/// A change can restart the recorder, so it is written once, on leaving.
+#[test]
+fn test_a_page_is_saved_when_it_is_left() {
+    for leave in ["Back", "Close", "Escape", "the menu key"] {
+        let jobs = Jobs::default();
+        let work = jobs.clone();
+        let mut bench = bench(FULL_HD, |overlay| {
+            overlay.work = Some(Box::new(work));
+            overlay.page = Some(Page::Replay);
+        });
+        press(&mut bench, "More: Keep the last");
+        press(&mut bench, "More: Keep the last");
+        assert!(saved(&jobs).is_empty(), "saved while still editing");
+        match leave {
+            "Escape" => bench.key_press(egui::Key::Escape),
+            "the menu key" => bench.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Z),
+            button => bench.get_by_label(button).click(),
+        }
+        bench.run_steps(3);
+        let patches = saved(&jobs);
+        assert_eq!(patches.len(), 1, "leaving by {}", leave);
+        assert_eq!(patches[0].apply_to(&ScytheConfig::default()).replay_duration_sec, 120, "leaving by {}", leave);
+        assert_eq!(bench.state().open, matches!(leave, "Back" | "Escape"), "leaving by {}", leave);
+    }
+}
+
+#[test]
+fn test_looking_at_a_page_saves_nothing() {
+    let jobs = Jobs::default();
+    let work = jobs.clone();
+    let mut bench = bench(FULL_HD, |overlay| overlay.work = Some(Box::new(work)));
+    press(&mut bench, "Instant Replay");
+    press(&mut bench, "Back");
+    assert!(jobs.0.take().is_empty());
+}
+
+/// "Saved" may only be said once it is, and a failure has to say why.
+#[test]
+fn test_what_the_recorder_answers_is_what_is_shown() {
+    let mut overlay = Overlay::default();
+    let icon = ToastIcon::Save;
+    overlay.wake(Wake::Event(Event::Done { title: "RECORDING", result: Err("the disk is full".into()), icon }));
+    assert_eq!(overlay.toast.as_ref().unwrap().text, "Failed: the disk is full");
+    overlay.wake(Wake::Event(Event::Status(None)));
+    assert_eq!(overlay.problem().as_deref(), Some("The recorder is not running."));
+}
+
+/// The screenshot must not show the overlay.
+#[test]
+fn test_a_screenshot_closes_the_overlay_first() {
+    let mut bench = bench(FULL_HD, |_| {});
+    press(&mut bench, "Screenshot");
     assert!(!bench.state().open);
 }
 

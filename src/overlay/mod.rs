@@ -13,14 +13,16 @@ mod server;
 mod shell;
 #[cfg(test)]
 mod tests;
+mod work;
 
 pub use crate::ipc::ToastIcon;
 
-use crate::config::ScytheConfig;
+use crate::config::{ConfigPatch, ScytheConfig};
 use crate::ipc::{Command, DaemonStatus, OverlayMessage};
 use egui::{Align2, Rect, Vec2, pos2, vec2};
 use look::*;
 use pages::Page;
+use work::{Event, Job, Work};
 use std::time::{Duration, Instant};
 
 /// The size of a notification, in points.
@@ -33,8 +35,10 @@ const TOAST_TIME: Duration = Duration::from_millis(2800);
 pub fn run() -> Result<(), String> {
     let Some(server) = server::Server::claim()? else { return Ok(()) };
     let (wakes, events) = smithay_client_toolkit::reexports::calloop::channel::channel();
-    server.listen(move |message, at| wakes.send(shell::Wake::Message(message, at)).is_ok());
-    shell::run(Overlay::new(), events)
+    let messages = wakes.clone();
+    server.listen(move |message, at| messages.send(Wake::Message(message, at)).is_ok());
+    let work = work::System::new(move |event| drop(wakes.send(Wake::Event(event))));
+    shell::run(Overlay { work: Some(Box::new(work)), ..Overlay::default() }, events)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -92,6 +96,29 @@ pub(crate) fn log_timing(what: &str, since: Instant) {
     }
 }
 
+/// What other threads tell the overlay.
+pub(crate) enum Wake {
+    Message(OverlayMessage, Instant),
+    Event(Event),
+}
+
+/// Whether a hotkey, written like "Alt+Z", has just been pressed.
+fn pressed(input: &egui::InputState, hotkey: &str) -> bool {
+    let (mut wanted, mut key) = (egui::Modifiers::NONE, None);
+    for part in hotkey.split('+').map(str::trim) {
+        match part.to_lowercase().as_str() {
+            "ctrl" | "control" => wanted = wanted | egui::Modifiers::CTRL,
+            "alt" => wanted.alt = true,
+            "shift" => wanted.shift = true,
+            // The desktop keeps combinations with this one to itself.
+            "super" | "meta" => return false,
+            _ => key = egui::Key::from_name(part),
+        }
+    }
+    let held = input.modifiers;
+    key.is_some_and(|key| input.key_pressed(key)) && (held.ctrl, held.alt, held.shift) == (wanted.ctrl, wanted.alt, wanted.shift)
+}
+
 struct Toast {
     title: String,
     text: String,
@@ -124,33 +151,88 @@ pub(crate) struct Overlay {
     status: DaemonStatus,
     /// Whether the recorder answers.
     online: bool,
-    /// What was asked for and has to be carried out.
-    asked: Vec<Ask>,
+    work: Option<Box<dyn Work>>,
 }
 
 impl Overlay {
-    pub(crate) fn new() -> Self {
-        let config = ScytheConfig::load();
-        Self { draft: config.clone(), config, ..Self::default() }
+    /// Takes in what another thread says. Returns whether to quit.
+    pub(crate) fn wake(&mut self, wake: Wake) -> bool {
+        match wake {
+            Wake::Message(message, _) => return self.receive(message),
+            Wake::Event(Event::Status(status)) => {
+                self.online = status.is_some();
+                self.status = status.map(|status| *status).unwrap_or_default();
+            }
+            Wake::Event(Event::Done { title, result, icon }) => match result {
+                Ok(done) => self.notify(title, done, icon),
+                Err(why) => self.notify(title, format!("Failed: {}", why), ToastIcon::Error),
+            },
+            Wake::Event(Event::Config(config)) => {
+                // What is being edited stays.
+                if self.page.is_none() {
+                    self.draft = (*config).clone();
+                }
+                self.config = *config;
+            }
+        }
+        false
     }
 
-    /// Takes in a message. Returns whether to quit.
-    pub(crate) fn receive(&mut self, message: OverlayMessage) -> bool {
+    fn notify(&mut self, title: &str, text: String, icon: ToastIcon) {
+        self.toast = Some(Toast { title: title.to_string(), text, icon, since: Instant::now() });
+    }
+
+    fn receive(&mut self, message: OverlayMessage) -> bool {
         match message {
-            OverlayMessage::Toggle => self.open = !self.open,
-            OverlayMessage::Show => self.open = true,
+            OverlayMessage::Toggle if self.open => self.hide(),
+            OverlayMessage::Toggle | OverlayMessage::Show => self.show(),
             OverlayMessage::Hide => self.hide(),
             OverlayMessage::Toast { title, text, icon } => {
-                self.toast = Some(Toast { title, text, icon, since: Instant::now() });
+                self.notify(&title, text, icon);
             }
             OverlayMessage::Quit => return true,
         }
         false
     }
 
+    fn show(&mut self) {
+        if self.open {
+            return;
+        }
+        self.open = true;
+        // Until it is known, better no word than a false alarm.
+        self.online = true;
+        if let Some(work) = &mut self.work {
+            // Another program may have changed the file.
+            self.config = ScytheConfig::load();
+            self.draft = self.config.clone();
+            work.watch(true);
+        }
+    }
+
     pub(crate) fn hide(&mut self) {
+        self.save();
         self.open = false;
         self.page = None;
+        if let Some(work) = &mut self.work {
+            work.watch(false);
+        }
+    }
+
+    fn run(&mut self, job: Job) {
+        if let Some(work) = &mut self.work {
+            work.run(job);
+        }
+    }
+
+    /// Writes what was changed on a page. Leaving one does this, because a
+    /// change can restart the recorder and should not for every step.
+    fn save(&mut self) {
+        let patch = ConfigPatch::between(&self.config, &self.draft);
+        if !patch.is_empty() {
+            self.config = self.draft.clone();
+            self.run(Job::Save(patch));
+        }
     }
 
     /// Whether the overlay, or a notification, should be on screen.
@@ -165,9 +247,39 @@ impl Overlay {
 
     fn ask(&mut self, ask: Ask) {
         match ask {
-            Ask::Home => self.page = None,
-            Ask::Open(page) => self.page = Some(page),
-            other => self.asked.push(other),
+            Ask::Home => {
+                self.save();
+                self.page = None;
+            }
+            Ask::Open(page) => {
+                self.save();
+                self.page = Some(page);
+            }
+            Ask::SetReplay(on) => {
+                self.draft.replay_enabled = on;
+                // The recorder decides what is on, and the file may be out of
+                // date: the change is written either way.
+                self.config.replay_enabled = !on;
+                self.save();
+                self.status.is_replay_active = on;
+            }
+            Ask::Screenshot => {
+                self.hide();
+                self.run(Job::Screenshot(Box::new(self.config.clone())));
+            }
+            Ask::StartRecorder => self.run(Job::StartRecorder),
+            Ask::Tell(command) => {
+                let saved = format!("Saved to {}", folder_label(&self.config.output_directory));
+                let (title, done, icon) = match command {
+                    Command::SaveReplay => ("INSTANT REPLAY", saved, ToastIcon::Replay),
+                    Command::StopRecording => ("RECORDING", saved, ToastIcon::Save),
+                    Command::StartRecording => ("RECORDING", "Recording started".to_string(), ToastIcon::Record),
+                    Command::StartStreaming => ("LIVESTREAM", "You are live".to_string(), ToastIcon::Record),
+                    Command::StopStreaming => ("LIVESTREAM", "Stream ended".to_string(), ToastIcon::Info),
+                    _ => ("SCYTHE", "Done".to_string(), ToastIcon::Info),
+                };
+                self.run(Job::Tell { command, title, done, icon });
+            }
         }
     }
 
@@ -194,12 +306,16 @@ impl Overlay {
             None => self.home(ui, look, screen),
             Some(page) => self.page(ui, look, screen, page),
         }
-        if response.clicked() {
+        // While X11 windows have the keyboard, the recorder does not see its
+        // hotkeys. The one that opened the overlay has to close it.
+        if response.clicked() || ui.input(|input| pressed(input, &self.config.menu_hotkey)) {
             self.hide();
         } else if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-            match self.page.take() {
-                Some(_) => ui.ctx().request_repaint(),
-                None => self.hide(),
+            if self.page.is_some() {
+                self.ask(Ask::Home);
+                ui.ctx().request_repaint();
+            } else {
+                self.hide();
             }
         }
     }

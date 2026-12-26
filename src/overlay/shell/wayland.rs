@@ -109,9 +109,11 @@ pub(super) fn run(overlay: Overlay, wakes: Channel<Wake>) -> Result<(), String> 
     WaylandSource::new(connection, events).insert(handle.clone()).map_err(|e| e.to_string())?;
     handle
         .insert_source(wakes, |event, _, shell: &mut Shell| match event {
-            ChannelEvent::Msg(Wake::Message(message, at)) => {
-                shell.asked_at = Some(at);
-                shell.stop |= shell.overlay.receive(message);
+            ChannelEvent::Msg(wake) => {
+                if let Wake::Message(_, at) = &wake {
+                    shell.asked_at = Some(*at);
+                }
+                shell.stop |= shell.overlay.wake(wake);
                 (shell.main.stale, shell.toast.stale) = (true, true);
             }
             ChannelEvent::Closed => shell.stop = true,

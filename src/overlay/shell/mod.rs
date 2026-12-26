@@ -7,14 +7,8 @@ mod keys;
 mod wayland;
 mod x11;
 
-use super::Overlay;
+use super::{Overlay, Wake};
 use smithay_client_toolkit::reexports::calloop::channel::Channel;
-use std::time::Instant;
-
-/// What other threads tell the overlay.
-pub(super) enum Wake {
-    Message(crate::ipc::OverlayMessage, Instant),
-}
 
 /// The two things that can be on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
