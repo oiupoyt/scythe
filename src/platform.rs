@@ -192,6 +192,18 @@ mod tests {
             });
         }
 
+        /// The one in the home comes first and is hidden, so Scythe would
+        /// vanish from the menu once the package is installed.
+        #[test]
+        fn test_an_installed_entry_replaces_the_hidden_one() {
+            with_folders("later", |home, system, entry| {
+                ensure_desktop_entry_in(home, system, Path::new("/home/me/scythe")).unwrap();
+                std::fs::write(system[0].join("applications").join("com.scythe.Scythe.desktop"), "").unwrap();
+                ensure_desktop_entry_in(home, system, Path::new("/usr/bin/scythe")).unwrap();
+                assert!(!entry.exists(), "the hidden entry still covers the installed one");
+            });
+        }
+
         #[test]
         fn test_an_entry_the_user_wrote_stays() {
             with_folders("own", |home, system, entry| {
