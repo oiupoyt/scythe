@@ -34,7 +34,7 @@ impl HotkeyAction {
             Self::Menu => "Open or close the overlay",
             Self::SaveReplay => "Save the replay",
             Self::ToggleRecord => "Start or stop recording",
-            Self::PauseRecord => "Start or stop recording, second key",
+            Self::PauseRecord => "Pause or resume recording",
             Self::Screenshot => "Take a screenshot",
             Self::ToggleCursor => "Show or hide the cursor",
             Self::MuteMic => "Mute the microphone",
