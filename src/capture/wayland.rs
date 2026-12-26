@@ -13,17 +13,61 @@ use std::time::{Duration, Instant};
 const FIRST_RETRY: Duration = Duration::from_millis(1500);
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
+/// What to ask the ScreenCast portal for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalRequest {
+    pub cursor: bool,
+    pub source: PortalSource,
+    /// The output named in the config. The portal cannot be told which one to
+    /// share; this only tells restore tokens apart.
+    pub screen: String,
+    /// Lets the portal skip its picker and share what it shared last time.
+    pub restore_token: Option<String>,
+}
+
+/// What the user picks in the portal's dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalSource {
+    Monitor,
+    Window,
+}
+
+impl PortalRequest {
+    /// What a restore token was made for. A token only stands for the choice
+    /// the user made under the same key: after a switch from a screen to a
+    /// window, or to another screen, restoring it would bring back the old
+    /// target.
+    pub fn key(&self) -> String {
+        match self.source {
+            PortalSource::Monitor => format!("screen:{}", self.screen),
+            PortalSource::Window => "window".to_string(),
+        }
+    }
+}
+
+/// Where the shared picture lies on the desktop, as the portal says. Only
+/// monitors have one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortalGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 pub struct WaylandCapture {
     _proxy: Screencast,
     _session: ashpd::desktop::Session<Screencast>,
     stream: PipeWireStream,
-    show_cursor: bool,
+    request: PortalRequest,
+    restore_token: Option<String>,
+    geometry: Option<PortalGeometry>,
     retry_at: Instant,
     retry_after: Duration,
 }
 
 impl WaylandCapture {
-    pub async fn new_with_cursor(show_cursor: bool) -> Result<Self, Error> {
+    pub async fn open(request: PortalRequest) -> Result<Self, Error> {
         let proxy = Screencast::new().await.map_err(|e| {
             format!(
                 "Failed to initialize XDG ScreenCast portal ({:?}).\n\
@@ -40,43 +84,64 @@ impl WaylandCapture {
             format!("Failed to create ScreenCast portal session: {:?}", e)
         })?;
 
-        let cursor_mode = if show_cursor {
+        let cursor_mode = if request.cursor {
             CursorMode::Embedded
         } else {
             CursorMode::Hidden
         };
-        
+        let source = match request.source {
+            PortalSource::Monitor => SourceType::Monitor,
+            PortalSource::Window => SourceType::Window,
+        };
+
         let select_opts = ashpd::desktop::screencast::SelectSourcesOptions::default()
             .set_multiple(false)
             .set_cursor_mode(cursor_mode)
-            .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
+            .set_sources(ashpd::enumflags2::BitFlags::from_flag(source))
             .set_persist_mode(PersistMode::DoNot);
-            
+
         proxy.select_sources(&session, select_opts).await.map_err(|e| {
             format!("Failed to select ScreenCast sources: {:?}", e)
         })?;
-        
+
         let response = proxy.start(&session, None, Default::default()).await
             .map_err(|e| format!("Failed to start ScreenCast session: {:?}", e))?
             .response()
             .map_err(|e| format!("Failed to get ScreenCast response: {:?}", e))?;
-        
+
+        let restore_token = response.restore_token().map(str::to_string);
         let stream = response.streams().first().ok_or("No ScreenCast streams returned by portal")?;
         let node_id = stream.pipe_wire_node_id();
-        
+        let geometry = match (stream.position(), stream.size()) {
+            (Some((x, y)), Some((width, height))) => Some(PortalGeometry { x, y, width, height }),
+            _ => None,
+        };
+
         let fd = proxy.open_pipe_wire_remote(&session, Default::default()).await
             .map_err(|e| format!("Failed to open PipeWire remote descriptor: {:?}", e))?;
-        
+
         let stream = PipeWireStream::new(node_id, fd)?;
-        
+
         Ok(Self {
             _proxy: proxy,
             _session: session,
             stream,
-            show_cursor,
+            request,
+            restore_token,
+            geometry,
             retry_at: Instant::now(),
             retry_after: FIRST_RETRY,
         })
+    }
+
+    /// The token the portal handed back, for the next time.
+    pub fn restore_token(&self) -> Option<&str> {
+        self.restore_token.as_deref()
+    }
+
+    /// Where the shared monitor lies on the desktop, in the portal's units.
+    pub fn geometry(&self) -> Option<PortalGeometry> {
+        self.geometry
     }
 
     /// Opens the screencast again after it ended. Returns whether it runs.
@@ -85,11 +150,11 @@ impl WaylandCapture {
             return false;
         }
         eprintln!("The Wayland screencast ended; opening it again...");
-        let cursor = self.show_cursor;
+        let request = self.request.clone();
         // On a thread of its own, so block_on never meets a Tokio runtime.
         let opened = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-            runtime.block_on(Self::new_with_cursor(cursor))
+            runtime.block_on(Self::open(request))
         })
         .join();
         match opened {
@@ -98,6 +163,8 @@ impl WaylandCapture {
                 self._proxy = capture._proxy;
                 self._session = capture._session;
                 self.stream = capture.stream;
+                self.restore_token = capture.restore_token;
+                self.geometry = capture.geometry;
                 // It may end at once again.
                 self.wait_longer();
                 true

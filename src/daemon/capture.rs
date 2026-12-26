@@ -59,7 +59,9 @@ async fn open_wayland(config: &ScytheConfig) -> Option<Box<dyn FrameSource>> {
         let _ = std::process::Command::new("systemctl")
             .args(["--user", "start", "xdg-desktop-portal-hyprland"])
             .status();
-        let error = match crate::capture::wayland::WaylandCapture::new_with_cursor(config.show_cursor).await {
+        use crate::capture::wayland::{PortalRequest, PortalSource, WaylandCapture};
+        let request = PortalRequest { cursor: config.show_cursor, source: PortalSource::Monitor, screen: String::new(), restore_token: None };
+        let error = match WaylandCapture::open(request).await {
             Ok(capture) => return Some(Box::new(capture)),
             Err(e) => e.to_string(),
         };
