@@ -24,11 +24,21 @@ sends it a message. It shows the notifications too. If it is not running,
 
 Chosen by what the compositor offers, not by its name. No compositor rules.
 
+**Later, on GNOME:** an xdg-shell fullscreen window instead of the XWayland
+one, for when a Wayland window has the focus. It would be sharp with
+fractional scaling, open on the monitor the pointer is really on (XWayland
+only knows where it was over an X11 window), and not keep GNOME's on-demand
+Xwayland running: today the overlay holds an X connection from the start. It
+costs a second EGL display, and the focus is only certain with an activation
+token handed from `--menu` to the overlay. The XWayland window stays for X11
+games, which keep their focus under the grab.
+
 **Speed targets**, measured on the maintainer's laptop (Vega APU, 1080p60):
 
 - from the hotkey message to the first frame: under 50 ms
 - hidden: no wakeups, 0% CPU, no surface, under 60 MB resident
-- shown and still: no redraws
+- shown and still: no redraws. The recorder is asked for its state five times a
+  second meanwhile, which costs no measurable CPU time
 
 **First screen**, as in classic ShadowPlay: the desktop dimmed, a slim bar on
 top, and three large buttons in the middle of the upper half: Instant Replay,

@@ -10,11 +10,17 @@ pub enum Request {
     ToggleOverlay,
     /// Opens the overlay unless it is open already.
     ShowOverlay,
+    /// Keeps the overlay loaded, hidden until it is asked for.
+    Overlay,
     /// Listens for global hotkeys until it is stopped.
     HotkeyLoop,
     Act(HotkeyAction),
     StartRecording,
     StopRecording,
+    /// Saves the last seconds of the replay.
+    SaveReplayLast(u32),
+    /// Prints the names that sound tracks can be made of.
+    ListAudio,
     Reload,
     Status,
     Quit,
@@ -47,6 +53,12 @@ const ENTRIES: &[Entry] = &[
     },
     Entry { names: &["--show-overlay", "--open"], help: Some("Open the overlay unless it is open"), request: |_| Request::ShowOverlay },
     Entry { names: &["--save", "save", "--save-replay"], help: Some("Save the instant replay"), request: |_| Request::Act(HotkeyAction::SaveReplay) },
+    Entry {
+        names: &["--save-last"],
+        help: Some("Save the last seconds of the replay: --save-last <seconds>"),
+        // 0 is refused in `parse`.
+        request: |rest| Request::SaveReplayLast(rest.first().and_then(|seconds| seconds.parse().ok()).unwrap_or(0)),
+    },
     Entry { names: &["--save-1min"], help: Some("Save the last minute of the replay"), request: |_| Request::Act(HotkeyAction::SaveLastMinute) },
     Entry { names: &["--save-10min"], help: Some("Save the last 10 minutes of the replay"), request: |_| Request::Act(HotkeyAction::SaveLastTenMinutes) },
     Entry { names: &["--replay"], help: Some("Turn the replay on or off"), request: |_| Request::Act(HotkeyAction::ToggleReplay) },
@@ -60,9 +72,11 @@ const ENTRIES: &[Entry] = &[
     Entry { names: &["--mute-mic"], help: Some("Mute or unmute the microphone"), request: |_| Request::Act(HotkeyAction::MuteMic) },
     Entry { names: &["--mute-sys"], help: Some("Mute or unmute system audio"), request: |_| Request::Act(HotkeyAction::MuteSystem) },
     Entry { names: &["--status", "status"], help: Some("Show what the recorder is doing"), request: |_| Request::Status },
+    Entry { names: &["--list-audio"], help: Some("List the applications and devices that can be recorded"), request: |_| Request::ListAudio },
     Entry { names: &["--reload"], help: Some("Have the recorder read its settings again"), request: |_| Request::Reload },
     Entry { names: &["--quit", "quit"], help: Some("Stop the recorder"), request: |_| Request::Quit },
     Entry { names: &["daemon", "--daemon", "--mock"], help: Some("Run the recorder in this process"), request: |_| Request::Daemon },
+    Entry { names: &["overlay"], help: Some("Keep the overlay loaded, hidden until it is opened"), request: |_| Request::Overlay },
     Entry { names: &["--hotkeys", "--background"], help: Some("Listen for global hotkeys without the recorder"), request: |_| Request::HotkeyLoop },
     Entry {
         names: &["--toast"],
@@ -89,11 +103,11 @@ pub fn parse(invoked_as: &str, args: &[String]) -> Result<Request, String> {
     let Some(name) = args.first() else {
         return Ok(Request::ToggleOverlay);
     };
-    ENTRIES
-        .iter()
-        .find(|entry| entry.names.contains(&name.as_str()))
-        .map(|entry| (entry.request)(&args[1..]))
-        .ok_or_else(|| format!("unknown argument '{}'", name))
+    let entry = ENTRIES.iter().find(|entry| entry.names.contains(&name.as_str())).ok_or_else(|| format!("unknown argument '{}'", name))?;
+    match (entry.request)(&args[1..]) {
+        Request::SaveReplayLast(0) => Err(format!("{} needs a number of seconds, as in 'scythe {} 30'", name, name)),
+        request => Ok(request),
+    }
 }
 
 pub fn help() -> String {
@@ -146,6 +160,15 @@ mod tests {
     fn test_toast_arguments_have_defaults() {
         let args = ["--toast", "TITLE"].map(String::from);
         assert_eq!(parse("scythe", &args), Ok(Request::Toast { title: "TITLE".into(), subtitle: "".into(), icon: "info".into() }));
+    }
+
+    #[test]
+    fn test_save_last_needs_a_number() {
+        let parse = |args: &[&str]| parse("scythe", &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        assert_eq!(parse(&["--save-last", "30"]), Ok(Request::SaveReplayLast(30)));
+        for wrong in [&["--save-last"][..], &["--save-last", "0"], &["--save-last", "-5"], &["--save-last", "soon"]] {
+            assert!(parse(wrong).unwrap_err().contains("--save-last 30"));
+        }
     }
 
     #[test]

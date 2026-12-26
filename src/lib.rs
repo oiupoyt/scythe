@@ -22,3 +22,5 @@ pub mod daemon;
 pub mod pidfile;
 pub mod platform;
 pub mod screenshot;
+#[cfg(target_os = "linux")]
+pub mod session;

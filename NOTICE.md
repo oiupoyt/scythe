@@ -17,4 +17,6 @@ This program is distributed in the hope that it will be useful, but WITHOUT ANY 
 | `assets/gsr-notify/` | [gpu-screen-recorder-notification](https://git.dec05eba.com/gpu-screen-recorder-notification/) by dec05eba, binary build; the source is at that address | GPL-3.0-only |
 | `assets/fonts/` | [Adwaita Fonts](https://gitlab.gnome.org/GNOME/adwaita-fonts), based on Inter and Iosevka | SIL Open Font License 1.1, see [assets/fonts/LICENSE](assets/fonts/LICENSE) |
 
+The overlay's X11 window (`src/overlay/shell/x11.rs`) follows how gpu-screen-recorder-ui shows its overlay on X11 and XWayland: the compositor hints it sets, giving up the grabs before the window goes, and a fullscreen window when XWayland cannot grab. It is written anew; no code is copied.
+
 The Windows packages include FFmpeg and its dependencies as built by MSYS2. The AppImage includes the FFmpeg libraries of Ubuntu 24.04. Their licences travel with those projects' own distributions.

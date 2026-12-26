@@ -4,9 +4,8 @@
 use crate::cli::{self, Request};
 use crate::config::{ConfigPatch, ScytheConfig};
 use crate::hotkey::HotkeyAction;
-use crate::ipc::{Command, query_status, send_command};
+use crate::ipc::{Command, OverlayMessage, query_status, send_command};
 use crate::overlay::{ToastIcon, folder_label, show_shadowplay_toast};
-use crate::pidfile;
 use std::time::Duration;
 
 pub type Outcome = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -17,31 +16,31 @@ pub fn run(request: Request) -> Outcome {
         Request::ToggleOverlay => {
             start_daemon(false);
             start_hotkey_loop();
-            toggle_overlay();
-            Ok(())
+            tell_overlay(OverlayMessage::Toggle)
         }
         Request::ShowOverlay => {
-            start_daemon(true);
-            // The daemon opens it; without one, open it here.
-            if send_command(Command::ShowOverlay).is_err() {
-                start_hotkey_loop();
-                toggle_overlay();
-            }
-            Ok(())
+            start_daemon(false);
+            start_hotkey_loop();
+            tell_overlay(OverlayMessage::Show)
         }
+        Request::Overlay => crate::overlay::run().map_err(Into::into),
         Request::HotkeyLoop => crate::hotkey_loop::run(),
         Request::Act(action) => act(action),
         Request::StartRecording => tell(Command::StartRecording, "RECORDING", "Recording started", ToastIcon::Record),
         Request::StopRecording => tell(Command::StopRecording, "RECORDING", &saved_to(), ToastIcon::Save),
+        Request::SaveReplayLast(seconds) => {
+            let done = format!("Last {} s: {}", seconds, saved_to());
+            tell(Command::SaveReplayLast(seconds), "INSTANT REPLAY", &done, ToastIcon::Replay)
+        }
         Request::Reload => {
             start_daemon(true);
             send_command(Command::ReloadConfig)
         }
         Request::Status => print_status(),
+        Request::ListAudio => list_audio(),
         Request::Quit => send_command(Command::StopDaemon),
         Request::Toast { title, subtitle, icon } => {
-            crate::overlay::run_egui_toast(&title, &subtitle, ToastIcon::from_name(&icon));
-            Ok(())
+            tell_overlay(OverlayMessage::Toast { title, text: subtitle, icon: ToastIcon::from_name(&icon) })
         }
         Request::Help => {
             print!("{}", cli::help());
@@ -67,11 +66,9 @@ pub fn act_in_background(action: HotkeyAction) {
 /// Does what a hotkey is for.
 pub fn act(action: HotkeyAction) -> Outcome {
     match action {
-        // From the hotkey loop, which must keep running: a process of its own.
         HotkeyAction::Menu => {
-            start_daemon(true);
-            crate::platform::spawn_detached(crate::platform::self_command().arg("--menu"));
-            Ok(())
+            start_daemon(false);
+            tell_overlay(OverlayMessage::Toggle)
         }
         HotkeyAction::SaveReplay => save_replay(),
         HotkeyAction::ToggleRecord => toggle_recording(),
@@ -87,26 +84,14 @@ pub fn act(action: HotkeyAction) -> Outcome {
     }
 }
 
-/// How long an overlay may take to save its settings before it is ended.
-const OVERLAY_CLOSES_IN: Duration = Duration::from_secs(7);
+#[cfg(unix)]
+fn tell_overlay(message: OverlayMessage) -> Outcome {
+    crate::ipc::send_overlay_message(&message)
+}
 
-/// Two triggers for one key press can arrive together. An overlay younger
-/// than this is that same press, not a request to close it.
-const JUST_OPENED: Duration = Duration::from_millis(400);
-
-fn toggle_overlay() {
-    let path = crate::ipc::get_overlay_pid_path();
-    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
-    if age.is_some_and(|age| age < JUST_OPENED) {
-        return;
-    }
-    if let Some(open) = pidfile::other_owner(&path) {
-        pidfile::end(open, OVERLAY_CLOSES_IN);
-        let _ = std::fs::remove_file(&path);
-        return;
-    }
-    pidfile::claim(&path);
-    crate::overlay::run_egui_overlay();
+#[cfg(not(unix))]
+fn tell_overlay(_message: OverlayMessage) -> Outcome {
+    crate::overlay::run().map_err(Into::into)
 }
 
 /// Starts the recorder if it is not running, and waits until it answers if
@@ -114,12 +99,6 @@ fn toggle_overlay() {
 fn start_daemon(wait: bool) {
     if query_status().is_ok() {
         return;
-    }
-    #[cfg(target_os = "linux")]
-    if crate::hyprland_binds::is_hyprland() {
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "start", "xdg-desktop-portal-hyprland"])
-            .status();
     }
     crate::platform::spawn_detached(crate::platform::self_command().arg("daemon"));
     if !wait {
@@ -238,14 +217,29 @@ fn toggle_mute(title: &str, usual: f32, volume: fn(&mut ScytheConfig) -> &mut f3
     Ok(())
 }
 
+/// Prints what can be recorded, as it has to be written in `audio_tracks`.
+fn list_audio() -> Outcome {
+    let found = crate::capture::audio::recordable()?;
+    for app in &found.applications {
+        println!("{{ \"App\": \"{}\" }}", app);
+    }
+    for device in found.outputs.iter().chain(&found.inputs) {
+        println!("{{ \"Device\": \"{}\" }}  {}", device.name, device.description);
+    }
+    Ok(())
+}
+
 /// Asking for the status must not start a recorder to ask.
 fn print_status() -> Outcome {
     let status = query_status().map_err(|_| "the recorder is not running")?;
     let since = |on: bool, seconds: u64, off: &str, label: &str| if on { format!("{} ({}s)", label, seconds) } else { off.to_string() };
     println!("Daemon Status:");
-    println!("  State: {}", since(status.is_recording, status.recording_duration_sec, "IDLE", "RECORDING"));
+    if let Some(problem) = &status.problem {
+        println!("  Problem: {}", problem);
+    }
+    println!("  State: {}", since(status.is_recording, status.recording_duration_sec, "IDLE", if status.is_paused { "PAUSED" } else { "RECORDING" }));
     println!("  Livestream: {}", since(status.is_streaming, status.streaming_duration_sec, "OFF", "STREAMING"));
-    println!("  Instant Replay: {}", if status.is_replay_active { "ACTIVE" } else { "OFF" });
+    println!("  Instant Replay: {}", since(status.is_replay_active, status.replay_buffered_sec.into(), "OFF", "ACTIVE"));
     println!("  Audio Mode: {}", status.audio_mode);
     println!("  Mic Volume: {:.0}%", status.mic_volume * 100.0);
     println!("  System Volume: {:.0}%", status.system_volume * 100.0);

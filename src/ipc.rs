@@ -79,6 +79,9 @@ pub struct DaemonStatus {
     /// How many seconds a saved replay would hold now.
     #[serde(default)]
     pub replay_buffered_sec: u32,
+    /// Why the recorder cannot record. None if it can.
+    #[serde(default)]
+    pub problem: Option<String>,
     /// Hotkeys that do not work as set.
     #[serde(default)]
     pub hotkey_problems: Vec<HotkeyProblem>,
@@ -504,6 +507,7 @@ mod tests {
             system_level_peak: 0.8,
             is_streaming: true,
             streaming_duration_sec: 120,
+            problem: Some("no desktop".to_string()),
             ..DaemonStatus::default()
         };
         let status_json = serde_json::to_string(&status).unwrap();

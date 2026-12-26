@@ -1,7 +1,12 @@
 //! Reading screen buffers that live on the GPU through the CPU.
 
-use std::os::fd::{AsRawFd, BorrowedFd};
+use crate::capture::DmaBuf;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::ptr;
+
+/// Memory layouts of screen buffers that the CPU can read: rows one after the
+/// other, or not said.
+const READABLE_LAYOUTS: [u64; 2] = [0, 0x00ff_ffff_ffff_ffff];
 
 /// A screencast goes round a handful of buffers.
 const MAX_MAPPINGS: usize = 16;
@@ -28,9 +33,18 @@ impl Drop for Mapping {
 pub(super) struct Mappings(Vec<Mapping>);
 
 impl Mappings {
+    /// The first pixel of a screen buffer. Valid until the next call.
+    pub(super) fn pixels(&mut self, buffer: &DmaBuf) -> Result<*const u8, String> {
+        if !READABLE_LAYOUTS.contains(&buffer.modifier) {
+            return Err("the GPU driver cannot read the compositor's screen buffers".into());
+        }
+        let (start, _) = self.map(buffer.fd.as_fd(), buffer.len())?;
+        Ok(unsafe { start.add(buffer.offset as usize) })
+    }
+
     /// The start of a buffer and how many bytes can be read there, at least
     /// `len`. Valid until the next call.
-    pub(super) fn map(&mut self, fd: BorrowedFd, len: usize) -> Result<(*const u8, usize), String> {
+    fn map(&mut self, fd: BorrowedFd, len: usize) -> Result<(*const u8, usize), String> {
         let id = identify(fd)?;
         let known = self.0.iter().position(|mapping| mapping.id == id).map(|at| self.0.remove(at));
         let mapping = match known {
@@ -74,7 +88,7 @@ fn open(fd: BorrowedFd, id: BufferId, len: usize) -> Result<Mapping, String> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+    use std::os::fd::{FromRawFd, OwnedFd};
 
     fn buffer(value: u8, len: usize) -> OwnedFd {
         let fd = unsafe { libc::memfd_create(c"scythe-test".as_ptr(), 0) };

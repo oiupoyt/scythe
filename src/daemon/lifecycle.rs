@@ -1,9 +1,11 @@
 //! Stopping, restarting, and noticing that the power cable was pulled.
 
 use super::ipc_server::Request;
+use super::state::{DaemonState, Phase};
 use crate::config::ScytheConfig;
 use crate::ipc::Command;
 use crossbeam_channel::{Receiver, Sender, bounded};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Carries the sender on which the recorder reports that every file is
@@ -22,14 +24,11 @@ fn wait_for_shutdown_ack(ack: &Receiver<()>, limit: Duration) -> bool {
 
 /// Asks the recorder to finalize everything, waits for it, then exits.
 /// Used by StopDaemon, SIGINT and SIGTERM.
-pub(super) fn shut_down(recorder: &ShutdownSender, reason: &str) -> ! {
+pub(super) fn shut_down(state: &DaemonState, recorder: &ShutdownSender, reason: &str) -> ! {
     println!("{}: finalizing recordings before exit...", reason);
     #[cfg(target_os = "linux")]
     crate::hotkey_binding::stop();
-    let (ack_tx, ack_rx) = bounded(1);
-    if recorder.send(ack_tx).is_err() || !wait_for_shutdown_ack(&ack_rx, SHUTDOWN_FINALIZE_LIMIT) {
-        eprintln!("Recorder did not confirm finalize within {:?}; exiting anyway.", SHUTDOWN_FINALIZE_LIMIT);
-    }
+    finish_files(state, recorder);
     #[cfg(unix)]
     let _ = std::fs::remove_file(crate::ipc::get_socket_path());
     #[cfg(windows)]
@@ -37,9 +36,54 @@ pub(super) fn shut_down(recorder: &ShutdownSender, reason: &str) -> ! {
     std::process::exit(0);
 }
 
+/// Has the recorder finish every file, if there is a recorder yet.
+fn finish_files(state: &DaemonState, recorder: &ShutdownSender) {
+    if matches!(state.phase(), Phase::Starting | Phase::Failed) {
+        return;
+    }
+    let (ack_tx, ack_rx) = bounded(1);
+    if recorder.send(ack_tx).is_err() || !wait_for_shutdown_ack(&ack_rx, SHUTDOWN_FINALIZE_LIMIT) {
+        eprintln!("Recorder did not confirm finalize within {:?}; exiting anyway.", SHUTDOWN_FINALIZE_LIMIT);
+    }
+}
+
+/// The desktop is gone. Finishes the files and starts over, to wait for the
+/// next one.
+#[cfg(target_os = "linux")]
+pub(super) fn start_over(state: &DaemonState, recorder: &ShutdownSender) -> ! {
+    println!("The desktop session ended.");
+    finish_files(state, recorder);
+    run_in_session(&crate::session::Env::new())
+}
+
+/// Runs this daemon again as a part of a session.
+#[cfg(target_os = "linux")]
+pub(super) fn run_in_session(env: &crate::session::Env) -> ! {
+    run_again(|cmd| {
+        for (name, value) in crate::session::changes(env) {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
+    })
+}
+
+/// Puts a new daemon in the place of this one, in the same process: systemd
+/// notices nothing, and there is no moment with two of them.
+#[cfg(unix)]
+fn run_again(prepare: impl FnOnce(&mut std::process::Command)) -> ! {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = crate::platform::self_command();
+    cmd.args(daemon_restart_args(std::env::args().skip(1)));
+    prepare(&mut cmd);
+    eprintln!("Could not start again: {}", cmd.exec());
+    std::process::exit(1);
+}
+
 /// Shuts down on Ctrl+C, and on the SIGTERM that `systemctl --user stop`,
 /// logout and install.sh send.
-pub(super) async fn shut_down_on_signal(recorder: ShutdownSender) {
+pub(super) async fn shut_down_on_signal(state: Arc<DaemonState>, recorder: ShutdownSender) {
     #[cfg(unix)]
     let reason = {
         use tokio::signal::unix::{SignalKind, signal};
@@ -60,7 +104,7 @@ pub(super) async fn shut_down_on_signal(recorder: ShutdownSender) {
         "Received Ctrl+C"
     };
     // The wait blocks, so it runs off the async runtime.
-    let _ = tokio::task::spawn_blocking(move || shut_down(&recorder, reason)).await;
+    let _ = tokio::task::spawn_blocking(move || shut_down(&state, &recorder, reason)).await;
 }
 
 /// Arguments for re-launching this daemon after a capture-settings change.
@@ -78,17 +122,24 @@ fn daemon_restart_args(current: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 /// Starts a new daemon in place of this one.
+#[cfg(unix)]
 pub(super) fn restart() -> ! {
     println!("Restarting the daemon for a new capture session...");
-    if !restart_service() {
-        let mut cmd = crate::platform::self_command();
-        crate::platform::spawn_detached(cmd.args(daemon_restart_args(std::env::args().skip(1))));
-        std::thread::sleep(Duration::from_millis(150));
-    }
+    run_again(|_| {})
+}
+
+/// Starts a new daemon in place of this one.
+#[cfg(not(unix))]
+pub(super) fn restart() -> ! {
+    println!("Restarting the daemon for a new capture session...");
+    let mut cmd = crate::platform::self_command();
+    crate::platform::spawn_detached(cmd.args(daemon_restart_args(std::env::args().skip(1))));
+    std::thread::sleep(Duration::from_millis(150));
     std::process::exit(0);
 }
 
-/// Has systemd restart the daemon, if it runs as a service.
+/// Has systemd restart the daemon, if it runs as a service. For other
+/// programs only: the daemon itself uses `restart`.
 #[cfg(unix)]
 pub(super) fn restart_service() -> bool {
     let systemctl = |args: &[&str]| {

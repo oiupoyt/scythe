@@ -1,14 +1,12 @@
 //! Recording through `parec`, which works with PulseAudio and PipeWire.
 
 use super::convert::soft_limit;
-use super::levels::AudioLevels;
-use super::{Error, Source};
-use crossbeam_channel::Sender;
+use super::{Error, Sink};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What the system plays.
 pub(super) const SYSTEM: &str = "@DEFAULT_MONITOR@";
@@ -19,24 +17,50 @@ const PAIR: usize = 8;
 
 /// Whether parec is installed and has a sound server to talk to.
 pub(super) fn works() -> bool {
-    runs("parec", "--version") && runs("pactl", "info")
+    output("parec", &["--version"]).is_some() && server().is_some()
 }
 
-/// Runs a program and returns whether it succeeded. The recorder waits for
-/// this, so one that hangs is ended.
-fn runs(program: &str, argument: &str) -> bool {
-    let started = Command::new(program).arg(argument).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    let Ok(mut child) = started else { return false };
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < deadline {
-        if let Ok(Some(status)) = child.try_wait() {
-            return status.success();
-        }
-        std::thread::sleep(Duration::from_millis(2));
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Server {
+    PipeWire,
+    PulseAudio,
+}
+
+/// The sound server that is running. None if there is none, or no way to ask.
+pub(super) fn server() -> Option<Server> {
+    output("pactl", &["info"]).map(|info| server_in(&info))
+}
+
+/// PipeWire answers in PulseAudio's name: "PulseAudio (on PipeWire 1.6.2)".
+fn server_in(info: &str) -> Server {
+    let name = info.lines().find_map(|line| line.trim().strip_prefix("Server Name:")).unwrap_or_default();
+    if name.contains("PipeWire") { Server::PipeWire } else { Server::PulseAudio }
+}
+
+/// What a program prints, or None if it fails. The recorder waits for this,
+/// so one that hangs is ended.
+pub(super) fn output(program: &str, arguments: &[&str]) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(arguments)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (done, printed) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stdout.read_to_end(&mut text);
+        let _ = done.send(text);
+    });
+    let text = printed.recv_timeout(Duration::from_secs(1));
+    if text.is_err() {
+        let _ = child.kill();
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    false
+    let status = child.wait().ok()?;
+    text.ok().filter(|_| status.success()).map(|text| String::from_utf8_lossy(&text).to_string())
 }
 
 /// A running parec. It ends when this is dropped.
@@ -59,7 +83,7 @@ impl Drop for Recording {
     }
 }
 
-pub(super) fn start(device: &str, source: Source, gain: f32, levels: Arc<AudioLevels>, out: Sender<Vec<f32>>) -> Result<Recording, Error> {
+pub(super) fn start(device: &str, sink: Sink) -> Result<Recording, Error> {
     let mut child = Command::new("parec")
         .args(["-d", device, "--format=float32le", "--rate=48000", "--channels=2", "--raw", "--latency-msec=20"])
         .stdin(Stdio::null())
@@ -76,12 +100,12 @@ pub(super) fn start(device: &str, source: Source, gain: f32, levels: Arc<AudioLe
         let mut buffer = [0u8; 4096];
         while let Ok(read @ 1..) = stdout.read(&mut buffer) {
             pending.extend_from_slice(&buffer[..read]);
-            let samples = take_samples(&mut pending, gain);
+            let samples = take_samples(&mut pending, sink.volume);
             if samples.is_empty() {
                 continue;
             }
-            levels.update(source, &samples);
-            if out.send(samples).is_err() {
+            sink.levels.update(sink.meter, &samples);
+            if !sink.out.send(samples) {
                 break;
             }
         }
@@ -118,5 +142,20 @@ mod tests {
         }
         assert_eq!(read, sound);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn test_pipewire_is_not_taken_for_pulseaudio() {
+        assert_eq!(server_in("Server String: /run/user/1000/pulse/native\nServer Name: PulseAudio (on PipeWire 1.6.2)\n"), Server::PipeWire);
+        assert_eq!(server_in("Server Name: pulseaudio\nServer Version: 16.1\n"), Server::PulseAudio);
+    }
+
+    #[test]
+    fn test_a_program_that_hangs_is_given_up() {
+        let start = std::time::Instant::now();
+        assert_eq!(output("sleep", &["20"]), None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(output("echo", &["hello"]).as_deref(), Some("hello\n"));
+        assert_eq!(output("false", &[]), None);
     }
 }

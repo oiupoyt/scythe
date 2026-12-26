@@ -30,13 +30,6 @@ jobs:
             exit 1
           fi
 
-      - name: Check that the overlay takes its colours from the theme
-        run: |
-          if git grep -n 'Color32::\(from_\|WHITE\|BLACK\)' -- src/overlay ':!src/overlay/theme.rs' ':!src/overlay/tests.rs'; then
-            echo "Give these colours a name in src/overlay/theme.rs."
-            exit 1
-          fi
-
       - name: Install System Dependencies
         run: |
           sudo apt-get update
@@ -45,8 +38,9 @@ jobs:
             libavcodec-dev libavformat-dev libavutil-dev \
             libswresample-dev libswscale-dev libavfilter-dev libavdevice-dev \
             libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev \
-            libasound2-dev \
-            mesa-vulkan-drivers libvulkan1
+            libasound2-dev libwayland-dev libxkbcommon-dev \
+            mesa-vulkan-drivers libvulkan1 \
+            ffmpeg xvfb dbus python3-dbus python3-gi
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -100,6 +94,12 @@ jobs:
           test -x target/release/scythe
           ls -la target/release/scythe
 
+      - name: Record, replay and stop without a GPU
+        run: bash tests/e2e_mock.sh target/release/scythe
+
+      - name: Start in every kind of session
+        run: bash tests/launch.sh target/release/scythe
+
       - name: Hotkeys on a real X server and a real Sway
         run: |
           sudo apt-get install -y xvfb xdotool python3-xlib sway
@@ -131,7 +131,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             base-devel git rust clang pkgconf \
-            ffmpeg pipewire libva libxcb alsa-lib
+            ffmpeg pipewire libva libxcb alsa-lib wayland libxkbcommon
 
       - name: Checkout repository
         uses: actions/checkout@v4
