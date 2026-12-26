@@ -19,8 +19,9 @@ use std::ffi::{CString, c_char, c_int, c_long, c_uint, c_ulong};
 use std::os::fd::{AsFd, BorrowedFd, RawFd};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use x11_dl::{xcursor, xfixes, xlib, xrandr};
+use x11_dl::{xcursor, xfixes, xinput2, xlib, xrandr, xshm};
 
 /// Grabs are tried this often before giving up: for about a second, which
 /// covers a hotkey still held down. Its key grab ends on release.
@@ -122,6 +123,16 @@ fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.0
 }
 
+/// With SCYTHE_DEBUG_INPUT set, says every key and button the overlay is
+/// given, typed text included. For checking layouts and dead keys, and only
+/// in debug builds: a stream key is typed text too.
+fn input_log(what: std::fmt::Arguments) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if cfg!(debug_assertions) && *ON.get_or_init(|| std::env::var_os("SCYTHE_DEBUG_INPUT").is_some()) {
+        eprintln!("{}", what);
+    }
+}
+
 /// Lets SIGTERM and SIGALRM end the process. Nothing in the overlay handles
 /// them, but an ignored signal is inherited through exec, and the X server
 /// only gives grabbed input back once the process is gone. Returns whether
@@ -158,9 +169,14 @@ impl AsFd for XFd {
     }
 }
 
+/// How many requests the server has refused, to tell whether one went
+/// through after an XSync.
+static ERRORS: AtomicU32 = AtomicU32::new(0);
+
 /// Xlib's own error handler ends the process. A request the server refuses
 /// (a grab on a window just gone, a property it does not know) must not.
 unsafe extern "C" fn ignore_error(_: *mut xlib::Display, event: *mut xlib::XErrorEvent) -> c_int {
+    ERRORS.fetch_add(1, Ordering::Relaxed);
     if let Some(event) = unsafe { event.as_ref() } {
         debug(format_args!("x11: request {} failed with error {}", event.request_code, event.error_code));
     }
@@ -194,6 +210,10 @@ struct X {
     randr: Option<(xrandr::Xrandr, c_int)>,
     fixes: Option<xfixes::Xlib>,
     themes: Option<xcursor::Xcursor>,
+    /// With the extension's opcode.
+    input: Option<(xinput2::XInput2, c_int)>,
+    /// MIT-SHM, for copying the desktop without a compositor.
+    shared: Option<xshm::Xext>,
     display: *mut xlib::Display,
     root: xlib::Window,
     screen: c_int,
@@ -241,6 +261,17 @@ impl X {
                 (fixes.XFixesQueryExtension)(display, &mut event, &mut error) != 0
             });
             let themes = xcursor::Xcursor::open().ok();
+            let input = xinput2::XInput2::open().ok().and_then(|input| {
+                let (mut opcode, mut event, mut error) = (0, 0, 0);
+                if (xlib.XQueryExtension)(display, c"XInputExtension".as_ptr(), &mut opcode, &mut event, &mut error) == 0 {
+                    return None;
+                }
+                // Device grabs are XInput 2.0; asking for 2.2 is what the
+                // server answers events in.
+                let (mut major, mut minor) = (2, 2);
+                ((input.XIQueryVersion)(display, &mut major, &mut minor) == 0).then_some((input, opcode))
+            });
+            let shared = xshm::Xext::open().ok().filter(|shared| (shared.XShmQueryExtension)(display) != 0);
 
             // Held keys arrive as presses alone, without a release between.
             let mut supported = 0;
@@ -290,7 +321,7 @@ impl X {
                 compositor: found[16],
             };
             let input_method = open_input_method(&xlib, display);
-            Ok(Self { xlib, randr, fixes, themes, display, root, screen, atoms, xwayland, input_method })
+            Ok(Self { xlib, randr, fixes, themes, input, shared, display, root, screen, atoms, xwayland, input_method })
         }
     }
 
@@ -328,13 +359,39 @@ impl X {
         unsafe { (self.xlib.XGetSelectionOwner)(self.display, self.atoms.compositor) != 0 }
     }
 
-    unsafe fn pointer(&self) -> (i32, i32) {
+    /// Where the pointer is, and the buttons and modifiers held.
+    unsafe fn pointer(&self) -> (i32, i32, c_uint) {
         let (mut root, mut child) = (0, 0);
         let (mut x, mut y, mut window_x, mut window_y, mut mask) = (0, 0, 0, 0, 0);
         unsafe {
             (self.xlib.XQueryPointer)(self.display, self.root, &mut root, &mut child, &mut x, &mut y, &mut window_x, &mut window_y, &mut mask);
         }
-        (x, y)
+        (x, y, mask)
+    }
+
+    /// The keys held down, one bit per keycode.
+    unsafe fn keymap(&self) -> [u8; 32] {
+        let mut keymap = [0u8; 32];
+        unsafe { (self.xlib.XQueryKeymap)(self.display, keymap.as_mut_ptr().cast()) };
+        keymap
+    }
+
+    /// Every XInput2 device: id, use, and the master it is attached to.
+    unsafe fn devices(&self) -> Vec<(i32, i32, i32)> {
+        let Some((input, _)) = &self.input else { return Vec::new() };
+        unsafe {
+            let mut count = 0;
+            let list = (input.XIQueryDevice)(self.display, xinput2::XIAllDevices, &mut count);
+            if list.is_null() {
+                return Vec::new();
+            }
+            let devices = std::slice::from_raw_parts(list, count.max(0) as usize)
+                .iter()
+                .map(|device| (device.deviceid, device._use, device.attachment))
+                .collect();
+            (input.XIFreeDeviceInfo)(list);
+            devices
+        }
     }
 
     /// The window with the keyboard focus, 0 for none and 1 for PointerRoot.
@@ -433,20 +490,86 @@ impl X {
     /// What the screen shows at `place`, for a window that cannot be
     /// transparent.
     unsafe fn capture(&self, place: Place) -> Option<egui::ColorImage> {
+        let started = Instant::now();
+        let (pixels, how) = match unsafe { self.capture_shared(place) } {
+            Some(pixels) => (Some(pixels), "shared memory"),
+            None => (unsafe { self.capture_copied(place) }, "a copy"),
+        };
+        debug(format_args!("x11: desktop taken through {} in {:.1} ms", how, ms(started)));
+        Some(egui::ColorImage::new([place.width as usize, place.height as usize], pixels?))
+    }
+
+    /// The pixels of an image of `place`'s size, or None.
+    unsafe fn read_image(image: &xlib::XImage, place: Place) -> Option<Vec<Color32>> {
+        let (width, height, stride) = (image.width.max(0) as usize, image.height.max(0) as usize, image.bytes_per_line.max(0) as usize);
+        if image.bits_per_pixel != 32 || image.byte_order != 0 || image.data.is_null() || (width, height) != (place.width as usize, place.height as usize) {
+            return None;
+        }
+        let data = unsafe { std::slice::from_raw_parts(image.data as *const u8, stride * height) };
+        pixels_from_ximage(data, width, height, stride, [image.red_mask, image.green_mask, image.blue_mask])
+    }
+
+    /// Through MIT-SHM: the server writes the pixels straight into memory
+    /// shared with this process. Several times faster than a copy over the
+    /// socket, and only possible on the same machine.
+    unsafe fn capture_shared(&self, place: Place) -> Option<Vec<Color32>> {
+        let shared = self.shared.as_ref()?;
+        let (xlib, display) = (&self.xlib, self.display);
+        unsafe {
+            let visual = (xlib.XDefaultVisual)(display, self.screen);
+            let depth = (xlib.XDefaultDepth)(display, self.screen) as c_uint;
+            let mut segment: xshm::XShmSegmentInfo = std::mem::zeroed();
+            let image = (shared.XShmCreateImage)(display, visual, depth, xlib::ZPixmap, null_mut(), &mut segment, place.width, place.height);
+            if image.is_null() {
+                return None;
+            }
+            let size = (*image).bytes_per_line.max(0) as usize * (*image).height.max(0) as usize;
+            segment.shmid = libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600);
+            let address = (segment.shmid >= 0).then(|| libc::shmat(segment.shmid, null(), 0)).filter(|address| *address as isize != -1);
+            let mut pixels = None;
+            if let Some(address) = address {
+                segment.shmaddr = address.cast();
+                (*image).data = address.cast();
+                let errors = ERRORS.load(Ordering::Relaxed);
+                (shared.XShmAttach)(display, &mut segment);
+                (xlib.XSync)(display, xlib::False);
+                // Freed once both sides let go, even if this process dies.
+                libc::shmctl(segment.shmid, libc::IPC_RMID, null_mut());
+                if ERRORS.load(Ordering::Relaxed) == errors {
+                    let asked = Instant::now();
+                    if (shared.XShmGetImage)(display, self.root, image, place.x, place.y, !0) != 0 {
+                        let copied = ms(asked);
+                        let converting = Instant::now();
+                        pixels = Self::read_image(&*image, place);
+                        debug(format_args!("x11: the server copied the desktop in {:.1} ms, turned into pixels in {:.1} ms", copied, ms(converting)));
+                    }
+                    (shared.XShmDetach)(display, &mut segment);
+                    (xlib.XSync)(display, xlib::False);
+                }
+                libc::shmdt(address);
+            }
+            if segment.shmid >= 0 && address.is_none() {
+                libc::shmctl(segment.shmid, libc::IPC_RMID, null_mut());
+            }
+            // The memory was never Xlib's to free.
+            (*image).data = null_mut();
+            if let Some(destroy) = (*image).funcs.destroy_image {
+                destroy(image);
+            }
+            pixels
+        }
+    }
+
+    /// Over the socket, for a server elsewhere.
+    unsafe fn capture_copied(&self, place: Place) -> Option<Vec<Color32>> {
         unsafe {
             let image = (self.xlib.XGetImage)(self.display, self.root, place.x, place.y, place.width, place.height, !0, xlib::ZPixmap);
             let found = image.as_ref()?;
-            let (width, height, stride) = (found.width.max(0) as usize, found.height.max(0) as usize, found.bytes_per_line.max(0) as usize);
-            let pixels = (found.bits_per_pixel == 32 && found.byte_order == 0 && !found.data.is_null())
-                .then(|| std::slice::from_raw_parts(found.data as *const u8, stride * height))
-                .and_then(|data| {
-                    let masks = [found.red_mask, found.green_mask, found.blue_mask];
-                    rgba_from_ximage(data, width, height, stride, masks)
-                });
+            let pixels = Self::read_image(found, place);
             if let Some(destroy) = found.funcs.destroy_image {
                 destroy(image);
             }
-            Some(egui::ColorImage::from_rgba_unmultiplied([width, height], &pixels?))
+            pixels
         }
     }
 
@@ -728,11 +851,23 @@ struct Grab {
     attempt: u32,
     /// The next attempt, while one is due.
     timer: Option<RegistrationToken>,
+    /// XInput2 slave devices held, and whether each kind is taken. A kind
+    /// waits while a button or key of it is down.
+    devices: Vec<i32>,
+    pointers_taken: bool,
+    keyboards_taken: bool,
+    /// The master pointer, moved along on a real X server: its slaves are
+    /// detached, so the cursor would stand still.
+    master: Option<i32>,
 }
 
 impl Grab {
     fn active(&self) -> bool {
-        self.keyboard || self.pointer || self.timer.is_some()
+        self.keyboard || self.pointer || self.timer.is_some() || !self.devices.is_empty()
+    }
+
+    fn waits_for_devices(&self) -> bool {
+        self.keyboard && self.pointer && !(self.pointers_taken && self.keyboards_taken)
     }
 }
 
@@ -886,22 +1021,25 @@ impl Shell {
                         self.overlay.hide();
                     }
                 }
-                (xlib::KeyPress | xlib::KeyRelease, Some(Part::Main)) => self.key(&mut event.key, kind == xlib::KeyPress),
+                (xlib::GenericEvent, _) => self.device_event(event),
+                (xlib::KeyPress | xlib::KeyRelease, Some(Part::Main)) => {
+                    self.key(&mut event.key, kind == xlib::KeyPress);
+                    if kind == xlib::KeyRelease && self.grab.waits_for_devices() {
+                        self.take_devices();
+                    }
+                }
                 (xlib::ButtonPress | xlib::ButtonRelease, Some(Part::Main)) => {
                     let button = event.button;
                     self.modifiers(button.state);
-                    self.pointer_at(button.x, button.y);
-                    match press(button.button) {
-                        Some(Press::Button(which)) => self.main.canvas.pointer_button(which, kind == xlib::ButtonPress),
-                        Some(Press::Wheel(lines)) if kind == xlib::ButtonPress => {
-                            self.main.canvas.scrolled(egui::MouseWheelUnit::Line, lines);
-                        }
-                        _ => {}
+                    self.pointer_at(f64::from(button.x), f64::from(button.y));
+                    self.button(button.button, kind == xlib::ButtonPress);
+                    if kind == xlib::ButtonRelease && self.grab.waits_for_devices() {
+                        self.take_devices();
                     }
                 }
-                (xlib::MotionNotify, Some(Part::Main)) => self.pointer_at(event.motion.x, event.motion.y),
+                (xlib::MotionNotify, Some(Part::Main)) => self.pointer_at(f64::from(event.motion.x), f64::from(event.motion.y)),
                 (xlib::EnterNotify, Some(Part::Main)) => {
-                    self.pointer_at(event.crossing.x, event.crossing.y);
+                    self.pointer_at(f64::from(event.crossing.x), f64::from(event.crossing.y));
                     self.show_cursor();
                 }
                 (xlib::LeaveNotify, Some(Part::Main)) if event.crossing.mode == xlib::NotifyNormal => {
@@ -917,9 +1055,75 @@ impl Shell {
         self.main.canvas.set_modifiers(held(xlib::ControlMask), held(xlib::Mod1Mask), held(xlib::ShiftMask));
     }
 
-    fn pointer_at(&mut self, x: c_int, y: c_int) {
+    fn pointer_at(&mut self, x: f64, y: f64) {
         let scale = self.main.window.as_ref().map_or(1.0, |window| window.scale);
         self.main.canvas.pointer_moved(Pos2::new(x as f32 / scale, y as f32 / scale));
+    }
+
+    fn button(&mut self, button: c_uint, pressed: bool) {
+        let what = press(button);
+        input_log(format_args!("x11: button {} {}: {:?}", button, if pressed { "down" } else { "up" }, what));
+        match what {
+            Some(Press::Button(which)) => self.main.canvas.pointer_button(which, pressed),
+            Some(Press::Wheel(lines)) if pressed => self.main.canvas.scrolled(egui::MouseWheelUnit::Line, lines),
+            _ => {}
+        }
+    }
+
+    /// An XInput2 event from a grabbed slave device: read like the core
+    /// event it stands for.
+    unsafe fn device_event(&mut self, event: &mut xlib::XEvent) {
+        let x = self.x.clone();
+        let Some((_, opcode)) = &x.input else { return };
+        let cookie: &mut xlib::XGenericEventCookie = event.as_mut();
+        if cookie.extension != *opcode || unsafe { (x.xlib.XGetEventData)(x.display, cookie) } == 0 {
+            return;
+        }
+        let kind = cookie.evtype;
+        let device = unsafe { std::ptr::read(cookie.data as *const xinput2::XIDeviceEvent) };
+        unsafe { (x.xlib.XFreeEventData)(x.display, cookie) };
+        let Some(window) = self.main.window.as_ref().filter(|window| window.id == device.event) else { return };
+        let window = window.id;
+        let state = xi_state(device.mods.effective, device.group.effective);
+        match kind {
+            xinput2::XI_Motion => {
+                self.pointer_at(device.event_x, device.event_y);
+                // XWayland's cursor is the compositor's, and follows anyway.
+                if let Some(master) = self.grab.master.filter(|_| !x.xwayland)
+                    && let Some((input, _)) = &x.input
+                {
+                    unsafe { (input.XIWarpPointer)(x.display, master, 0, x.root, 0.0, 0.0, 0, 0, device.root_x, device.root_y) };
+                }
+            }
+            xinput2::XI_ButtonPress | xinput2::XI_ButtonRelease => {
+                self.modifiers(state);
+                self.pointer_at(device.event_x, device.event_y);
+                self.button(device.detail as c_uint, kind == xinput2::XI_ButtonPress);
+            }
+            xinput2::XI_KeyPress | xinput2::XI_KeyRelease => {
+                let mut core: xlib::XEvent = unsafe { std::mem::zeroed() };
+                let key: &mut xlib::XKeyEvent = core.as_mut();
+                key.type_ = if kind == xinput2::XI_KeyPress { xlib::KeyPress } else { xlib::KeyRelease };
+                key.serial = device.serial;
+                key.display = x.display;
+                key.window = window;
+                key.root = device.root;
+                key.time = device.time;
+                key.x = device.event_x as c_int;
+                key.y = device.event_y as c_int;
+                key.x_root = device.root_x as c_int;
+                key.y_root = device.root_y as c_int;
+                key.state = state;
+                key.keycode = device.detail as c_uint;
+                key.same_screen = xlib::True;
+                // Dead keys and compose, as for core events.
+                if unsafe { (x.xlib.XFilterEvent)(&mut core, 0) } != 0 {
+                    return;
+                }
+                unsafe { self.key(&mut core.key, kind == xinput2::XI_KeyPress) };
+            }
+            _ => {}
+        }
     }
 
     unsafe fn key(&mut self, event: &mut xlib::XKeyEvent, pressed: bool) {
@@ -946,16 +1150,25 @@ impl Shell {
             }
         }
         let code = event.keycode as u8;
-        // A layout without Latin letters still has them in the first group,
-        // for shortcuts.
-        let key = keys::from_symbol(symbol as u32)
-            .or_else(|| keys::from_symbol(unsafe { (x.xlib.XkbKeycodeToKeysym)(x.display, code, 0, 0) } as u32));
+        // A layout without Latin letters: shortcuts use the key's letter in
+        // the first group that has one, as desktop toolkits do.
+        let key = keys::from_symbol(symbol as u32).or_else(|| {
+            (0..4).find_map(|group| keys::from_symbol(unsafe { (x.xlib.XkbKeycodeToKeysym)(x.display, code, group, 0) } as u32))
+        });
         let repeat = if pressed {
             self.keys.press(code)
         } else {
             self.keys.release(code);
             false
         };
+        input_log(format_args!(
+            "x11: key {} {}{}: {:?} {:?}",
+            code,
+            if pressed { "down" } else { "up" },
+            if repeat { ", repeat" } else { "" },
+            key,
+            text
+        ));
         keys::deliver(&mut self.main.canvas, key, text.as_deref(), pressed, repeat);
     }
 
@@ -989,7 +1202,8 @@ impl Shell {
         let started = Instant::now();
         let x = self.x.clone();
         let monitors: Vec<Monitor> = self.monitors.iter().map(|(monitor, _)| *monitor).collect();
-        let Some(monitor) = pick_monitor(&monitors, unsafe { x.pointer() }) else { return };
+        let (pointer_x, pointer_y, _) = unsafe { x.pointer() };
+        let Some(monitor) = pick_monitor(&monitors, (pointer_x, pointer_y)) else { return };
         let frame = self.monitors.iter().find(|(found, _)| *found == monitor).map_or(frame_time(0), |(_, frame)| *frame);
         let scale = xft_scale(&unsafe { x.resources() });
         let mode = mode_for(part, x.xwayland, unsafe { x.focus() });
@@ -1072,7 +1286,7 @@ impl Shell {
 
     fn grab_or_retry(&mut self) {
         match self.try_grab() {
-            GrabStep::Held => {}
+            GrabStep::Held => self.take_devices(),
             GrabStep::GiveUp => self.give_up(),
             GrabStep::Retry => {
                 let again = |_: Instant, _: &mut (), shell: &mut Shell| {
@@ -1081,8 +1295,9 @@ impl Shell {
                         GrabStep::Retry => TimeoutAction::ToDuration(GRAB_RETRY),
                         step => {
                             shell.grab.timer = None;
-                            if step == GrabStep::GiveUp {
-                                shell.give_up();
+                            match step {
+                                GrabStep::GiveUp => shell.give_up(),
+                                _ => shell.take_devices(),
                             }
                             TimeoutAction::Drop
                         }
@@ -1091,6 +1306,47 @@ impl Shell {
                 self.grab.timer = self.events.insert_source(Timer::from_duration(GRAB_RETRY), again).ok();
             }
         }
+    }
+
+    /// Grabs the slave pointers and keyboards once no button and no key is
+    /// down. Games that read XInput2 raw events from the master devices,
+    /// which the core grabs do not stop, then get nothing either.
+    fn take_devices(&mut self) {
+        let x = self.x.clone();
+        let Some((input, _)) = &x.input else { return };
+        let Some(window) = self.main.window.as_ref().filter(|window| window.mode == Mode::Over) else { return };
+        let id = window.id;
+        let devices = unsafe { x.devices() };
+        let uses: Vec<(i32, i32)> = devices.iter().map(|(device, used, _)| (*device, *used)).collect();
+        let (pointers, keyboards) = slaves(&uses);
+        let mut wanted = Vec::new();
+        if !self.grab.pointers_taken && buttons_up(unsafe { x.pointer() }.2) {
+            self.grab.pointers_taken = true;
+            self.grab.master = devices.iter().find(|(device, _, _)| pointers.contains(device)).map(|(_, _, master)| *master);
+            wanted.extend(pointers);
+        }
+        if !self.grab.keyboards_taken && keys_up(&unsafe { x.keymap() }) {
+            self.grab.keyboards_taken = true;
+            wanted.extend(keyboards);
+        }
+        let events = [xinput2::XI_KeyPress, xinput2::XI_KeyRelease, xinput2::XI_ButtonPress, xinput2::XI_ButtonRelease, xinput2::XI_Motion];
+        for device in wanted {
+            let mut mask = xi_mask(&events);
+            let mut selection = xinput2::XIEventMask { deviceid: device, mask_len: mask.len() as c_int, mask: mask.as_mut_ptr() };
+            let async_mode = xinput2::XIGrabModeAsync;
+            let status = unsafe {
+                (input.XIGrabDevice)(x.display, device, id, xlib::CurrentTime, 0, async_mode, async_mode, xlib::False, &mut selection)
+            };
+            if status == xlib::GrabSuccess {
+                self.grab.devices.push(device);
+            }
+        }
+        debug(format_args!(
+            "x11: devices held {:?}{}{}",
+            self.grab.devices,
+            if self.grab.pointers_taken { "" } else { ", pointers once the buttons are up" },
+            if self.grab.keyboards_taken { "" } else { ", keyboards once the keys are up" },
+        ));
     }
 
     fn give_up(&mut self) {
@@ -1102,6 +1358,11 @@ impl Shell {
     fn release(&mut self) {
         if let Some(timer) = self.grab.timer.take() {
             self.events.remove(timer);
+        }
+        if let Some((input, _)) = &self.x.input {
+            for device in self.grab.devices.drain(..) {
+                unsafe { (input.XIUngrabDevice)(self.x.display, device, xlib::CurrentTime) };
+            }
         }
         // Ungrabbing what is not grabbed does nothing, so always ask.
         unsafe {
@@ -1378,32 +1639,76 @@ fn needs_backdrop(argb: bool, composited: bool) -> bool {
     !argb || !composited
 }
 
+/// The XInput2 devices to grab, from (id, use) pairs: the slave pointers
+/// and the slave keyboards. Grabbing them detaches them from the master
+/// devices, so games that read raw events from the masters get nothing.
+fn slaves(devices: &[(i32, i32)]) -> (Vec<i32>, Vec<i32>) {
+    let used_as = |wanted: i32| devices.iter().filter(|(_, used)| *used == wanted).map(|(id, _)| *id).collect();
+    (used_as(xinput2::XISlavePointer), used_as(xinput2::XISlaveKeyboard))
+}
+
+/// Whether no mouse button is down in a core state mask. A slave grabbed
+/// with a button down never gives its master the release.
+fn buttons_up(state: c_uint) -> bool {
+    // Button1Mask to Button5Mask.
+    state & (0x1f << 8) == 0
+}
+
+/// Whether no key is down in an XQueryKeymap bitmap. As for buttons: the
+/// key that opened the overlay is usually still held.
+fn keys_up(keymap: &[u8; 32]) -> bool {
+    // The first byte holds keycodes 0 to 7, which no key has.
+    keymap[1..].iter().all(|byte| *byte == 0)
+}
+
+/// A core event state from XInput2's effective modifiers and group.
+fn xi_state(modifiers: i32, group: i32) -> c_uint {
+    (modifiers as c_uint & 0xff) | ((group as c_uint & 3) << 13)
+}
+
+/// An XInput2 event mask with these event types set.
+fn xi_mask(events: &[i32]) -> [u8; 4] {
+    let mut mask = [0; 4];
+    for event in events.iter().map(|event| *event as usize).filter(|event| *event < 32) {
+        mask[event / 8] |= 1 << (event % 8);
+    }
+    mask
+}
+
 /// Turns a 32 bits per pixel, least significant byte first, XImage into
-/// RGBA. `masks` are the red, green and blue masks of the visual.
-fn rgba_from_ximage(data: &[u8], width: usize, height: usize, stride: usize, masks: [c_ulong; 3]) -> Option<Vec<u8>> {
+/// egui's pixels. `masks` are the red, green and blue masks of the visual.
+fn pixels_from_ximage(data: &[u8], width: usize, height: usize, stride: usize, masks: [c_ulong; 3]) -> Option<Vec<Color32>> {
     let row = width.checked_mul(4)?;
     let needed = stride.checked_mul(height.checked_sub(1)?)?.checked_add(row)?;
     if stride < row || data.len() < needed {
         return None;
     }
-    let channel = |pixel: u32, mask: c_ulong| {
-        let mask = mask as u32;
-        if mask == 0 {
-            return 0;
-        }
-        let shift = mask.trailing_zeros();
-        let most = u64::from(mask >> shift);
-        let value = u64::from((pixel & mask) >> shift);
-        ((value * 255 + most / 2) / most) as u8
-    };
-    let mut rgba = Vec::with_capacity(row * height);
+    let usual = masks == [0xff0000, 0xff00, 0xff];
+    let mut pixels = Vec::with_capacity(width * height);
     for line in data.chunks(stride).take(height) {
-        for pixel in line[..row].chunks_exact(4) {
-            let pixel = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
-            rgba.extend_from_slice(&[channel(pixel, masks[0]), channel(pixel, masks[1]), channel(pixel, masks[2]), 255]);
+        let line = line[..row].chunks_exact(4);
+        if usual {
+            pixels.extend(line.map(|pixel| Color32::from_rgb(pixel[2], pixel[1], pixel[0])));
+        } else {
+            pixels.extend(line.map(|pixel| {
+                let value = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+                Color32::from_rgb(channel(value, masks[0]), channel(value, masks[1]), channel(value, masks[2]))
+            }));
         }
     }
-    Some(rgba)
+    Some(pixels)
+}
+
+/// One channel of a pixel, scaled to 8 bits.
+fn channel(pixel: u32, mask: c_ulong) -> u8 {
+    let mask = mask as u32;
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let most = u64::from(mask >> shift);
+    let value = u64::from((pixel & mask) >> shift);
+    ((value * 255 + most / 2) / most) as u8
 }
 
 /// A mode's refresh rate in Hz, 0 if it cannot be told.
@@ -1542,18 +1847,6 @@ mod tests {
     }
 
     #[test]
-    fn test_ximage_pixels_become_rgba() {
-        let masks = [0xff0000, 0xff00, 0xff];
-        // Two pixels in B, G, R, X order, and 4 bytes of padding per row.
-        let data = [1, 2, 3, 0, 10, 20, 30, 0, 9, 9, 9, 9];
-        assert_eq!(rgba_from_ximage(&data, 2, 1, 12, masks), Some(vec![3, 2, 1, 255, 30, 20, 10, 255]));
-        assert_eq!(rgba_from_ximage(&data, 2, 2, 12, masks), None, "too little data for two rows");
-        // 10 bits per channel: full red.
-        let deep = 0x3ff0_0000u32.to_le_bytes();
-        assert_eq!(rgba_from_ximage(&deep, 1, 1, 4, [0x3ff0_0000, 0xffc00, 0x3ff]), Some(vec![255, 0, 0, 255]));
-    }
-
-    #[test]
     fn test_redraws_wait_for_the_next_frame() {
         let frame = frame_time(60);
         assert!(frame > Duration::from_millis(16) && frame < Duration::from_millis(17));
@@ -1562,6 +1855,59 @@ mod tests {
         assert_eq!(pace(Some(Duration::ZERO), frame), Some(frame), "an animation must not spin");
         assert_eq!(pace(Some(Duration::from_secs(2)), frame), Some(Duration::from_secs(2)));
         assert_eq!(pace(None, frame), None, "still: no redraws");
+    }
+
+    #[test]
+    fn test_the_slave_pointers_and_keyboards_are_grabbed() {
+        // Uses: 1 master pointer, 2 master keyboard, 3 slave pointer,
+        // 4 slave keyboard, 5 floating slave.
+        let devices = [(2, 1), (3, 2), (4, 3), (5, 4), (6, 3), (7, 4), (8, 5)];
+        assert_eq!(slaves(&devices), (vec![4, 6], vec![5, 7]));
+        assert_eq!(slaves(&[(2, 1), (3, 2)]), (vec![], vec![]));
+    }
+
+    #[test]
+    fn test_devices_are_taken_only_once_nothing_is_held() {
+        assert!(buttons_up(0));
+        assert!(buttons_up(0x1 | 0x4 | 0x2000), "Shift, Ctrl and the second group are no buttons");
+        assert!(!buttons_up(1 << 8), "button 1");
+        assert!(!buttons_up(1 << 12), "button 5");
+        let mut keymap = [0u8; 32];
+        assert!(keys_up(&keymap));
+        keymap[0] = 0xff;
+        assert!(keys_up(&keymap), "there are no keycodes below 8");
+        keymap[4] |= 1 << 6;
+        assert!(!keys_up(&keymap), "keycode 38, A, is down");
+        assert!(!keys_up(&{
+            let mut high = [0u8; 32];
+            high[31] = 0x80;
+            high
+        }), "keycode 255");
+    }
+
+    #[test]
+    fn test_xinput2_events_read_like_core_events() {
+        assert_eq!(xi_state(0x5, 0), 0x5, "Shift and Ctrl");
+        assert_eq!(xi_state(0x1, 1), 0x2001, "the second group: a second layout");
+        assert_eq!(xi_state(0x1ff, 7), 0xff | (3 << 13), "only the bits core events have");
+        assert_eq!(xi_mask(&[2, 3, 4, 5, 6]), [0x7c, 0, 0, 0], "keys, buttons and motion");
+        assert_eq!(xi_mask(&[]), [0; 4]);
+    }
+
+    #[test]
+    fn test_desktop_pixels_become_egui_pixels() {
+        let rgb = |r, g, b| Color32::from_rgb(r, g, b);
+        let data = [1, 2, 3, 0, 10, 20, 30, 0, 9, 9, 9, 9];
+        let usual = [0xff0000, 0xff00, 0xff];
+        assert_eq!(pixels_from_ximage(&data, 2, 1, 12, usual), Some(vec![rgb(3, 2, 1), rgb(30, 20, 10)]));
+        assert_eq!(pixels_from_ximage(&data, 2, 2, 12, usual), None, "too little data for two rows");
+        assert_eq!(pixels_from_ximage(&data, 1, 1, 4, [0xff, 0xff00, 0xff0000]), Some(vec![rgb(1, 2, 3)]), "red in the low byte");
+        let deep = 0x3ff0_0000u32.to_le_bytes();
+        assert_eq!(pixels_from_ximage(&deep, 1, 1, 4, [0x3ff0_0000, 0xffc00, 0x3ff]), Some(vec![rgb(255, 0, 0)]), "10 bits");
+        // A whole row in the usual format, every byte value.
+        let row: Vec<u8> = (0..=255u8).flat_map(|v| [v, v.wrapping_add(1), v.wrapping_add(2), 0]).collect();
+        let pixels = pixels_from_ximage(&row, 256, 1, 1024, usual).unwrap();
+        assert!(pixels.iter().enumerate().all(|(v, pixel)| *pixel == rgb((v as u8).wrapping_add(2), (v as u8).wrapping_add(1), v as u8)));
     }
 
     #[test]
