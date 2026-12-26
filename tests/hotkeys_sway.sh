@@ -48,4 +48,21 @@ sleep 1
 before=$(presses)
 press ctrl shift f9
 [ "$(presses)" = "$before" ] && pass "nothing is left behind" || fail "still heard after the end"
+
+# No portal here, so nothing can be recorded. The hotkeys work all the same.
+cp "$T/log" "$T/first.log"
+write_cfg "Ctrl+Shift+M" ""
+SESSION=(PATH="$PATH" LANG=C HOME="$T/home" XDG_RUNTIME_DIR="$RUN" DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/no-bus"
+    SWAYSOCK="$SOCKET" WAYLAND_DISPLAY="$SCREEN" XDG_SESSION_TYPE=wayland)
+env -i "${SESSION[@]}" setsid "$BIN" daemon > "$T/log" 2>&1 &
+PIDS+=($!)
+wait_for "Cannot record" "$T/log" || fail "the recorder has no problem without a portal"
+wait_for "using Sway" "$T/log" || fail "the recorder does not use Sway"
+sleep 0.5
+expect "a recorder that cannot record hears hotkeys" 1 press ctrl shift m
+write_cfg "Ctrl+Shift+F9" ""
+env -i "${SESSION[@]}" "$BIN" --reload
+sleep 1
+expect "and changed ones" 1 press ctrl shift f9
+expect "and no longer the old one" 0 press ctrl shift m
 finish

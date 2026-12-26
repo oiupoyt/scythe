@@ -15,6 +15,7 @@ mod x11;
 use crate::config::ScytheConfig;
 use crate::hotkey::{Combo, HotkeyAction};
 use crate::ipc::HotkeyProblem;
+use crate::session::Session;
 use crossbeam_channel::{Sender, bounded};
 use service::{Message, Service};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -65,11 +66,10 @@ enum Method {
 /// The ways to try, best first. A compositor asks nothing and knows every
 /// key. X11 asks nothing either, but on Wayland it sees only its own
 /// programs.
-fn methods(wayland: bool) -> &'static [Method] {
-    if wayland {
-        &[Method::Hyprland, Method::Sway, Method::Portal, Method::X11Programs]
-    } else {
-        &[Method::X11, Method::Portal]
+fn methods(session: Option<Session>) -> &'static [Method] {
+    match session {
+        Some(Session::Wayland) => &[Method::Hyprland, Method::Sway, Method::Portal, Method::X11Programs],
+        _ => &[Method::X11, Method::Portal],
     }
 }
 
@@ -83,11 +83,6 @@ fn open_first<T>(methods: &[Method], mut open: impl FnMut(Method) -> Result<T, S
         }
     }
     Err(reasons.join("; "))
-}
-
-fn is_wayland() -> bool {
-    let set = |name: &str| std::env::var(name).unwrap_or_default();
-    !set("WAYLAND_DISPLAY").is_empty() || set("XDG_SESSION_TYPE").eq_ignore_ascii_case("wayland")
 }
 
 fn open(method: Method, on_press: &OnPress, messages: &Sender<Message>) -> Result<Box<dyn Binder>, String> {
@@ -161,7 +156,7 @@ pub fn start(config: &ScytheConfig, on_press: impl Fn(HotkeyAction) + Send + Syn
     let on_press: OnPress = Arc::new(on_press);
     let controller_press = Arc::clone(&on_press);
     let sender = messages.clone();
-    let open = move || open_first(methods(is_wayland()), |method| {
+    let open = move || open_first(methods(crate::session::current()), |method| {
         let opened = open(method, &on_press, &sender);
         if opened.is_ok() {
             println!("Hotkeys: using {:?}", method);
@@ -209,9 +204,17 @@ mod tests {
     #[test]
     fn test_a_compositor_is_asked_before_the_portal_and_x11_last_on_wayland() {
         use Method::*;
-        assert_eq!(methods(true), [Hyprland, Sway, Portal, X11Programs]);
+        assert_eq!(methods(Some(Session::Wayland)), [Hyprland, Sway, Portal, X11Programs]);
         // No dialog where none is needed.
-        assert_eq!(methods(false), [X11, Portal]);
+        assert_eq!(methods(Some(Session::X11)), [X11, Portal]);
+    }
+
+    /// systemd can start the recorder before the desktop. Asking the portal
+    /// then would start it without one, and it stays that way. The recorder
+    /// starts over once there is a desktop.
+    #[test]
+    fn test_nobody_is_asked_before_there_is_a_desktop() {
+        assert_eq!(methods(None), []);
     }
 
     #[test]
