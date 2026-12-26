@@ -128,10 +128,7 @@ impl IpcServer {
                 }
                 .to_string();
             }),
-            Command::ShowOverlay => {
-                show_overlay();
-                Ok(())
-            }
+            Command::ShowOverlay => show_overlay(),
             Command::StopDaemon => shut_down(&self.shutdown, "StopDaemon requested"),
             command => self.ask_recorder(command),
         }
@@ -175,10 +172,11 @@ impl IpcServer {
 }
 
 /// Opens the overlay without closing one that is open.
-fn show_overlay() {
-    if crate::pidfile::other_owner(&crate::ipc::get_overlay_pid_path()).is_none() {
-        crate::platform::spawn_detached(crate::platform::self_command().arg("--menu"));
-    }
+fn show_overlay() -> Reply {
+    #[cfg(unix)]
+    return crate::ipc::send_overlay_message(&crate::ipc::OverlayMessage::Show).map_err(|e| e.to_string());
+    #[cfg(not(unix))]
+    Err("the overlay does not run here yet".to_string())
 }
 
 #[cfg(test)]

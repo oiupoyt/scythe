@@ -507,9 +507,6 @@ fn replace_program_files(new: &std::path::Path, install_dir: &std::path::Path) -
 /// Starts the new version after an update and ends this process.
 pub fn restart_application() -> ! {
     crate::daemon::replace_running();
-    // This process still counts as the open overlay, which the new one
-    // would close.
-    crate::ipc::clean_overlay_pid();
     // The path of the running program is inside the old image.
     let mut cmd = match std::env::var_os("APPIMAGE") {
         Some(image) => std::process::Command::new(image),

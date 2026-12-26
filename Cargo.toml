@@ -20,19 +20,25 @@ serde_json = "1.0.151"
 tokio = { version = "1.53.1", features = ["rt", "macros", "rt-multi-thread", "signal", "time"] }
 dirs = "6.0.0"
 cpal = "0.18.2"
-eframe = "0.31"
-egui = "0.31"
+egui = { version = "0.38.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 # Renders the overlay without a display for the screenshot test.
-egui_kittest = { version = "0.31.1", features = ["wgpu", "eframe", "snapshot"] }
+egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13.13", features = ["screencast"] }
 pipewire = "0.10.1"
 xcb = { version = "1.7.1", features = ["shm", "xfixes"] }
 memmap2 = "0.9.11"
+# The overlay's windows and drawing.
+smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
+wayland-egl = "0.32.11"
+khronos-egl = { version = "6.0.0", features = ["dynamic"] }
+glow = "0.17.0"
+egui_glow = "0.38.1"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 
 [profile.release]
 opt-level = 3
