@@ -142,7 +142,9 @@ impl Host for World {
         true
     }
 
-    fn notify(&mut self, _title: &str, _text: &str, _icon: ToastIcon) {}
+    fn notify(&mut self, title: &str, text: &str, _icon: ToastIcon) {
+        self.log.add(format!("notify {}: {}", title, text));
+    }
 
     fn rebind_hotkeys(&mut self, _config: &ScytheConfig) {
         self.log.add("rebind");
@@ -664,4 +666,22 @@ fn test_sound_that_cannot_be_recorded_is_reported() {
     let config = ScytheConfig { mic_volume: 0.1, ..no_replay() };
     assert!(matches!(bench.recorder.apply_config(config, Some(reply)), After::GoOn));
     assert_eq!(answer.try_recv(), Ok(Err("this system uses PulseAudio".into())));
+}
+
+/// The stream just went off, and the user went on talking to nobody.
+#[test]
+fn test_a_livestream_that_breaks_is_reported() {
+    let mut bench = Bench::new(no_replay(), World::default());
+    let time = bench.recorder.time_bases;
+    let mut end = |lost| {
+        bench.recorder.stream = Some(Livestream::ended(lost, time));
+        bench.recorder.state.streaming.start(Instant::now());
+        bench.recorder.tick(bench.start + Duration::from_millis(100));
+        assert!(bench.recorder.stream.is_none());
+        assert_eq!(bench.recorder.state.streaming.seconds(Instant::now()), None);
+        bench.log.take().into_iter().filter(|entry| entry.starts_with("notify")).collect::<Vec<_>>()
+    };
+    assert_eq!(end(Some("Broken pipe")), ["notify LIVESTREAM: The connection to the server was lost: Broken pipe"]);
+    // One that never connected: the answer to the command said so.
+    assert!(end(None).is_empty());
 }

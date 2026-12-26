@@ -216,7 +216,7 @@ impl Muxer {
             av_packet_free(&mut new_pkt);
 
             if ret < 0 {
-                return Err(format!("Failed to write frame: {}", ret));
+                return Err(format!("Failed to write: {}", crate::encoder::error_text(ret)));
             }
         }
         Ok(())
@@ -240,7 +240,7 @@ impl Muxer {
         }
         let ret = unsafe { av_write_trailer(self.fmt_ctx) };
         self.close();
-        if ret < 0 { Err(format!("Failed to write trailer: {}", ret)) } else { Ok(()) }
+        if ret < 0 { Err(format!("Failed to write the end of the file: {}", crate::encoder::error_text(ret))) } else { Ok(()) }
     }
 
     fn close(&mut self) {

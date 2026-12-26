@@ -154,7 +154,9 @@ impl Host for Daemon {
     }
 
     fn notify(&mut self, title: &str, text: &str, icon: ToastIcon) {
-        crate::overlay::show_shadowplay_toast(title, text, icon);
+        // The overlay may have to start first. Encoding does not wait for it.
+        let (title, text) = (title.to_string(), text.to_string());
+        std::thread::spawn(move || crate::overlay::show_shadowplay_toast(&title, &text, icon));
     }
 
     fn rebind_hotkeys(&mut self, config: &ScytheConfig) {
