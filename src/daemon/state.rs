@@ -33,8 +33,7 @@ impl Activity {
     }
 
     pub(super) fn pause(&self, now: Instant) {
-        if false
-            && let Some(span) = self.span().as_mut()
+        if let Some(span) = self.span().as_mut()
             && let Some(since) = span.since.take()
         {
             span.before += now.saturating_duration_since(since);

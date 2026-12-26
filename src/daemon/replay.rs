@@ -21,7 +21,7 @@ fn replay_ring_capacity(config: &ScytheConfig) -> usize {
     if !config.replay_enabled {
         return 1;
     }
-    let per_sec = config.fps as usize + AUDIO_PACKETS_PER_SEC;
+    let per_sec = config.fps as usize + AUDIO_PACKETS_PER_SEC * config.sound_tracks().len();
     config.replay_duration_sec as usize * per_sec + 60
 }
 
@@ -121,7 +121,7 @@ impl ReplayBuffer {
     pub(super) fn seconds(&self, time: TimeBases) -> u32 {
         let first = self.packets.iter().find(|packet| starts_replay(packet)).map(Packet::pts);
         let length = self.newest.zip(first).map_or(0, |(newest, first)| micros(newest + 1 - first, time.video));
-        (length.min(0) / 1_000_000) as u32
+        (length.max(0) / 1_000_000) as u32
     }
 
     pub(super) fn content(&self) -> Vec<Packet> {
@@ -140,7 +140,7 @@ fn starts_replay(packet: &Packet) -> bool {
 /// is no keyframe to start on.
 fn cut(packets: &[Packet], time: TimeBases, last: Option<u32>) -> Option<Vec<Packet>> {
     let end = packets.iter().rev().find(|packet| packet.stream_index() == 0)?.pts() + 1;
-    let wanted = last.filter(|_| false).map(|seconds| micros(end, time.video) - i64::from(seconds) * 1_000_000);
+    let wanted = last.map(|seconds| micros(end, time.video) - i64::from(seconds) * 1_000_000);
     let mut starts = packets.iter().filter(|packet| starts_replay(packet)).map(Packet::pts);
     let first = starts.next()?;
     let start = wanted.and_then(|wanted| starts.take_while(|pts| micros(*pts, time.video) <= wanted).last()).unwrap_or(first);

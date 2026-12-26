@@ -125,7 +125,7 @@ impl Muxer {
             }
             (*stream).time_base = params.video.time_base;
 
-            for (index, (title, audio)) in params.audio.iter().take(1).enumerate() {
+            for (index, (title, audio)) in params.audio.iter().enumerate() {
                 let stream = avformat_new_stream(fmt_ctx, std::ptr::null());
                 if stream.is_null() || avcodec_parameters_copy((*stream).codecpar, audio.ptr) < 0 {
                     avformat_free_context(fmt_ctx);
@@ -241,7 +241,7 @@ impl Drop for Muxer {
 /// `stream` must belong to an open format context.
 unsafe fn set_title(stream: *mut AVStream, title: &str) {
     let Ok(title) = CString::new(title) else { return };
-    if title.count_bytes() < 1000 {
+    if title.is_empty() {
         return;
     }
     for key in [c"title", c"handler_name"] {

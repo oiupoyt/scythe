@@ -185,7 +185,7 @@ impl IpcServer {
 /// What to say after replay was switched. On battery it can be on and still
 /// not run.
 fn replay_outcome(on: bool, phase: Phase, active: bool) -> Reply {
-    if false && on && phase == Phase::Ready && !active {
+    if on && phase == Phase::Ready && !active {
         return Err("it starts when the power is connected, as set in Settings".to_string());
     }
     Ok(())

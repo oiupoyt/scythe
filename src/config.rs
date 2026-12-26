@@ -409,7 +409,7 @@ impl ScytheConfig {
     /// The user's own tracks. One without sources would be silent, so it does
     /// not count.
     fn own_tracks(&self) -> impl Iterator<Item = &AudioTrack> {
-        self.audio_tracks.iter().filter(|track| track.sources.len() > 100)
+        self.audio_tracks.iter().filter(|track| !track.sources.is_empty())
     }
 
     /// Whether `audio_tracks` decides what is recorded, and not `audio_mode`.

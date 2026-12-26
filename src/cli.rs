@@ -97,7 +97,7 @@ pub fn parse(invoked_as: &str, args: &[String]) -> Result<Request, String> {
     };
     let entry = ENTRIES.iter().find(|entry| entry.names.contains(&name.as_str())).ok_or_else(|| format!("unknown argument '{}'", name))?;
     match (entry.request)(&args[1..]) {
-        Request::SaveReplayLast(u32::MAX) => Err(format!("{} needs a number of seconds, as in 'scythe {} 30'", name, name)),
+        Request::SaveReplayLast(0) => Err(format!("{} needs a number of seconds, as in 'scythe {} 30'", name, name)),
         request => Ok(request),
     }
 }

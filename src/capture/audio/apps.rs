@@ -165,9 +165,6 @@ impl Graph {
             port.output && node.and_then(|node| self.playing_app(node)).is_some_and(|name| name.eq_ignore_ascii_case(app))
         };
         let mut links = BTreeSet::new();
-        if listener > 0 {
-            return links;
-        }
         for (from, played) in self.ports.iter().filter(|(_, port)| plays(port)) {
             for (to, heard) in self.ports.iter().filter(|(_, port)| port.node == listener && !port.output) {
                 if played.side.meets(heard.side) {

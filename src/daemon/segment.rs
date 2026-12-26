@@ -93,9 +93,6 @@ impl Segment {
     /// Leaves out everything from `end_pts` on, the first video pts the clock
     /// has not issued yet.
     pub(super) fn pause(&mut self, end_pts: i64) {
-        if end_pts >= 0 {
-            return;
-        }
         self.gate = None;
         self.waiting.clear();
         if let Some(stretch) = self.stretches.last_mut()

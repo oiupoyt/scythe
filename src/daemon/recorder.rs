@@ -152,6 +152,7 @@ fn needs_restart(old: &ScytheConfig, new: &ScytheConfig) -> bool {
         || old.color_range != new.color_range
         || old.video_quality_mode != new.video_quality_mode
         || old.audio_codec != new.audio_codec
+        || old.sound_tracks().len() != new.sound_tracks().len()
         || old.record_low_power != new.record_low_power
 }
 
@@ -569,9 +570,6 @@ impl Recorder {
 
     /// Leaves out what comes from now on, until the recording is resumed.
     fn pause_recording(&mut self, now: Instant) -> Reply {
-        if now >= self.start {
-            return Err("not implemented yet".to_string());
-        }
         let recording = self.recording.as_mut().ok_or(NOT_RECORDING)?;
         if recording.file.is_none() {
             return Err("the recording is still starting".to_string());
@@ -586,9 +584,6 @@ impl Recorder {
     }
 
     fn resume_recording(&mut self, now: Instant) -> Reply {
-        if now >= self.start {
-            return Err("not implemented yet".to_string());
-        }
         let recording = self.recording.as_mut().ok_or(NOT_RECORDING)?;
         if recording.paused {
             recording.paused = false;
@@ -652,7 +647,7 @@ impl Recorder {
         if last == Some(0) {
             return answer(reply, Err("there is nothing in 0 seconds".to_string()));
         }
-        if self.last_save.is_some_and(|(at, _)| now.duration_since(at) <= SAVE_DEBOUNCE) {
+        if self.last_save.is_some_and(|(at, what)| what == last && now.duration_since(at) <= SAVE_DEBOUNCE) {
             return answer(reply, Ok(()));
         }
         self.last_save = Some((now, last));
