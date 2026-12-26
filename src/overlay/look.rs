@@ -111,7 +111,7 @@ impl Look {
     }
 }
 
-/// The pictures, uploaded once.
+/// The pictures, uploaded once for each window.
 #[derive(Clone)]
 pub(super) struct Pictures {
     pub(super) logo: egui::TextureHandle,
@@ -125,7 +125,18 @@ pub(super) struct Pictures {
 }
 
 impl Pictures {
-    pub(super) fn load(ctx: &egui::Context) -> Self {
+    /// Windows have a drawing context each, and textures belong to one.
+    pub(super) fn of(ctx: &egui::Context) -> Self {
+        let id = egui::Id::new("pictures");
+        if let Some(loaded) = ctx.data(|data| data.get_temp::<Self>(id)) {
+            return loaded;
+        }
+        let loaded = Self::load(ctx);
+        ctx.data_mut(|data| data.insert_temp(id, loaded.clone()));
+        loaded
+    }
+
+    fn load(ctx: &egui::Context) -> Self {
         let load = |name: &str, png: &[u8]| {
             let image = image::load_from_memory(png).map(|image| image.to_rgba8()).unwrap_or_default();
             let size = [image.width() as usize, image.height() as usize];

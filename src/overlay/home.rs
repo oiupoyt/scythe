@@ -94,7 +94,7 @@ impl Overlay {
             self.tile(ui, look, rect, which);
         }
 
-        let pictures = self.pictures(ui.ctx());
+        let pictures = Pictures::of(ui.ctx());
         let column = left + tiles_width + look.px(20.0);
         let buttons = [
             ("Take a screenshot", &pictures.screenshot, Ask::Screenshot),
@@ -131,7 +131,7 @@ impl Overlay {
 
     fn tile(&mut self, ui: &mut Ui, look: Look, rect: Rect, which: Tile) {
         let face = self.face(which, look.accent);
-        let pictures = self.pictures(ui.ctx());
+        let pictures = Pictures::of(ui.ctx());
         let icon = match which {
             Tile::Replay => &pictures.replay,
             Tile::Record => &pictures.record,

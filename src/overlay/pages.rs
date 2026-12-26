@@ -41,7 +41,7 @@ impl Overlay {
         ui.painter().rect_filled(window, 0.0, PAGE);
         ui.painter().rect_filled(side, 0.0, PAGE_SIDE);
 
-        let pictures = self.pictures(ui.ctx());
+        let pictures = Pictures::of(ui.ctx());
         let (title, icon, about) = match page {
             Page::Replay => ("Instant Replay", &pictures.replay, "Keeps the last moments in memory, so you can save them after they happened."),
             Page::Record => ("Record", &pictures.record, "Records until you stop it."),

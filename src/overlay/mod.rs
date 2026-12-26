@@ -123,7 +123,6 @@ pub(crate) struct Overlay {
     status: DaemonStatus,
     /// Whether the recorder answers.
     online: bool,
-    pictures: Option<Pictures>,
     /// What was asked for and has to be carried out.
     asked: Vec<Ask>,
 }
@@ -158,10 +157,6 @@ impl Overlay {
         if toast { self.toast.as_ref().is_some_and(|toast| toast.since.elapsed() < TOAST_TIME) } else { self.open }
     }
 
-    fn pictures(&mut self, ctx: &egui::Context) -> Pictures {
-        self.pictures.get_or_insert_with(|| Pictures::load(ctx)).clone()
-    }
-
     fn problem(&self) -> Option<&'static str> {
         (!self.online).then_some("The recorder is not running.")
     }
@@ -181,7 +176,7 @@ impl Overlay {
 
         let bar = screen.with_max_y(screen.top() + look.px(56.0));
         ui.painter().rect_filled(bar, 0.0, TOP_BAR);
-        let pictures = self.pictures(ui.ctx());
+        let pictures = Pictures::of(ui.ctx());
         controls::picture(ui, &pictures.logo, pos2(bar.left() + look.px(32.0), bar.center().y), look.px(34.0), egui::Color32::WHITE);
         ui.painter().text(pos2(bar.left() + look.px(62.0), bar.center().y), Align2::LEFT_CENTER, "Scythe", look.font(19.0), TEXT);
         let close = Rect::from_min_max(pos2(bar.right() - bar.height(), bar.top()), bar.max);
@@ -207,7 +202,7 @@ impl Overlay {
 
     pub(crate) fn toast_ui(&mut self, ui: &mut egui::Ui) {
         let look = Look::new(accent(&self.config.accent_color), vec2(1920.0, 1080.0));
-        let pictures = self.pictures(ui.ctx());
+        let pictures = Pictures::of(ui.ctx());
         let Some(toast) = &self.toast else { return };
         let area = ui.max_rect();
         let (icon, colour) = match toast.icon {
