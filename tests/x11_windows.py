@@ -11,6 +11,7 @@ one per line:
     resize <name> <width> <height>
     raise <name>
     close <name>
+    pointer <x> <y>      (moves the pointer; the name is left out)
     quit
 """
 import ctypes
@@ -33,6 +34,7 @@ for name, args in {
     "XDestroyWindow": [c_void_p, c_ulong],
     "XSync": [c_void_p, c_int],
     "XCloseDisplay": [c_void_p],
+    "XWarpPointer": [c_void_p, c_ulong, c_ulong, c_int, c_int, c_uint, c_uint, c_int, c_int],
 }.items():
     getattr(X, name).argtypes = args
 
@@ -50,6 +52,10 @@ with open(sys.argv[1]) as commands:
         what, rest = words[0], words[1:]
         if what == "quit":
             break
+        if what == "pointer":
+            X.XWarpPointer(display, 0, root, 0, 0, 0, 0, int(rest[0]), int(rest[1]))
+            X.XSync(display, 0)
+            continue
         name = rest[0]
         if what == "open":
             x, y, w, h = map(int, rest[1:5])

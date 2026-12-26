@@ -87,6 +87,33 @@ impl View {
     }
 }
 
+/// The smallest side the hardware encoders take: AMD's refuses under 128
+/// pixels, NVIDIA's under 145.
+pub const MIN_SIDE: u32 = 160;
+/// The largest side most H.264 encoders take.
+pub const MAX_SIDE: u32 = 4096;
+
+/// A size the encoders take, as close to `size` as there is, with the same
+/// shape: a tiny region is scaled up, a huge screen down.
+pub fn encodable((width, height): (u32, u32)) -> (u32, u32) {
+    if width > 0 {
+        return (even(width), even(height));
+    }
+    let (w, h) = (width.max(1) as u64, height.max(1) as u64);
+    let (min, max) = (MIN_SIDE as u64, MAX_SIDE as u64);
+    let (w, h) = if w < min || h < min {
+        if w < h { (min, (h * min).div_ceil(w)) } else { ((w * min).div_ceil(h), min) }
+    } else {
+        (w, h)
+    };
+    let (w, h) = if w > max || h > max {
+        if w > h { (max, (h * max / w).max(min)) } else { ((w * max / h).max(min), max) }
+    } else {
+        (w, h)
+    };
+    (even(w.min(max) as u32), even(h.min(max) as u32))
+}
+
 /// Where a picture of one size goes on a canvas of another: as large as fits
 /// without changing its shape, in the middle. Edges fall on even pixels.
 pub fn fit((width, height): (u32, u32), (canvas_w, canvas_h): (u32, u32)) -> Rect {
@@ -127,7 +154,7 @@ pub fn window_canvas(window: (u32, u32), screen: Option<(u32, u32)>) -> (u32, u3
 pub enum Framing {
     /// Frames of one size, of which `area` is encoded at its own size. A
     /// frame of another size means the screen's mode changed.
-    Fixed { frame: (u32, u32), area: Rect },
+    Fixed { frame: (u32, u32), area: Rect, canvas: (u32, u32) },
     /// Frames of any size, each fitted into the canvas.
     Fit { canvas: (u32, u32) },
 }
@@ -136,17 +163,17 @@ impl Framing {
     /// For a source that says what it captures, given its first frame.
     pub fn new(first: (u32, u32), capturing: &Capturing) -> Self {
         if capturing.resizes {
-            return Framing::Fit { canvas: window_canvas(first, capturing.screen) };
+            return Framing::Fit { canvas: encodable(window_canvas(first, capturing.screen)) };
         }
         let whole = Rect::sized(first.0, first.1);
-        let area = capturing.crop.and_then(|crop| region_in_frame(&crop.region, &crop.screen, first)).unwrap_or(whole);
-        Framing::Fixed { frame: first, area: area.even() }
+        let area = capturing.crop.and_then(|crop| region_in_frame(&crop.region, &crop.screen, first)).unwrap_or(whole).even();
+        Framing::Fixed { frame: first, area, canvas: encodable((area.width, area.height)) }
     }
 
     /// The size of the encoded picture.
     pub fn canvas(&self) -> (u32, u32) {
         match self {
-            Framing::Fixed { area, .. } => (area.width, area.height),
+            Framing::Fixed { canvas, .. } => *canvas,
             Framing::Fit { canvas } => *canvas,
         }
     }
@@ -155,8 +182,8 @@ impl Framing {
     /// it, and capture has to start over.
     pub fn view(&self, frame: (u32, u32)) -> Option<View> {
         match self {
-            Framing::Fixed { frame: expected, area } => {
-                (frame == *expected).then(|| View { area: *area, place: Rect::sized(area.width, area.height) })
+            Framing::Fixed { frame: expected, area, canvas } => {
+                (frame == *expected).then(|| View { area: *area, place: fit((area.width, area.height), *canvas) })
             }
             Framing::Fit { canvas } => {
                 (frame.0 > 0 && frame.1 > 0).then(|| View { area: Rect::sized(frame.0, frame.1), place: fit(frame, *canvas) })
@@ -397,6 +424,22 @@ mod tests {
         assert_eq!(view.area, Rect::new(1800, 1000, 120, 80));
         let outside = Capturing { crop: Some(Crop { region: Rect::new(5000, 0, 10, 10), screen }), ..Capturing::default() };
         assert_eq!(Framing::new((1920, 1080), &outside).canvas(), (1920, 1080), "nothing to crop: the whole screen");
+    }
+
+    /// A small region stopped the daemon: AMD's encoder takes nothing under
+    /// 128 pixels.
+    #[test]
+    fn test_sizes_the_encoders_refuse_are_scaled_to_ones_they_take() {
+        assert_eq!(encodable((1920, 1080)), (1920, 1080));
+        assert_eq!(encodable((80, 80)), (160, 160));
+        assert_eq!(encodable((300, 100)), (480, 160));
+        assert_eq!(encodable((5120, 1440)), (4096, 1152));
+        assert_eq!(encodable((7680, 4320)), (4096, 2304));
+        assert_eq!(encodable((5000, 40)), (4096, 160), "a strip that fits no way keeps both limits");
+        let tiny = Capturing { crop: Some(Crop { region: Rect::new(10, 10, 80, 80), screen: Rect::sized(1920, 1080) }), ..Capturing::default() };
+        let framing = Framing::new((1920, 1080), &tiny);
+        assert_eq!(framing.canvas(), (160, 160));
+        assert_eq!(framing.view((1920, 1080)), Some(View { area: Rect::new(10, 10, 80, 80), place: Rect::sized(160, 160) }));
     }
 
     #[test]

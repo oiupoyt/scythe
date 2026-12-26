@@ -25,6 +25,8 @@ impl Log {
 /// Holds one frame back, like the hardware encoders do.
 struct FakeEncoders {
     log: Log,
+    /// The size of the encoded picture.
+    canvas: (u32, u32),
     held: Option<Packet>,
     keyframe: bool,
     error: Option<String>,
@@ -47,7 +49,8 @@ impl Encoders for FakeEncoders {
             #[cfg(target_os = "linux")]
             Frame::DmaBuf(_) => panic!("not a raw frame"),
         };
-        if view.area == crate::capture::target::Rect::sized(size.0, size.1) && view.place == view.area {
+        use crate::capture::target::Rect;
+        if view.area == Rect::sized(size.0, size.1) && view.place == Rect::sized(self.canvas.0, self.canvas.1) {
             self.log.add(format!("picture {}", id));
         } else {
             let place = view.place;
@@ -174,7 +177,8 @@ impl Bench {
     fn framed(config: ScytheConfig, world: World, framing: Framing) -> Self {
         let start = Instant::now();
         let log = world.log.clone();
-        let encoders = FakeEncoders { log: log.clone(), held: None, keyframe: false, error: world.encode_error.clone() };
+        let canvas = framing.canvas();
+        let encoders = FakeEncoders { log: log.clone(), canvas, held: None, keyframe: false, error: world.encode_error.clone() };
         let recorder = Recorder::new(
             config,
             Box::new(encoders),
@@ -487,15 +491,15 @@ fn sized(value: u8, width: u32, height: u32) -> Frame {
 #[test]
 fn test_a_resized_window_goes_on_in_the_same_recording() {
     let window = Capturing { resizes: true, ..Capturing::default() };
-    let mut bench = Bench::framed(no_replay(), World::default(), Framing::new((8, 4), &window));
+    let mut bench = Bench::framed(no_replay(), World::default(), Framing::new((320, 160), &window));
     let started = bench.ask(Command::StartRecording, 1000);
-    for (i, (width, height)) in [(8, 4), (4, 4), (16, 4), (8, 4)].into_iter().enumerate() {
+    for (i, (width, height)) in [(320, 160), (160, 160), (640, 160), (320, 160)].into_iter().enumerate() {
         let now = bench.at(1000 + i as u64 * 20);
         assert!(matches!(bench.recorder.frame_arrived(sized(i as u8, width, height), now), After::GoOn), "{}x{} ended it", width, height);
     }
     assert_eq!(started.try_recv(), Ok(Ok(())));
     let pictures: Vec<String> = bench.log.take().into_iter().filter(|entry| entry.starts_with("picture")).collect();
-    assert_eq!(pictures, ["picture 0", "picture 1 at 2,0 4x4", "picture 2 at 0,0 8x2", "picture 3"]);
+    assert_eq!(pictures, ["picture 0", "picture 1 at 80,0 160x160", "picture 2 at 0,40 320x80", "picture 3"]);
 }
 
 /// A new target is captured by a new daemon. The recording is finished

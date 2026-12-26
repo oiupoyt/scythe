@@ -21,6 +21,7 @@ case "$RUN" in "$REAL_RUN"*) echo "refusing: test runtime dir is inside the real
 
 XPID=""; WPID=""; DPID=""; FAILS=0
 cleanup() {
+    [ -s "$T/windows.log" ] && { echo "--- windows.log ---"; cat "$T/windows.log"; }
     [ -n "$DPID" ] && kill -9 -- "-$DPID" 2>/dev/null
     [ -n "$WPID" ] && kill "$WPID" 2>/dev/null
     [ -n "$XPID" ] && kill "$XPID" 2>/dev/null
@@ -164,6 +165,32 @@ if start_daemon; then
     case "$GONE" in *closed*) pass "a window from another session is reported gone: \"$GONE\"";; *) fail "a gone window shows as \"$GONE\"";; esac
     stop_daemon
 else fail "the daemon did not start for a gone window"; fi
+
+# The cursor is drawn when show_cursor is on: over the green window, the
+# region around the pointer is not all green.
+win close blue
+win pointer 520 460
+cat > "$T/cursor.py" <<'PY'
+import subprocess, sys
+raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", "1", "-i", sys.argv[1], "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+pixels = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
+odd = sum(1 for p in pixels if abs(p[0] - 0) > 40 or abs(p[1] - 255) > 40 or abs(p[2] - 0) > 40)
+print(odd)
+PY
+for cursor in false true; do
+    write_cfg ', "capture_target": "region", "capture_region": [480, 420, 80, 80]'
+    sed -i "s/\"show_cursor\": false/\"show_cursor\": $cursor/" "$T/home/.config/scythe/config.json"
+    rm -f "$OUT"/*.mp4
+    if start_daemon; then
+        capturing >/dev/null; ipc StartRecording; sleep 2; ipc StopRecording; sleep 2; stop_daemon
+        ODD=$(python3 "$T/cursor.py" "$(ls -t "$OUT"/Recording*.mp4 | head -1)")
+        echo "NOTE  show_cursor $cursor: $ODD pixels of the region are not the window's green"
+        eval "ODD_$cursor=$ODD"
+    else
+        fail "cursor: the daemon did not answer"; tail -5 "$T/daemon.log"
+    fi
+done
+if [ "${ODD_true:-0}" -gt 20 ] && [ "${ODD_false:-1}" -lt 5 ]; then pass "the cursor is drawn only when shown"; else fail "cursor: ${ODD_false:-?} pixels without it, ${ODD_true:-?} with it"; fi
 
 win quit
 if [ "$FAILS" -eq 0 ]; then echo "ALL PASSED"; exit 0; fi
