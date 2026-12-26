@@ -64,7 +64,7 @@ printf '[preferred]\ndefault=wlr\n' > ~/.config/xdg-desktop-portal/portals.conf
 printf '[screencast]\nmax_fps=60\nchooser_type=none\noutput_name=HEADLESS-1\n' > ~/.config/xdg-desktop-portal-wlr/config
 systemctl --user start pipewire.socket pipewire wireplumber
 # As from a console: the session type stays "tty".
-XDG_SESSION_TYPE=tty XDG_CURRENT_DESKTOP=sway WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman setsid sway > "$T/sway.log" 2>&1 & S=$!
+XDG_SESSION_TYPE=tty XDG_CURRENT_DESKTOP=sway WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 WLR_RENDERER_ALLOW_SOFTWARE=1 setsid sway -d > "$T/sway.log" 2>&1 & S=$!
 expect "the service finds the Sway session" "wait_for ready"
 FOUND=$(record)
 echo "$FOUND"
@@ -78,5 +78,5 @@ expect "all that in one process, without a crash" "[ '$STARTED' = \"\$(pid)\" ]"
 systemctl --user stop scythe-daemon
 expect "stopping the service stops it" "! status | grep -q State"
 [ "$FAILS" = 0 ] && { echo "ALL PASSED"; exit 0; }
-echo "$FAILS FAILED"; echo "--- sway"; tail -20 "$T/sway.log"; journalctl --user -u 'xdg-desktop-portal*' -u pipewire -u wireplumber --no-pager | tail -60
+echo "$FAILS FAILED"; echo "--- sway"; grep -iE "error|renderer|allocator|dmabuf|drm|egl" "$T/sway.log" | head -40; journalctl --user -u 'xdg-desktop-portal*' -u pipewire -u wireplumber --no-pager | tail -60
 exit 1

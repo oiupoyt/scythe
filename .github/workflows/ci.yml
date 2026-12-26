@@ -133,6 +133,12 @@ jobs:
             libavformat60 libavfilter9 libpipewire-0.3-0t64 libasound2t64 libxcb1 libxcb-shm0 \
             xvfb sway swaybg xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber ffmpeg dbus-user-session
           sudo loginctl enable-linger "$USER"
+          # Sway's portal wants screen buffers on a GPU. This is one without
+          # hardware; Mesa draws for it on the CPU.
+          sudo apt-get install -y libgl1-mesa-dri libgles2 libegl1 libgbm1 "linux-modules-extra-$(uname -r)"
+          sudo modprobe vgem
+          ls -l /dev/dri
+          sudo chmod 666 /dev/dri/*
 
       - name: Log in and out with the recorder as a service
         run: |
