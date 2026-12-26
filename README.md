@@ -89,13 +89,13 @@ They run on any distribution with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, 
   makepkg -si
   ```
 
-To record a Wayland desktop you need PipeWire and the portal for it: `xdg-desktop-portal-hyprland`, `-wlr` (Sway), `-kde` or `-gnome`. The first recording asks what to share, and Scythe remembers it.
+To record a Wayland desktop you need PipeWire and the portal for it: `xdg-desktop-portal-hyprland`, `-wlr` (Sway), `-kde` or `-gnome`. The first recording asks what to share, and Scythe remembers it. (Sway's portal only does so with `XDPW_PERSIST_MODE=permanent` in its environment.)
 
 Video is encoded on the GPU: with VAAPI on AMD and Intel (`libva-mesa-driver` or `intel-media-driver`), and with NVENC on NVIDIA. Without either the CPU does it, which costs a lot of processor time.
 
 If nothing is recorded, `scythe --status` says why. To start the recorder at login, turn it on in Settings.
 
-At runtime Scythe uses `parec` for audio, `grim` for screenshots on Wayland, and the `ffmpeg` command for trimming clips and scaling screenshots.
+At runtime Scythe uses `parec` for audio, `grim` for screenshots on Sway and Hyprland, and the `ffmpeg` command for trimming clips and scaling screenshots.
 
 ### From source
 

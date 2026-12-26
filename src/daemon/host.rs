@@ -4,6 +4,7 @@
 use super::recorder::answer;
 use super::replay::SaveJob;
 use super::state::DaemonState;
+use crate::capture::Frame;
 use crate::capture::audio::{AudioCapture, AudioOptions};
 use crate::config::ScytheConfig;
 use crate::ipc::{Reply, ToastIcon};
@@ -37,6 +38,8 @@ pub(super) trait Host {
     fn finish_recording(&mut self, file: Box<dyn PacketSink>, error: Option<String>, reply: Option<Sender<Reply>>);
     /// Writes a replay in the background.
     fn save_replay(&mut self, job: SaveJob);
+    /// Writes a picture in the background and then answers.
+    fn save_screenshot(&mut self, frame: Frame, path: String, reply: Option<Sender<Reply>>);
     /// Waits until everything in the background is written.
     fn wait_for_files(&mut self);
     /// Tells the capture thread whether anything uses frames.
@@ -115,6 +118,10 @@ impl Host for Daemon {
 
     fn save_replay(&mut self, job: SaveJob) {
         self.in_background(move || job.run());
+    }
+
+    fn save_screenshot(&mut self, frame: Frame, path: String, reply: Option<Sender<Reply>>) {
+        self.in_background(move || answer(reply, crate::screenshot::save(&frame, std::path::Path::new(&path))));
     }
 
     fn wait_for_files(&mut self) {

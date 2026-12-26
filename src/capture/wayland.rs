@@ -118,7 +118,7 @@ fn declined(e: ashpd::Error) -> ShareError {
 /// Tells the portal who asks, before anything else on this connection. It
 /// keeps the user's choice under that name, and otherwise guesses one from
 /// how the daemon was started. Portals before 1.20 cannot be told.
-async fn name_ourselves() {
+pub async fn name_ourselves() {
     let _ = crate::platform::ensure_desktop_entry();
     if let Ok(id) = ashpd::AppID::try_from(crate::platform::APP_ID) {
         let _ = ashpd::register_host_app(id).await;
@@ -185,7 +185,9 @@ impl WaylandCapture {
         let proxy = Screencast::new().await.map_err(not_ready)?;
         let session = proxy.create_session(Default::default()).await.map_err(not_ready)?;
 
+        // Asking for a mode that the desktop does not have ends the share.
         let cursor_mode = if request.cursor { CursorMode::Embedded } else { CursorMode::Hidden };
+        let known = proxy.available_cursor_modes().await.map_or(true, |modes| modes.contains(cursor_mode));
         let source = match request.source {
             PortalSource::Monitor => SourceType::Monitor,
             PortalSource::Window => SourceType::Window,
@@ -193,7 +195,7 @@ impl WaylandCapture {
         let token = share_token::load(&request.key());
         let select_opts = ashpd::desktop::screencast::SelectSourcesOptions::default()
             .set_multiple(false)
-            .set_cursor_mode(cursor_mode)
+            .set_cursor_mode(known.then_some(cursor_mode))
             .set_sources(ashpd::enumflags2::BitFlags::from_flag(source))
             .set_restore_token(token.as_deref())
             .set_persist_mode(PersistMode::ExplicitlyRevoked);

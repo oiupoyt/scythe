@@ -26,7 +26,7 @@ dirs = "6.0.0"
 cpal = "0.18.2"
 eframe = "0.31"
 egui = "0.31"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 # Renders the overlay without a display for the screenshot test.
@@ -34,7 +34,7 @@ egui_kittest = { version = "0.31.1", features = ["wgpu", "eframe", "snapshot"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = { version = "0.3", default-features = false }
-ashpd = { version = "0.13.13", features = ["screencast"] }
+ashpd = { version = "0.13.13", features = ["screencast", "screenshot"] }
 pipewire = "0.10.1"
 xcb = { version = "1.7.1", features = ["shm", "xfixes", "randr", "composite"] }
 memmap2 = "0.9.11"

@@ -5,7 +5,8 @@
 
 Writes every call to <log>. <answer> is what happens when a share is started:
 "cancel" (the user closed the dialog), "wait" (it stays open) or "share" (a
-stream that leads nowhere, and a restore token).
+stream that leads nowhere, and a restore token). A screenshot is the file
+"<log> picture.png".
 """
 import socket
 import sys
@@ -17,6 +18,7 @@ import dbus.service
 from gi.repository import GLib
 
 LOG, ANSWER = sys.argv[1], sys.argv[2]
+PICTURE = LOG + " picture.png"
 CAST = "org.freedesktop.portal.ScreenCast"
 starts = 0
 
@@ -69,9 +71,14 @@ class Portal(dbus.service.Object):
         ours.close()
         return dbus.types.UnixFd(theirs)
 
+    @dbus.service.method("org.freedesktop.portal.Screenshot", "sa{sv}", "o", sender_keyword="sender")
+    def Screenshot(self, parent, options, sender=None):
+        log("screenshot interactive={}".format(bool(options.get("interactive", False))))
+        return self.answer(sender, options, 0, {"uri": dbus.String("file://" + PICTURE.replace(" ", "%20"))})
+
     @dbus.service.method("org.freedesktop.DBus.Properties", "ss", "v")
     def Get(self, interface, name):
-        if interface != CAST:
+        if interface not in (CAST, "org.freedesktop.portal.Screenshot"):
             raise dbus.exceptions.DBusException("no such interface", name="org.freedesktop.DBus.Error.InvalidArgs")
         return dbus.UInt32({"version": 5}.get(name, 7))
 

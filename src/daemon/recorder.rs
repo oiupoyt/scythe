@@ -134,6 +134,16 @@ impl Recording {
     }
 }
 
+/// A screenshot that waits for a picture.
+struct Screenshot {
+    path: String,
+    reply: Option<Sender<Reply>>,
+    since: Instant,
+}
+
+/// How long a screenshot waits for the screen.
+const SCREENSHOT_LIMIT: Duration = Duration::from_secs(2);
+
 pub(super) fn answer(to: Option<Sender<Reply>>, reply: Reply) {
     if let Some(to) = to {
         let _ = to.send(reply);
@@ -198,6 +208,8 @@ pub(super) struct Recorder {
     stream: Option<Livestream>,
     replay: ReplayBuffer,
 
+    screenshot: Option<Screenshot>,
+
     last_save: Option<Instant>,
     last_trim: Instant,
     last_encode_error: Option<String>,
@@ -228,6 +240,7 @@ impl Recorder {
             recording: None,
             stream: None,
             replay: ReplayBuffer::new(&config, false),
+            screenshot: None,
             last_save: None,
             last_trim: start,
             last_encode_error: None,
@@ -292,7 +305,7 @@ impl Recorder {
     }
 
     fn capture_needed(&self) -> bool {
-        self.recording.is_some() || self.stream.is_some() || self.replay.is_active()
+        self.recording.is_some() || self.stream.is_some() || self.replay.is_active() || self.screenshot.is_some()
     }
 
     /// Lower bound for the pts of the next video frame.
@@ -340,6 +353,7 @@ impl Recorder {
         }
         self.screen.latest = Some(frame);
         self.screen.paused = None;
+        self.take_screenshot();
         self.screen.fresh = self.capture_needed();
         if self.screen.fresh && self.pacer.due_for_arrival(now) {
             self.encode(now);
@@ -360,6 +374,9 @@ impl Recorder {
             }
             return;
         }
+        if self.screenshot.as_ref().is_some_and(|asked| now.duration_since(asked.since) > SCREENSHOT_LIMIT) {
+            answer(self.screenshot.take().and_then(|asked| asked.reply), Err("no picture of the screen came".to_string()));
+        }
         if self.screen.latest.is_none() {
             // Just resumed: wait for a fresh frame rather than repeat the
             // one from before the pause, unless none comes.
@@ -369,8 +386,18 @@ impl Recorder {
             self.screen.latest = self.screen.paused.take();
             self.screen.fresh = true;
         }
+        self.take_screenshot();
         if self.pacer.due_for_repeat(now) {
             self.encode(now);
+        }
+    }
+
+    /// Hands the latest picture over, if a screenshot waits for one.
+    fn take_screenshot(&mut self) {
+        if let Some(frame) = self.screen.latest.clone()
+            && let Some(Screenshot { path, reply, .. }) = self.screenshot.take()
+        {
+            self.host.save_screenshot(frame, path, reply);
         }
     }
 
@@ -518,6 +545,12 @@ impl Recorder {
             }
             Command::ToggleStreaming => self.start_stream(reply, now),
             Command::SaveReplay => self.save_replay(reply, now),
+            Command::Screenshot(path) => {
+                self.screenshot = Some(Screenshot { path, reply, since: now });
+                // Kept while capture runs, and dropped when it pauses: if
+                // there is one, it is what the screen shows.
+                self.take_screenshot();
+            }
             Command::PowerStateChanged(connected) => {
                 self.power_changed(connected);
                 answer(reply, Ok(()));

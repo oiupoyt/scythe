@@ -46,6 +46,8 @@ pub enum Command {
     ToggleCursor,
     ReloadConfig,
     PowerStateChanged(bool),
+    /// Saves what the screen shows now to this file.
+    Screenshot(String),
     StopDaemon,
     ShowOverlay,
     GetStatus,

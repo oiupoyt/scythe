@@ -6,10 +6,28 @@
 - `scythe --status` says when the recorder is not running, instead of starting it.
 - An empty hotkey in the config file is left unbound.
 
+- The Linux packages run on any distribution with glibc 2.35 or newer. FFmpeg is inside the program.
+- `install.sh` no longer starts the recorder at login by itself, and works from the unpacked tarball too.
+
 ### Added
+- Recording on NVIDIA cards with NVENC, and on the CPU where no GPU can encode.
+- The recorder says why it cannot record, in `scythe --status` and in the answer to every command, and tries again when that may have changed.
+- Scythe remembers which screen you shared. The dialog no longer comes back at every start.
+- Packages bring a systemd user service. "Start on login" works from the tarball and the AppImage too.
 - `scythe --version`, and a help text that lists every command.
 
 ### Fixed
+- The tarball, and updates from inside Scythe, only started on Ubuntu 24.04. An update that does not start is now refused, and the old version stays.
+- The AppImage could not use the GPU outside Debian and Ubuntu.
+- On Sway, and any compositor started from a console, recordings were black.
+- Intel Arc and Core Ultra GPUs could not record with the default settings.
+- Laptops with an NVIDIA card in front of an Intel or AMD GPU could not record.
+- The recorder ended when the desktop or its portal was not up yet at login, or the share dialog was cancelled.
+- Red and blue were swapped, or nothing was recorded, where the desktop shares its screen in another pixel format.
+- Screenshots on GNOME and KDE. On X11 they no longer need ImageMagick.
+- Logging out while the share dialog was open took a minute.
+- `scythe --quit` ended the recorder for two seconds only when it ran as a service.
+- Recording works without `XDG_RUNTIME_DIR` and systemd.
 - Replays saved after a recording had their sound seconds early.
 - On Hyprland 0.57 the overlay and notifications were never floated, pinned or placed, because Hyprland refused their window rules. The rules also come back after a config reload.
 - Changing a hotkey could leave the old one bound, or the new one unbound.

@@ -7,6 +7,8 @@ mod host;
 mod ipc_server;
 mod lifecycle;
 mod livestream;
+#[cfg(target_os = "linux")]
+mod overlay_process;
 mod recorder;
 mod replay;
 mod segment;
