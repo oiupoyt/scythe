@@ -4,7 +4,7 @@
 
 use super::service::Message;
 use super::{Answer, Binder, Hotkey, OnPress, action_of, event_name};
-use crate::hotkey::{Combo, ModifierNames};
+use crate::hotkey::{Combo, ModifierNames, modifier};
 use crossbeam_channel::Sender;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -53,10 +53,6 @@ impl Bind {
     /// that crashed, or in the user's config.
     fn is_ours(&self) -> bool {
         [&self.description, &self.dispatcher, &self.arg].iter().any(|text| text.to_lowercase().contains("scythe"))
-    }
-
-    fn what_it_does(&self) -> &str {
-        if self.description.is_empty() { &self.dispatcher } else { &self.description }
     }
 }
 
@@ -107,14 +103,20 @@ impl Hyprland {
     fn bind_one(&self, hotkey: &Hotkey) -> Result<(), String> {
         let there = self.binds_on(&hotkey.combo);
         if let Some(other) = there.iter().find(|bind| !bind.is_ours()) {
-            return Err(format!("Your Hyprland config uses this key: {}.", other.what_it_does()));
+            let what = if other.description.is_empty() { String::new() } else { format!(" for \"{}\"", other.description) };
+            return Err(format!("Your Hyprland config uses this key{}.", what));
         }
         // A key bound twice would do its thing twice.
         self.unbind_one(&hotkey.combo);
-        if !there.is_empty() && !self.binds_on(&hotkey.combo).is_empty() {
-            // Written another way in the user's config, so it cannot be
-            // taken out. It starts Scythe by itself.
-            return Ok(());
+        if self.lua && !there.is_empty() && !self.binds_on(&hotkey.combo).is_empty() {
+            // The user's config writes these keys another way.
+            for keys in lua_spellings(&hotkey.combo).chunks(SPELLINGS_AT_ONCE) {
+                let unbind: Vec<_> = keys.iter().map(|keys| format!("hl.unbind({})", lua_string(keys))).collect();
+                self.command(&format!("/eval {}", unbind.join("; ")))?;
+            }
+            if !self.binds_on(&hotkey.combo).is_empty() {
+                return Err("Your Hyprland config has a bind for Scythe on this key that cannot be replaced. Remove it there.".to_string());
+            }
         }
         let description = format!("Scythe: {}", hotkey.action.label());
         let event = event_name(hotkey.action);
@@ -167,6 +169,33 @@ fn lua_keys(combo: &Combo) -> String {
     let mut keys: Vec<_> = combo.modifier_names(&MODIFIERS).into_iter().map(String::from).collect();
     keys.push(key_name(combo));
     keys.join(" + ")
+}
+
+/// Hyprland takes requests of a limited length.
+const SPELLINGS_AT_ONCE: usize = 16;
+
+/// Every way to write a hotkey in Lua. `hl.unbind` compares what was written,
+/// but for case and spaces.
+fn lua_spellings(combo: &Combo) -> Vec<String> {
+    const NAMES: [(u16, &[&str]); 4] = [
+        (modifier::CTRL, &["CTRL", "CONTROL"]),
+        (modifier::ALT, &["ALT", "MOD1"]),
+        (modifier::SHIFT, &["SHIFT"]),
+        (modifier::SUPER, &["SUPER", "MOD4", "WIN", "LOGO", "META"]),
+    ];
+    // Beginnings, with the modifiers they still lack.
+    let mut unfinished = vec![(String::new(), combo.modifiers)];
+    let mut spellings = Vec::new();
+    while let Some((start, lacking)) = unfinished.pop() {
+        if lacking == 0 {
+            spellings.push(format!("{}{}", start, combo.key));
+            continue;
+        }
+        for (bit, names) in NAMES.iter().filter(|(bit, _)| lacking & bit != 0) {
+            unfinished.extend(names.iter().map(|name| (format!("{}{}+", start, name), lacking & !bit)));
+        }
+    }
+    spellings
 }
 
 /// "CONTROL_SHIFT, R", for keywords.
