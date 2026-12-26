@@ -3,15 +3,24 @@
 
 #[cfg(target_os = "linux")]
 mod clipboard;
+mod controls;
+mod home;
+mod look;
+mod pages;
 #[cfg(target_os = "linux")]
 mod server;
 #[cfg(target_os = "linux")]
 mod shell;
+#[cfg(test)]
+mod tests;
 
 pub use crate::ipc::ToastIcon;
 
-use crate::ipc::OverlayMessage;
-use egui::{Color32, FontId, Vec2};
+use crate::config::ScytheConfig;
+use crate::ipc::{Command, DaemonStatus, OverlayMessage};
+use egui::{Align2, Rect, Vec2, pos2, vec2};
+use look::*;
+use pages::Page;
 use std::time::{Duration, Instant};
 
 /// The size of a notification, in points.
@@ -89,16 +98,40 @@ struct Toast {
     since: Instant,
 }
 
+/// What a control asks for.
+#[derive(Debug, Clone, PartialEq)]
+enum Ask {
+    Home,
+    Open(Page),
+    /// Has the recorder do something.
+    Tell(Command),
+    SetReplay(bool),
+    Screenshot,
+    StartRecorder,
+}
+
 /// What the overlay is showing.
 #[derive(Default)]
 pub(crate) struct Overlay {
     open: bool,
     toast: Option<Toast>,
+    /// None is the first screen.
+    page: Option<Page>,
+    /// The settings as they are in the config file, and as being edited.
+    config: ScytheConfig,
+    draft: ScytheConfig,
+    status: DaemonStatus,
+    /// Whether the recorder answers.
+    online: bool,
+    pictures: Option<Pictures>,
+    /// What was asked for and has to be carried out.
+    asked: Vec<Ask>,
 }
 
 impl Overlay {
     pub(crate) fn new() -> Self {
-        Self::default()
+        let config = ScytheConfig::load();
+        Self { draft: config.clone(), config, ..Self::default() }
     }
 
     /// Takes in a message. Returns whether to quit.
@@ -106,7 +139,7 @@ impl Overlay {
         match message {
             OverlayMessage::Toggle => self.open = !self.open,
             OverlayMessage::Show => self.open = true,
-            OverlayMessage::Hide => self.open = false,
+            OverlayMessage::Hide => self.hide(),
             OverlayMessage::Toast { title, text, icon } => {
                 self.toast = Some(Toast { title, text, icon, since: Instant::now() });
             }
@@ -117,6 +150,7 @@ impl Overlay {
 
     pub(crate) fn hide(&mut self) {
         self.open = false;
+        self.page = None;
     }
 
     /// Whether the overlay, or a notification, should be on screen.
@@ -124,57 +158,71 @@ impl Overlay {
         if toast { self.toast.as_ref().is_some_and(|toast| toast.since.elapsed() < TOAST_TIME) } else { self.open }
     }
 
+    fn pictures(&mut self, ctx: &egui::Context) -> Pictures {
+        self.pictures.get_or_insert_with(|| Pictures::load(ctx)).clone()
+    }
+
+    fn problem(&self) -> Option<&'static str> {
+        (!self.online).then_some("The recorder is not running.")
+    }
+
+    fn ask(&mut self, ask: Ask) {
+        match ask {
+            Ask::Home => self.page = None,
+            Ask::Open(page) => self.page = Some(page),
+            other => self.asked.push(other),
+        }
+    }
+
     pub(crate) fn main_ui(&mut self, ui: &mut egui::Ui) {
         let screen = ui.max_rect();
-        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(120));
-        ui.painter().text(screen.center(), egui::Align2::CENTER_CENTER, "Scythe", FontId::proportional(32.0), Color32::WHITE);
-        if ui.input(|input| input.key_pressed(egui::Key::Escape) || input.pointer.any_click()) {
+        let look = Look::new(accent(&self.draft.accent_color), screen.size());
+        ui.painter().rect_filled(screen, 0.0, DIM);
+
+        let bar = screen.with_max_y(screen.top() + look.px(56.0));
+        ui.painter().rect_filled(bar, 0.0, TOP_BAR);
+        let pictures = self.pictures(ui.ctx());
+        controls::picture(ui, &pictures.logo, pos2(bar.left() + look.px(32.0), bar.center().y), look.px(34.0), egui::Color32::WHITE);
+        ui.painter().text(pos2(bar.left() + look.px(62.0), bar.center().y), Align2::LEFT_CENTER, "Scythe", look.font(19.0), TEXT);
+        let close = Rect::from_min_max(pos2(bar.right() - bar.height(), bar.top()), bar.max);
+        let response = controls::clickable(ui, close, "Close");
+        if controls::is_lit(&response) {
+            ui.painter().rect_filled(close, 0.0, RED);
+        }
+        controls::picture(ui, &pictures.close, close.center(), look.px(16.0), TEXT);
+
+        match self.page {
+            None => self.home(ui, look),
+            Some(page) => self.page(ui, look, page),
+        }
+        if response.clicked() {
             self.hide();
+        } else if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            match self.page.take() {
+                Some(_) => ui.ctx().request_repaint(),
+                None => self.hide(),
+            }
         }
     }
 
     pub(crate) fn toast_ui(&mut self, ui: &mut egui::Ui) {
+        let look = Look::new(accent(&self.config.accent_color), vec2(1920.0, 1080.0));
+        let pictures = self.pictures(ui.ctx());
         let Some(toast) = &self.toast else { return };
         let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-        let text = format!("{}: {} {:?}", toast.title, toast.text, toast.icon);
-        ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::WHITE);
+        let (icon, colour) = match toast.icon {
+            ToastIcon::Record => (&pictures.record, RED),
+            ToastIcon::Error => (&pictures.close, RED),
+            ToastIcon::Replay | ToastIcon::Save => (&pictures.replay, look.accent),
+            ToastIcon::Screenshot => (&pictures.screenshot, look.accent),
+            ToastIcon::Cursor | ToastIcon::Info => (&pictures.settings, look.accent),
+        };
+        ui.painter().rect_filled(area, 0.0, TILE_ACTIVE);
+        ui.painter().rect_filled(area.with_max_x(area.left() + 4.0), 0.0, colour);
+        controls::picture(ui, icon, pos2(area.left() + 40.0, area.center().y), 32.0, TEXT);
+        let text = pos2(area.left() + 74.0, area.center().y);
+        ui.painter().text(text - vec2(0.0, 1.0), Align2::LEFT_BOTTOM, &toast.title, look.note(), TEXT_DIM);
+        ui.painter().text(text + vec2(0.0, 1.0), Align2::LEFT_TOP, &toast.text, look.body(), TEXT);
         ui.ctx().request_repaint_after(TOAST_TIME.saturating_sub(toast.since.elapsed()));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_messages_open_and_close_the_overlay() {
-        let mut overlay = Overlay::new();
-        assert!(!overlay.shows(false), "a fresh overlay must start hidden");
-        for (message, open) in [
-            (OverlayMessage::Toggle, true),
-            (OverlayMessage::Toggle, false),
-            (OverlayMessage::Show, true),
-            (OverlayMessage::Show, true),
-            (OverlayMessage::Hide, false),
-        ] {
-            assert!(!overlay.receive(message));
-            assert_eq!(overlay.shows(false), open);
-        }
-        assert!(overlay.receive(OverlayMessage::Quit));
-    }
-
-    #[test]
-    fn test_a_notification_does_not_open_the_overlay() {
-        let mut overlay = Overlay::new();
-        overlay.receive(OverlayMessage::Toast { title: "REPLAY".into(), text: "Saved".into(), icon: ToastIcon::Save });
-        assert_eq!((overlay.shows(true), overlay.shows(false)), (true, false));
-    }
-
-    #[test]
-    fn test_folder_label_is_the_last_folder_name() {
-        assert_eq!(folder_label("/home/user/Videos"), "Videos");
-        assert_eq!(folder_label("/home/user/my stuff/clips/"), "clips");
-        assert_eq!(folder_label("  /mnt/games  "), "games");
     }
 }
