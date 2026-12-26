@@ -1,0 +1,14 @@
+[Unit]
+Description=Scythe screen recorder
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/scythe daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+# Not every compositor starts graphical-session.target. The daemon waits for
+# a desktop if it comes before one.
+WantedBy=graphical-session.target default.target

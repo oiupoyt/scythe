@@ -1,6 +1,8 @@
 //! Where frames and sound come from.
 
 #[cfg(target_os = "linux")]
+mod share_token;
+#[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
 pub mod wayland_stream;
@@ -61,6 +63,12 @@ pub trait FrameSource: Send {
     fn capturing(&self) -> target::Capturing {
         target::Capturing::default()
     }
+    /// The size of the frames, if it is known before the first one.
+    fn size(&self) -> Option<(u32, u32)> {
+        None
+    }
+    /// Opens a screen that was lost again, though it may need a dialog.
+    fn reopen(&mut self) {}
 }
 
 /// The screens of this desktop, for the overlay's picker. Through X11, which
@@ -77,18 +85,12 @@ pub fn list_screens() -> Vec<target::Monitor> {
 /// portal lets the user pick, and Xwayland sees only some of them.
 pub fn list_windows() -> Vec<target::WindowInfo> {
     #[cfg(target_os = "linux")]
-    if !is_wayland_session()
+    if crate::session::current() == Some(crate::session::Session::X11)
         && let Ok(windows) = x11::list_windows()
     {
         return windows;
     }
     Vec::new()
-}
-
-#[cfg(target_os = "linux")]
-fn is_wayland_session() -> bool {
-    std::env::var("XDG_SESSION_TYPE").is_ok_and(|session| session.eq_ignore_ascii_case("wayland"))
-        || std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
 /// A source waited and no frame came. Not a failure: a screencast sends

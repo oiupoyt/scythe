@@ -29,9 +29,16 @@ impl ToastIcon {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     SaveReplay,
+    /// Saves the last seconds only.
+    SaveReplayLast(u32),
+    /// Turns replay on or off, for good.
+    SetReplay(bool),
     StartRecording,
     StopRecording,
     ToggleRecording,
+    PauseRecording,
+    ResumeRecording,
+    TogglePause,
     StartStreaming,
     StopStreaming,
     ToggleStreaming,
@@ -69,6 +76,15 @@ pub struct DaemonStatus {
     /// What is captured, for people: "eDP-1", "Firefox", "Region 800x600".
     #[serde(default)]
     pub capturing: String,
+    /// Why the recorder cannot record. None if it can.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// The recording is paused; its duration stands still.
+    #[serde(default)]
+    pub is_paused: bool,
+    /// How many seconds a saved replay would hold now.
+    #[serde(default)]
+    pub replay_buffered_sec: u32,
 }
 
 fn default_true() -> bool {
@@ -239,6 +255,56 @@ pub fn query_status() -> IpcResult<DaemonStatus> {
     result
 }
 
+/// What the overlay is asked to do. It listens on a socket of its own, so a
+/// hotkey reaches it without starting a process.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum OverlayMessage {
+    Toggle,
+    Show,
+    Hide,
+    /// Ends the overlay's process.
+    Quit,
+    Toast { title: String, text: String, icon: ToastIcon },
+}
+
+/// How long an overlay that had to be started may take until it listens.
+#[cfg(unix)]
+const OVERLAY_START_LIMIT: Duration = Duration::from_secs(5);
+
+#[cfg(unix)]
+pub fn get_overlay_socket_path() -> std::path::PathBuf {
+    runtime_dir().join("scythe-overlay.sock")
+}
+
+/// Gives the overlay a message: one length-prefixed JSON frame, without an
+/// answer. Starts the overlay if it is not running.
+#[cfg(unix)]
+pub fn send_overlay_message(message: &OverlayMessage) -> IpcResult<()> {
+    let start = || crate::platform::spawn_detached(crate::platform::self_command().arg("overlay"));
+    send_overlay_message_to(&get_overlay_socket_path(), message, start, OVERLAY_START_LIMIT)
+}
+
+#[cfg(unix)]
+fn send_overlay_message_to(path: &std::path::Path, message: &OverlayMessage, start: impl FnOnce(), limit: Duration) -> IpcResult<()> {
+    let mut connected = Connection::connect(path);
+    if connected.is_err() {
+        // Nothing to hide or end.
+        if matches!(message, OverlayMessage::Hide | OverlayMessage::Quit) {
+            return Ok(());
+        }
+        start();
+        let deadline = std::time::Instant::now() + limit;
+        while connected.is_err() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            connected = Connection::connect(path);
+        }
+    }
+    let mut connection = connected.map_err(|_| "the overlay did not start")?;
+    connection.set_write_timeout(Some(Duration::from_secs(1)))?;
+    write_frame(&mut connection, &serde_json::to_vec(message)?)?;
+    Ok(())
+}
+
 pub fn get_overlay_pid_path() -> std::path::PathBuf {
     #[cfg(unix)]
     {
@@ -292,7 +358,21 @@ pub fn runtime_dir_from(xdg: Option<String>, uid: u32) -> std::path::PathBuf {
 
 #[cfg(unix)]
 pub fn runtime_dir() -> std::path::PathBuf {
-    runtime_dir_from(std::env::var("XDG_RUNTIME_DIR").ok(), unsafe { libc::getuid() })
+    let uid = unsafe { libc::getuid() };
+    let dir = runtime_dir_from(std::env::var("XDG_RUNTIME_DIR").ok(), uid);
+    // Systems without systemd or elogind have neither.
+    if dir.is_dir() { dir } else { private_dir(&std::env::temp_dir(), uid).unwrap_or(dir) }
+}
+
+/// A folder in `base` that only this user can use. None if someone else has
+/// taken its name.
+#[cfg(unix)]
+fn private_dir(base: &std::path::Path, uid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let dir = base.join(format!("scythe-{}", uid));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    let found = std::fs::symlink_metadata(&dir).ok()?;
+    (found.is_dir() && found.uid() == uid && found.mode() & 0o077 == 0).then_some(dir)
 }
 
 /// Largest IPC message accepted, in bytes. Commands and status replies are
@@ -380,6 +460,26 @@ mod tests {
         assert_eq!(runtime_dir_from(None, 1000), std::path::PathBuf::from("/run/user/1000"));
     }
 
+    /// Without XDG_RUNTIME_DIR and /run/user the daemon could not open its
+    /// socket at all.
+    #[cfg(unix)]
+    #[test]
+    fn test_the_fallback_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("scythe-rt-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let uid = unsafe { libc::getuid() };
+        let made = private_dir(&base, uid);
+        let again = private_dir(&base, uid);
+        let open = made.clone().unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let shared = private_dir(&base, uid);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(made, again);
+        assert!(made.is_some());
+        assert_eq!(shared, None, "used a folder that others can write to");
+    }
+
     fn reply_to(wire: &[u8]) -> Option<Reply> {
         read_reply(&mut std::io::Cursor::new(wire.to_vec()))
     }
@@ -429,6 +529,8 @@ mod tests {
             is_streaming: true,
             streaming_duration_sec: 120,
             capturing: "eDP-1".to_string(),
+            problem: Some("no desktop".to_string()),
+            ..DaemonStatus::default()
         };
         let status_json = serde_json::to_string(&status).unwrap();
         let parsed_status: DaemonStatus = serde_json::from_str(&status_json).unwrap();
@@ -437,5 +539,108 @@ mod tests {
         assert_eq!(parsed_status.capturing, "eDP-1");
         let old: DaemonStatus = serde_json::from_str(r#"{"is_recording": false, "recording_duration_sec": 0, "is_replay_active": false, "audio_muted": false}"#).unwrap();
         assert_eq!(old.capturing, "", "a daemon from before says nothing about it");
+    }
+
+    /// The overlay is written against this format.
+    #[test]
+    fn test_overlay_messages_have_a_fixed_form() {
+        let json = |message: &OverlayMessage| serde_json::to_string(message).unwrap();
+        assert_eq!(json(&OverlayMessage::Toggle), r#""Toggle""#);
+        let toast = OverlayMessage::Toast { title: "REPLAY".into(), text: "Saved".into(), icon: ToastIcon::Save };
+        assert_eq!(json(&toast), r#"{"Toast":{"title":"REPLAY","text":"Saved","icon":"Save"}}"#);
+    }
+
+    #[cfg(unix)]
+    mod overlay_socket {
+        use super::*;
+        use std::cell::Cell;
+        use std::os::unix::net::UnixListener;
+        use std::path::{Path, PathBuf};
+
+        fn socket(name: &str) -> PathBuf {
+            let path = std::env::temp_dir().join(format!("scythe-{}-{}.sock", name, std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            path
+        }
+
+        fn first_message(listener: UnixListener) -> OverlayMessage {
+            let (mut connection, _) = listener.accept().unwrap();
+            serde_json::from_slice(&read_frame(&mut connection).unwrap()).unwrap()
+        }
+
+        /// Sends with an overlay that listens as soon as it is started.
+        /// Returns what it got.
+        fn send_to_an_overlay_started_late(path: &Path) -> Option<OverlayMessage> {
+            let (got, messages) = std::sync::mpsc::channel();
+            let start = || {
+                let path = path.to_path_buf();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    let _ = std::fs::remove_file(&path);
+                    let _ = got.send(first_message(UnixListener::bind(&path).unwrap()));
+                });
+            };
+            send_overlay_message_to(path, &OverlayMessage::Toggle, start, Duration::from_secs(10)).unwrap();
+            messages.recv_timeout(Duration::from_secs(5)).ok()
+        }
+
+        #[test]
+        fn test_a_running_overlay_gets_the_message() {
+            let path = socket("running");
+            let listener = UnixListener::bind(&path).unwrap();
+            let overlay = std::thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                for _ in 0..200 {
+                    if let Ok((mut connection, _)) = listener.accept() {
+                        connection.set_nonblocking(false).unwrap();
+                        return serde_json::from_slice::<OverlayMessage>(&read_frame(&mut connection).unwrap()).ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            });
+            let sent = send_overlay_message_to(&path, &OverlayMessage::Show, || panic!("started a second overlay"), Duration::ZERO);
+            let got = overlay.join().unwrap();
+            let _ = std::fs::remove_file(&path);
+            assert!(sent.is_ok());
+            assert_eq!(got, Some(OverlayMessage::Show));
+        }
+
+        #[test]
+        fn test_a_message_starts_an_overlay_that_is_not_running() {
+            let path = socket("absent");
+            let got = send_to_an_overlay_started_late(&path);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(got, Some(OverlayMessage::Toggle));
+        }
+
+        /// An overlay that crashed leaves its socket file behind.
+        #[test]
+        fn test_a_socket_nobody_listens_on_counts_as_not_running() {
+            let path = socket("stale");
+            drop(UnixListener::bind(&path).unwrap());
+            assert!(path.exists());
+            let got = send_to_an_overlay_started_late(&path);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(got, Some(OverlayMessage::Toggle));
+        }
+
+        #[test]
+        fn test_nothing_is_started_only_to_be_hidden() {
+            let path = socket("hide");
+            for message in [OverlayMessage::Hide, OverlayMessage::Quit] {
+                let sent = send_overlay_message_to(&path, &message, || panic!("started an overlay for {:?}", message), Duration::ZERO);
+                assert!(sent.is_ok(), "{:?} without an overlay is an error", message);
+            }
+        }
+
+        #[test]
+        fn test_an_overlay_that_does_not_come_up_is_an_error() {
+            let started = Cell::new(0);
+            let limit = Duration::from_millis(80);
+            let sent = send_overlay_message_to(&socket("broken"), &OverlayMessage::Toggle, || started.set(started.get() + 1), limit);
+            assert!(sent.is_err(), "a message nobody got was reported as sent");
+            assert_eq!(started.get(), 1);
+        }
     }
 }

@@ -463,7 +463,7 @@ impl ScytheConfig {
 /// old file or the new one, never a truncated one. Writing in place with
 /// fs::write let readers hit an empty file, which load() then replaced with
 /// defaults.
-fn write_config_file(path: &std::path::Path, json: &str) -> std::io::Result<()> {
+pub(crate) fn write_config_file(path: &std::path::Path, json: &str) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config.json");

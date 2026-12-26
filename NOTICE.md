@@ -17,4 +17,14 @@ This program is distributed in the hope that it will be useful, but WITHOUT ANY 
 | `assets/gsr-notify/` | [gpu-screen-recorder-notification](https://git.dec05eba.com/gpu-screen-recorder-notification/) by dec05eba, binary build; the source is at that address | GPL-3.0-only |
 | `assets/fonts/` | [Adwaita Fonts](https://gitlab.gnome.org/GNOME/adwaita-fonts), based on Inter and Iosevka | SIL Open Font License 1.1, see [assets/fonts/LICENSE](assets/fonts/LICENSE) |
 
-The Windows packages include FFmpeg and its dependencies as built by MSYS2. The AppImage includes the FFmpeg libraries of Ubuntu 24.04. Their licences travel with those projects' own distributions.
+The Windows packages include FFmpeg and its dependencies as built by MSYS2. Their licences travel with those projects' own distributions.
+
+The Linux packages have these inside the program. [`packaging/linux/deps.sh`](packaging/linux/deps.sh) builds them and names the exact version or commit of the first three; the other two come from Ubuntu 22.04.
+
+| Library | From | Licence |
+|---|---|---|
+| FFmpeg | [ffmpeg.org](https://ffmpeg.org/), built with `--enable-gpl --enable-version3` | GPL-3.0-or-later |
+| x264 | [videolan.org](https://www.videolan.org/developers/x264.html) | GPL-2.0-or-later |
+| nv-codec-headers | [FFmpeg/nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT |
+| Opus | [opus-codec.org](https://opus-codec.org/) | BSD-3-Clause |
+| OpenSSL | [openssl.org](https://www.openssl.org/) | Apache-2.0 |

@@ -1,21 +1,19 @@
 //! Encoding video and audio with FFmpeg.
 
 mod audio;
+mod choice;
 #[cfg(target_os = "linux")]
 mod dmabuf;
 mod ffi;
 #[cfg(target_os = "linux")]
 mod gpu;
+mod memory;
 #[cfg(target_os = "linux")]
 mod vaapi;
-#[cfg(target_os = "windows")]
-mod windows;
 
 pub use audio::AudioEncoder;
-#[cfg(target_os = "linux")]
-pub use vaapi::VaapiEncoder as VideoEncoder;
-#[cfg(target_os = "windows")]
-pub use windows::WindowsHwEncoder as VideoEncoder;
+pub use choice::VideoEncoder;
+pub use ffi::error_text;
 
 use crate::capture::target::{Rect, View};
 use crate::config::ScytheConfig;
@@ -39,6 +37,19 @@ impl VideoCodec {
             _ => Self::H264,
         }
     }
+}
+
+/// Whose encoder it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    #[cfg(target_os = "linux")]
+    Vaapi,
+    Nvidia,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Amd,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Intel,
+    Software,
 }
 
 /// How to encode video.
@@ -189,5 +200,43 @@ mod tests {
         let options = VideoOptions::from_config(&config, (1280, 720));
         assert_eq!((options.codec, options.constant_bitrate, options.full_range), (VideoCodec::Hevc, false, true));
         assert_eq!((options.fps, options.bitrate_kbps), (crate::config::MAX_FPS, 30_000));
+    }
+
+    fn bars(width: u32, height: u32) -> crate::capture::Frame {
+        let data = (0..width * height).flat_map(|i| [(i % 251) as u8, (i % 13) as u8 * 16, 64, 255]).collect();
+        crate::capture::Frame::Raw { width, height, stride: width * 4, data: std::sync::Arc::new(data) }
+    }
+
+    /// Only VAAPI was tried on Linux. NVIDIA cards, virtual machines and
+    /// GPUs without an H.264 encoder could not record at all. CI has no GPU.
+    #[test]
+    fn test_there_is_an_encoder_without_a_gpu() {
+        for name in ["h264", "hevc", "av1"] {
+            let config = ScytheConfig { video_codec: name.into(), ..ScytheConfig::default() };
+            let mut encoder = VideoEncoder::open(VideoOptions::from_config(&config, (640, 360))).unwrap();
+            assert!(encoder.encode_cached_frame(0).is_err(), "repeated a frame that does not exist");
+            assert!(encoder.encode_frame(&bars(320, 180), &View::whole(640, 360), 0).is_err(), "took a frame of another size");
+            let mut packets = encoder.encode_frame(&bars(640, 360), &View::whole(640, 360), 0).unwrap();
+            for pts in 1..60 {
+                packets.extend(encoder.encode_cached_frame(pts).unwrap());
+            }
+            assert!(packets.len() >= 50, "{}: {} packets from 60 frames", name, packets.len());
+            assert!(packets[0].is_keyframe(), "{} does not start on a keyframe", name);
+        }
+    }
+
+    /// A recording starts on a keyframe that is asked for.
+    #[test]
+    fn test_a_keyframe_can_be_asked_for() {
+        let mut encoder = VideoEncoder::open(VideoOptions::from_config(&ScytheConfig::default(), (640, 360))).unwrap();
+        let mut packets = encoder.encode_frame(&bars(640, 360), &View::whole(640, 360), 0).unwrap();
+        for pts in 1..30 {
+            if pts == 7 {
+                encoder.force_keyframe();
+            }
+            packets.extend(encoder.encode_cached_frame(pts).unwrap());
+        }
+        let keyframes: Vec<i64> = packets.iter().filter(|packet| packet.is_keyframe()).map(|packet| packet.pts()).collect();
+        assert_eq!(keyframes, [0, 7]);
     }
 }

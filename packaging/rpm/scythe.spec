@@ -16,12 +16,15 @@ BuildRequires:  alsa-lib-devel
 BuildRequires:  libxcb-devel
 BuildRequires:  clang-devel
 BuildRequires:  pkgconf-pkg-config
+BuildRequires:  systemd-rpm-macros
 
 Requires:       ffmpeg-free
 Requires:       pipewire
 Requires:       libva
 Requires:       alsa-lib
 Requires:       libxcb
+Recommends:     pulseaudio-utils
+Recommends:     xdg-desktop-portal
 
 %description
 High-performance GPU hardware screen recorder and instant replay overlay for Wayland and X11.
@@ -37,7 +40,8 @@ rm -rf $RPM_BUILD_ROOT
 install -D -m 0755 target/release/scythe %{buildroot}%{_bindir}/scythe
 ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/scythe-daemon
 ln -sf %{_bindir}/scythe %{buildroot}%{_bindir}/scythe-ui
-install -D -m 0644 packaging/scythe.desktop %{buildroot}%{_datadir}/applications/scythe.desktop
+install -D -m 0644 packaging/scythe.desktop %{buildroot}%{_datadir}/applications/com.scythe.Scythe.desktop
+install -D -m 0644 packaging/linux/scythe-daemon.service %{buildroot}%{_userunitdir}/scythe-daemon.service
 install -D -m 0644 assets/logo/scythe-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/scythe.png
 install -D -m 0644 assets/logo/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/scythe.svg
 
@@ -46,7 +50,8 @@ install -D -m 0644 assets/logo/scythe.svg %{buildroot}%{_datadir}/icons/hicolor/
 %{_bindir}/scythe
 %{_bindir}/scythe-daemon
 %{_bindir}/scythe-ui
-%{_datadir}/applications/scythe.desktop
+%{_datadir}/applications/com.scythe.Scythe.desktop
+%{_userunitdir}/scythe-daemon.service
 %{_datadir}/icons/hicolor/256x256/apps/scythe.png
 %{_datadir}/icons/hicolor/scalable/apps/scythe.svg
 

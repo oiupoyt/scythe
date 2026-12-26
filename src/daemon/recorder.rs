@@ -526,6 +526,11 @@ impl Recorder {
                 Ok(config) => return self.apply_config(config, reply),
                 Err(e) => answer(reply, Err(e)),
             },
+            Command::PauseRecording
+            | Command::ResumeRecording
+            | Command::TogglePause
+            | Command::SaveReplayLast(_)
+            | Command::SetReplay(_) => answer(reply, Err("not implemented yet".to_string())),
             // The IPC server sees to these.
             Command::GetStatus
             | Command::ToggleCursor

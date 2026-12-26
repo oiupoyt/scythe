@@ -4,7 +4,8 @@ use crate::capture::audio::AudioLevels;
 use crate::capture::target::Label;
 use crate::config::ScytheConfig;
 use crate::ipc::DaemonStatus;
-use std::sync::Arc;
+use crossbeam_channel::{Receiver, Sender, bounded};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 /// Something that is off, or on since a point in time.
@@ -45,6 +46,25 @@ pub(super) enum Phase {
     Ready,
     /// About to be replaced by a new daemon.
     Restarting,
+    /// Something is missing. `DaemonState::problem` says what.
+    Failed,
+}
+
+/// Why nothing can be recorded, and what may change that.
+#[derive(Debug)]
+pub(super) struct Failure {
+    pub(super) why: String,
+    pub(super) retry: Retry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Retry {
+    /// It may work a moment later, and trying disturbs nobody.
+    Soon,
+    /// It needs the user: each try can open a dialog.
+    WhenAsked,
+    /// It depends on the settings.
+    WhenChanged,
 }
 
 /// The answer to commands that come at the wrong moment.
@@ -58,7 +78,13 @@ pub(super) struct DaemonState {
     pub(super) audio_muted: AtomicBool,
     pub(super) audio_levels: Arc<AudioLevels>,
     /// What is captured, kept up to date by the capture source.
-    pub(super) capturing: std::sync::Mutex<Label>,
+    pub(super) capturing: Mutex<Label>,
+    problem: Mutex<Option<String>>,
+    /// A changed setting is reason enough to try again.
+    settings_help: AtomicBool,
+    try_again: (Sender<()>, Receiver<()>),
+    /// The screen was lost while running, and the user asks for it again.
+    reopen: AtomicBool,
 }
 
 impl DaemonState {
@@ -70,7 +96,11 @@ impl DaemonState {
             replay_active: AtomicBool::new(false),
             audio_muted: AtomicBool::new(false),
             audio_levels: Arc::new(AudioLevels::new()),
-            capturing: std::sync::Mutex::new(Label::default()),
+            problem: Mutex::new(None),
+            settings_help: AtomicBool::new(false),
+            try_again: bounded(1),
+            reopen: AtomicBool::new(false),
+            capturing: Mutex::new(Label::default()),
         }
     }
 
@@ -81,6 +111,48 @@ impl DaemonState {
         }
     }
 
+    pub(super) fn problem(&self) -> Option<String> {
+        self.problem.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub(super) fn set_problem(&self, problem: Option<String>) {
+        *self.problem.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = problem;
+    }
+
+    pub(super) fn fail(&self, failure: &Failure) {
+        self.set_problem(Some(failure.why.clone()));
+        let _ = self.try_again.1.try_recv();
+        self.settings_help.store(failure.retry == Retry::WhenChanged, Ordering::SeqCst);
+        self.set_phase(Phase::Failed);
+    }
+
+    pub(super) fn settings_help(&self) -> bool {
+        self.settings_help.load(Ordering::SeqCst)
+    }
+
+    /// Has a daemon that could not start try again.
+    pub(super) fn try_again(&self) {
+        self.set_phase(Phase::Starting);
+        let _ = self.try_again.0.try_send(());
+    }
+
+    /// Waits until someone asks for another try, or for `limit`.
+    pub(super) fn wait_to_try_again(&self, limit: Option<std::time::Duration>) {
+        let _ = match limit {
+            Some(limit) => self.try_again.1.recv_timeout(limit).ok(),
+            None => self.try_again.1.recv().ok(),
+        };
+        self.set_phase(Phase::Starting);
+    }
+
+    pub(super) fn ask_to_reopen(&self) {
+        self.reopen.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn take_reopen(&self) -> bool {
+        self.reopen.swap(false, Ordering::SeqCst)
+    }
+
     pub(super) fn set_phase(&self, phase: Phase) {
         self.phase.store(phase as u8, Ordering::SeqCst);
     }
@@ -89,7 +161,8 @@ impl DaemonState {
         match self.phase.load(Ordering::SeqCst) {
             0 => Phase::Starting,
             1 => Phase::Ready,
-            _ => Phase::Restarting,
+            2 => Phase::Restarting,
+            _ => Phase::Failed,
         }
     }
 
@@ -110,6 +183,9 @@ impl DaemonState {
             is_streaming: streaming.is_some(),
             streaming_duration_sec: streaming.unwrap_or(0),
             capturing: self.capturing.lock().map(|label| label.get()).unwrap_or_default(),
+            problem: self.problem(),
+            is_paused: false,
+            replay_buffered_sec: 0,
         }
     }
 }

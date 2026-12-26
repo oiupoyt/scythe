@@ -28,6 +28,36 @@ fn replaced_by(program: &std::path::Path) -> Option<std::path::PathBuf> {
     (!program.exists()).then(|| path.into())
 }
 
+/// What to start Scythe with later, from a hotkey or at login. An AppImage
+/// unpacks itself to a new folder every time, so there it is the image.
+pub fn installed_program() -> std::path::PathBuf {
+    appimage(std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR"), &program()).unwrap_or_else(program)
+}
+
+/// The variables also reach programs started from another AppImage, so this
+/// one has to run from inside its folder.
+fn appimage(image: Option<std::ffi::OsString>, dir: Option<std::ffi::OsString>, program: &std::path::Path) -> Option<std::path::PathBuf> {
+    program.starts_with(dir.filter(|dir| !dir.is_empty())?).then_some(())?;
+    image.map(Into::into)
+}
+
+/// A path as a word in the Exec line of a desktop file.
+#[cfg(target_os = "linux")]
+pub fn desktop_exec(program: &std::path::Path) -> String {
+    // As the desktop entry specification has it: these are special inside
+    // quotes, and the backslash once more in any value.
+    let mut quoted = String::from("\"");
+    for c in program.to_string_lossy().chars() {
+        match c {
+            '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '%' => quoted.push_str("%%"),
+            c => quoted.push(c),
+        }
+    }
+    quoted + "\""
+}
+
 /// A command that runs this same program. Falls back to `scythe` on PATH
 /// when it cannot be found.
 pub fn self_command() -> Command {
@@ -45,25 +75,61 @@ pub fn spawn_detached(cmd: &mut Command) {
     }
 }
 
-/// Points WAYLAND_DISPLAY at a running compositor when the process was
-/// started without it, by a systemd unit for example.
-pub fn ensure_wayland_env() {
-    #[cfg(target_os = "linux")]
+/// Finds the system's certificates for the OpenSSL inside this program, which
+/// looks where Ubuntu has them. For the start of the program only.
+#[cfg(all(target_os = "linux", feature = "bundled"))]
+pub fn find_certificates() {
+    const PLACES: [&str; 4] =
+        ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"];
+    if std::env::var_os("SSL_CERT_FILE").is_none()
+        && let Some(found) = PLACES.iter().find(|path| std::path::Path::new(path).exists())
     {
-        if std::env::var("WAYLAND_DISPLAY").is_err()
-            && let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-                let candidates = ["wayland-1", "wayland-0", "wayland-2"];
-                for c in &candidates {
-                    let socket = std::path::Path::new(&runtime_dir).join(c);
-                    if socket.exists() {
-                        unsafe {
-                            std::env::set_var("WAYLAND_DISPLAY", c);
-                        }
-                        break;
-                    }
-                }
-        }
+        unsafe { std::env::set_var("SSL_CERT_FILE", found) };
     }
+}
+
+/// Names Scythe to the desktop. Portals remember what the user allowed under
+/// this name.
+pub const APP_ID: &str = "com.scythe.Scythe";
+
+/// Makes sure that a desktop file named after `APP_ID` is installed. Portals
+/// refuse the id without one, and an AppImage or a bare program has none.
+#[cfg(target_os = "linux")]
+pub fn ensure_desktop_entry() -> std::io::Result<()> {
+    let home = dirs::data_dir().ok_or(std::io::ErrorKind::NotFound)?;
+    let system = std::env::var("XDG_DATA_DIRS").ok().filter(|dirs| !dirs.is_empty());
+    let system = system.unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
+    let system: Vec<_> = std::env::split_paths(&system).collect();
+    ensure_desktop_entry_in(&home, &system, &installed_program())
+}
+
+/// In a desktop file written here, and in no other.
+#[cfg(target_os = "linux")]
+const ENTRY_MARK: &str = "X-Scythe-Generated=true";
+
+#[cfg(target_os = "linux")]
+fn ensure_desktop_entry_in(home: &std::path::Path, system: &[std::path::PathBuf], program: &std::path::Path) -> std::io::Result<()> {
+    let name = format!("applications/{}.desktop", APP_ID);
+    let entry = home.join(&name);
+    let present = std::fs::read_to_string(&entry).ok();
+    let ours = present.as_ref().is_some_and(|text| text.contains(ENTRY_MARK));
+    if present.is_some() && !ours {
+        return Ok(());
+    }
+    if system.iter().any(|dir| dir.join(&name).exists()) {
+        // The one in the home would come first, and hide it from menus.
+        return if ours { std::fs::remove_file(&entry) } else { Ok(()) };
+    }
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=Scythe\nIcon=scythe\nExec={}\nTerminal=false\nNoDisplay=true\n{}\n",
+        desktop_exec(program),
+        ENTRY_MARK
+    );
+    if present.as_ref() == Some(&text) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(home.join("applications"))?;
+    std::fs::write(&entry, text)
 }
 
 #[cfg(test)]
@@ -87,6 +153,16 @@ mod tests {
         assert_eq!(replaced_by(std::path::Path::new("/nowhere/bin/scythe")), None);
     }
 
+    /// A hotkey or login entry with the path of a mounted AppImage works
+    /// until the image is closed.
+    #[test]
+    fn test_an_appimage_is_started_through_its_image() {
+        let find = |image: &str, dir: &str, program: &str| appimage(Some(image.into()), Some(dir.into()), std::path::Path::new(program));
+        assert_eq!(find("/home/me/scythe.AppImage", "/tmp/.mount_a", "/tmp/.mount_a/usr/bin/scythe"), Some("/home/me/scythe.AppImage".into()));
+        assert_eq!(find("/home/me/terminal.AppImage", "/tmp/.mount_b", "/usr/bin/scythe"), None, "another program's image");
+        assert_eq!(appimage(None, None, std::path::Path::new("/usr/bin/scythe")), None);
+    }
+
     #[test]
     fn test_no_window_leaves_program_and_arguments_alone() {
         let mut cmd = Command::new("ffmpeg");
@@ -94,5 +170,74 @@ mod tests {
         no_window(&mut cmd);
         assert_eq!(cmd.get_program(), "ffmpeg");
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), vec!["-version"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    mod desktop_entry {
+        use super::*;
+        use std::path::{Path, PathBuf};
+
+        /// A home and a system folder, and what is in the home afterwards.
+        fn with_folders(name: &str, check: impl FnOnce(&Path, &[PathBuf], &Path)) {
+            let dir = std::env::temp_dir().join(format!("scythe-entry-{}-{}", name, std::process::id()));
+            let (home, system) = (dir.join("home"), dir.join("system"));
+            std::fs::create_dir_all(system.join("applications")).unwrap();
+            let entry = home.join("applications").join("com.scythe.Scythe.desktop");
+            check(&home, &[system], &entry);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn test_a_missing_entry_is_written_and_hidden_from_menus() {
+            with_folders("missing", |home, system, entry| {
+                ensure_desktop_entry_in(home, system, Path::new("/opt/my apps/scythe")).unwrap();
+                let text = std::fs::read_to_string(entry).unwrap_or_default();
+                assert!(text.starts_with("[Desktop Entry]\n"), "{}", text);
+                assert!(text.contains("\nNoDisplay=true\n"), "a second Scythe in the menu: {}", text);
+                assert!(text.contains("\nExec=\"/opt/my apps/scythe\"\n"), "{}", text);
+            });
+        }
+
+        #[test]
+        fn test_an_installed_entry_is_enough() {
+            with_folders("installed", |home, system, entry| {
+                std::fs::write(system[0].join("applications").join("com.scythe.Scythe.desktop"), "").unwrap();
+                ensure_desktop_entry_in(home, system, Path::new("/usr/bin/scythe")).unwrap();
+                assert!(!entry.exists(), "the installed entry was hidden by another");
+            });
+        }
+
+        /// An entry whose program is gone counts as none.
+        #[test]
+        fn test_an_entry_follows_a_program_that_moved() {
+            with_folders("moved", |home, system, entry| {
+                ensure_desktop_entry_in(home, system, Path::new("/old/scythe")).unwrap();
+                ensure_desktop_entry_in(home, system, Path::new("/new/scythe")).unwrap();
+                let text = std::fs::read_to_string(entry).unwrap_or_default();
+                assert!(text.contains("/new/scythe") && !text.contains("/old/"), "{}", text);
+            });
+        }
+
+        /// The one in the home comes first and is hidden, so Scythe would
+        /// vanish from the menu once the package is installed.
+        #[test]
+        fn test_an_installed_entry_replaces_the_hidden_one() {
+            with_folders("later", |home, system, entry| {
+                ensure_desktop_entry_in(home, system, Path::new("/home/me/scythe")).unwrap();
+                std::fs::write(system[0].join("applications").join("com.scythe.Scythe.desktop"), "").unwrap();
+                ensure_desktop_entry_in(home, system, Path::new("/usr/bin/scythe")).unwrap();
+                assert!(!entry.exists(), "the hidden entry still covers the installed one");
+            });
+        }
+
+        #[test]
+        fn test_an_entry_the_user_wrote_stays() {
+            with_folders("own", |home, system, entry| {
+                std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+                std::fs::write(entry, "[Desktop Entry]\nName=Mine\n").unwrap();
+                ensure_desktop_entry_in(home, system, Path::new("/usr/bin/scythe")).unwrap();
+                assert_eq!(std::fs::read_to_string(entry).unwrap(), "[Desktop Entry]\nName=Mine\n");
+            });
+        }
     }
 }

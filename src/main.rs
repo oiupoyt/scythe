@@ -18,7 +18,10 @@ fn main() {
         eprintln!("scythe: {}\nRun 'scythe --help' for usage.", e);
         std::process::exit(2);
     });
-    scythe::platform::ensure_wayland_env();
+    #[cfg(all(target_os = "linux", feature = "bundled"))]
+    scythe::platform::find_certificates();
+    #[cfg(target_os = "linux")]
+    scythe::session::complete_env();
     if let Err(e) = scythe::client::run(request) {
         eprintln!("scythe: {}", e);
         std::process::exit(1);
