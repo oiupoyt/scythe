@@ -21,12 +21,13 @@ to bind by hand where the desktop has no way at all.
 ## What to know about each
 
 **Hyprland.** A key that the user's config uses for something else stays
-theirs and is reported. One that already runs Scythe is taken over, so it does
-not act twice. Binds come back after `hyprctl reload`.
+theirs and is reported. A bind there that already runs Scythe is replaced, so
+the key does not act twice; it is back after `hyprctl reload` without Scythe
+running. Scythe's own binds come back after a reload by themselves.
 
-**Sway.** The binds have `--inhibited`, which makes them an entry of their own
-beside a bind of the user's on the same key. Sway then prefers the user's.
-Scythe cannot see that and does not report it.
+**Sway.** A bind of the user's on the same key goes first. Scythe cannot see
+that and does not report it. Letters are those of the layout in use, as in
+Sway's own `bindsym`: with a Russian layout on, `Alt+Z` is not found.
 
 **KDE and GNOME.** The desktop shows a dialog the first time, and again for a
 changed hotkey. Keys can also be changed in the desktop's keyboard settings;

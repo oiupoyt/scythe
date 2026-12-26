@@ -22,10 +22,11 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(2);
 
 const MODIFIERS: ModifierNames = ModifierNames { ctrl: "Control", alt: "Mod1", shift: "Shift", super_: "Mod4" };
 
-/// Works in every keyboard layout, and in games that ask for all keys. Such a
-/// bind also stands beside one the user has on the same key, and Sway
-/// prefers the user's.
-const FLAGS: &str = "--to-code --inhibited";
+/// Works in games that ask for all keys, and makes the bind an entry of its
+/// own beside one the user has on the same key. Sway then takes the user's,
+/// which came first. With `--to-code` it would not: it looks through those
+/// binds before all others.
+const FLAGS: &str = "--inhibited";
 
 pub(super) struct Sway {
     commands: UnixStream,
@@ -229,8 +230,8 @@ mod tests {
     }
 
     /// `--no-repeat`: held for a second, the record key would otherwise start
-    /// and stop thirty recordings. `--to-code`: works in every layout.
-    /// `--inhibited`: does not replace a bind the user has on the key.
+    /// and stop thirty recordings. `--inhibited`: does not replace a bind the
+    /// user has on the key. `--to-code` would go before it.
     #[test]
     fn test_a_bind_reports_and_runs_nothing() {
         let fake = Fake::new("sway-bind");
@@ -240,9 +241,10 @@ mod tests {
         assert_eq!(commands.len(), 1, "{:?}", commands);
         let words: Vec<&str> = commands[0].split(' ').collect();
         assert_eq!(words[0], "bindsym");
-        for flag in ["--no-repeat", "--to-code", "--no-warn", "--inhibited"] {
+        for flag in ["--no-repeat", "--no-warn", "--inhibited"] {
             assert!(words.contains(&flag), "{} is missing: {}", flag, commands[0]);
         }
+        assert!(!words.contains(&"--to-code"), "{}", commands[0]);
         assert!(commands[0].ends_with(" Control+Mod1+Shift+Mod4+F9 nop scythe:record"), "{}", commands[0]);
     }
 
