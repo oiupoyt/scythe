@@ -163,8 +163,7 @@ impl Pictures {
 fn clips(ctx: &egui::Context) -> egui::TextureHandle {
     const SIZE: usize = 96;
     let inside = |x: f32, y: f32, left: f32, top: f32, right: f32, bottom: f32| x >= left && x < right && y >= top && y < bottom;
-    let mut image = egui::ColorImage::filled([SIZE, SIZE], Color32::TRANSPARENT);
-    for (i, pixel) in image.pixels.iter_mut().enumerate() {
+    let pixel = |i: usize| {
         // Four samples a pixel, so the slanted edges are smooth.
         let covered = (0..4)
             .filter(|sample| {
@@ -176,8 +175,9 @@ fn clips(ctx: &egui::Context) -> egui::TextureHandle {
                 (back && !gap) || (inside(x, y, 4.0, 32.0, 70.0, 82.0) && !mark)
             })
             .count();
-        *pixel = Color32::from_white_alpha((covered * 255 / 4) as u8);
-    }
+        Color32::from_white_alpha((covered * 255 / 4) as u8)
+    };
+    let image = egui::ColorImage::new([SIZE, SIZE], (0..SIZE * SIZE).map(pixel).collect());
     ctx.load_texture("clips", image, egui::TextureOptions::LINEAR)
 }
 
