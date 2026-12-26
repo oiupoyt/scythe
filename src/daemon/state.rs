@@ -93,7 +93,7 @@ impl DaemonState {
             replay_active: AtomicBool::new(false),
             audio_muted: AtomicBool::new(false),
             audio_levels: Arc::new(AudioLevels::new()),
-            problem: Mutex::new(None),
+            problem: Mutex::new(Some("the recorder is starting".to_string())),
             settings_help: AtomicBool::new(false),
             try_again: bounded(1),
             reopen: AtomicBool::new(false),

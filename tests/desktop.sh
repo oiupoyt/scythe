@@ -30,10 +30,10 @@ record() {
     "$HOME/.local/bin/scythe" --start && sleep 3 && "$HOME/.local/bin/scythe" --stop || return 1
     local file; file=$(ls "$HOME"/Videos/Recording*.mp4)
     ffprobe -v error -show_entries stream=width,height -of csv=p=0 "$file" | head -1
-    ffmpeg -v error -sseof -1 -i "$file" -vf "crop=2:2:iw/2:ih/2,scale=1:1,format=rgb24" -frames:v 1 -f rawvideo - | od -An -tu1
+    ffmpeg -v error -sseof -1 -i "$file" -vf "crop=2:2:iw/2:ih/2,scale=1:1,format=rgb24" -frames:v 1 -f rawvideo - 2>/dev/null | od -An -tu1
 }
 # is_orange <r> <g> <b>: near ff8020, whatever the encoder made of it.
-is_orange() { [ "$1" -gt 225 ] && [ "$2" -gt 105 ] && [ "$2" -lt 150 ] && [ "$3" -lt 65 ]; }
+is_orange() { [ $# = 3 ] && [ "$1" -gt 225 ] && [ "$2" -gt 105 ] && [ "$2" -lt 150 ] && [ "$3" -lt 65 ]; }
 
 mkdir -p "$T/release"
 cp "$BIN" "$HERE"/../install.sh "$HERE"/../packaging/scythe.desktop "$HERE"/../packaging/linux/scythe-daemon.service "$HERE"/../assets/logo/scythe.svg "$HERE"/../assets/logo/scythe-256.png "$T/release/"
@@ -47,7 +47,8 @@ setsid Xvfb :99 -screen 0 1280x720x24 >/dev/null 2>&1 & X=$!
 wait_for "[ -S /tmp/.X11-unix/X99 ]"
 DISPLAY=:99 systemctl --user import-environment DISPLAY
 expect "the service finds the X11 session" "wait_for ready"
-expect "it records X11" "record | grep -q 1280,720"
+FOUND=$(record)
+expect "it records X11" "[ '$(echo "$FOUND" | head -1)' = 1280,720 ]"
 kill $X; systemctl --user unset-environment DISPLAY
 expect "it notices the logout" "wait_for 'status | grep -q \"no desktop\"'"
 
@@ -67,7 +68,7 @@ XDG_SESSION_TYPE=tty XDG_CURRENT_DESKTOP=sway WLR_BACKENDS=headless WLR_LIBINPUT
 expect "the service finds the Sway session" "wait_for ready"
 FOUND=$(record)
 echo "$FOUND"
-expect "it records Sway" "echo '$(echo "$FOUND" | head -1)' | grep -q 1920,1080"
+expect "it records Sway" "[ '$(echo "$FOUND" | head -1)' = 1920,1080 ]"
 expect "in the right colours" "is_orange $(echo "$FOUND" | tail -1)"
 expect "it saves a replay" "'$HOME/.local/bin/scythe' --save && ls '$HOME'/Videos/Replay*.mp4"
 kill $S
@@ -77,5 +78,5 @@ expect "all that in one process, without a crash" "[ '$STARTED' = \"\$(pid)\" ]"
 systemctl --user stop scythe-daemon
 expect "stopping the service stops it" "! status | grep -q State"
 [ "$FAILS" = 0 ] && { echo "ALL PASSED"; exit 0; }
-echo "$FAILS FAILED"; echo "--- sway"; tail -20 "$T/sway.log"; systemctl --user status 'xdg-desktop-portal*' --no-pager | tail -40
+echo "$FAILS FAILED"; echo "--- sway"; tail -20 "$T/sway.log"; journalctl --user -u 'xdg-desktop-portal*' -u pipewire -u wireplumber --no-pager | tail -60
 exit 1
