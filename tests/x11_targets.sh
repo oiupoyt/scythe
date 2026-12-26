@@ -12,6 +12,8 @@ set -u
 BIN=$(readlink -f "${1:?usage: tests/x11_targets.sh path/to/scythe}")
 HERE=$(dirname "$(readlink -f "$0")")
 [ -n "${WAYLAND_DISPLAY:-}" ] || { echo "needs a Wayland session to put Xwayland in"; exit 2; }
+# That session has to be a private one, never the desktop the user sits at.
+case "${XDG_RUNTIME_DIR:-/run/user}" in /run/user*) echo "refusing: XDG_RUNTIME_DIR is the user's own"; exit 2;; esac
 
 T=$(mktemp -d /tmp/scythe-x11.XXXXXX)
 RUN=$T/run; OUT=$T/out; SOCK=$RUN/scythe.sock
@@ -32,10 +34,18 @@ trap cleanup EXIT
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
 
-# A display number nobody uses.
+# The X server is ours by its pid: its lock file has to hold the pid we
+# started. Nothing inherited is used. Not -displayfd: Xwayland 24.1 answered
+# with :1, the user's own display, while that server was running.
+unset DISPLAY
 for N in $(seq 70 99); do [ -e /tmp/.X11-unix/X$N ] || [ -e /tmp/.X$N-lock ] || break; done
 Xwayland :$N -geometry 1920x1080 -noreset > "$T/xwayland.log" 2>&1 & XPID=$!
-for _ in $(seq 50); do [ -e /tmp/.X11-unix/X$N ] && break; sleep 0.1; done
+for _ in $(seq 50); do [ -s "/tmp/.X$N-lock" ] && break; sleep 0.1; done
+LOCKPID=$(tr -dc 0-9 < "/tmp/.X$N-lock" 2>/dev/null)
+if ! kill -0 "$XPID" 2>/dev/null || [ "$((10#${LOCKPID:-0}))" != "$XPID" ]; then
+    echo "refusing: display :$N is not the Xwayland started here (pid $XPID, lock says ${LOCKPID:-nothing})"
+    exit 2
+fi
 export DISPLAY=:$N
 sleep 0.5
 
