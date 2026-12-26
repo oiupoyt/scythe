@@ -104,11 +104,13 @@ impl Muxer {
     /// the machine crashes before it is finished. A finished one is an
     /// ordinary MP4.
     pub fn recording(path: &str, params: &StreamParams) -> Result<Self, String> {
-        if unsafe { avformat_version() } >= HYBRID_SINCE {
-            return Self::open(path, params, c"+hybrid_fragmented");
-        }
-        let mut file = Self::open(path, params, c"+frag_keyframe+delay_moov+default_base_moof")?;
-        file.fragments = Some(path.to_string());
+        let hybrid = unsafe { avformat_version() } >= HYBRID_SINCE;
+        let movflags = if hybrid { c"+hybrid_fragmented" } else { c"+frag_keyframe+delay_moov+default_base_moof" };
+        let mut file = Self::open(path, params, movflags)?;
+        // A fragment in FFmpeg's buffer is lost in a crash like one that was
+        // never written.
+        unsafe { (*file.fmt_ctx).flush_packets = 1 };
+        file.fragments = (!hybrid).then(|| path.to_string());
         Ok(file)
     }
 
@@ -433,7 +435,7 @@ mod tests {
         unsafe {
             let video = &mut *params.video.ptr;
             video.codec_type = AVMediaType::AVMEDIA_TYPE_VIDEO;
-            video.codec_id = AVCodecID::AV_CODEC_ID_MPEG4;
+            video.codec_id = AVCodecID::AV_CODEC_ID_MJPEG;
             (video.width, video.height) = (64, 64);
             params.audio = ["Game", "Voice"]
                 .iter()
