@@ -47,6 +47,9 @@ async fn open_screen(config: &ScytheConfig, state: &DaemonState) -> Result<Box<d
     }
     let session = session::current();
     println!("Session: {:?}", session);
+    if session.is_some() {
+        super::overlay_process::keep_running();
+    }
     match session {
         Some(Session::Wayland) => open_wayland(config, state).await,
         Some(Session::X11) => match crate::capture::x11::X11Capture::new() {

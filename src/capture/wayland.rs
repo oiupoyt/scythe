@@ -181,7 +181,9 @@ impl WaylandCapture {
         let proxy = Screencast::new().await.map_err(not_ready)?;
         let session = proxy.create_session(Default::default()).await.map_err(not_ready)?;
 
+        // Asking for a mode that the desktop does not have ends the share.
         let cursor_mode = if request.cursor { CursorMode::Embedded } else { CursorMode::Hidden };
+        let known = proxy.available_cursor_modes().await.map_or(true, |modes| modes.contains(cursor_mode));
         let source = match request.source {
             PortalSource::Monitor => SourceType::Monitor,
             PortalSource::Window => SourceType::Window,
@@ -189,7 +191,7 @@ impl WaylandCapture {
         let token = share_token::load(&request.key());
         let select_opts = ashpd::desktop::screencast::SelectSourcesOptions::default()
             .set_multiple(false)
-            .set_cursor_mode(cursor_mode)
+            .set_cursor_mode(known.then_some(cursor_mode))
             .set_sources(ashpd::enumflags2::BitFlags::from_flag(source))
             .set_restore_token(token.as_deref())
             .set_persist_mode(PersistMode::ExplicitlyRevoked);
