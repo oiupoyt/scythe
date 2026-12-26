@@ -144,7 +144,7 @@ record "region inside the red window" 300x200 2 ":" 1:2:2:ff0000 1:150:100:ff000
 [ "$CAPTURING" = "Region 300x200" ] || fail "region: capturing says \"$CAPTURING\""
 
 write_cfg ', "capture_target": "region", "capture_region": [1800, 900, 400, 400]'
-record "region across the screen edge" 120x180 2 ":" 1:60:90:00ff00
+record "region across the screen edge, scaled up to what the encoder takes" 160x240 2 ":" 1:80:120:00ff00
 case "$CAPTURING" in *"cut to 120x180"*) ;; *) fail "edge region: capturing says \"$CAPTURING\"";; esac
 
 # The green window is covered, moved and then narrowed while it is recorded.
