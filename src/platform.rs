@@ -28,6 +28,36 @@ fn replaced_by(program: &std::path::Path) -> Option<std::path::PathBuf> {
     (!program.exists()).then(|| path.into())
 }
 
+/// What to start Scythe with later, from a hotkey or at login. An AppImage
+/// unpacks itself to a new folder every time, so there it is the image.
+pub fn installed_program() -> std::path::PathBuf {
+    appimage(std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR"), &program()).unwrap_or_else(program)
+}
+
+/// The variables also reach programs started from another AppImage, so this
+/// one has to run from inside its folder.
+fn appimage(image: Option<std::ffi::OsString>, dir: Option<std::ffi::OsString>, program: &std::path::Path) -> Option<std::path::PathBuf> {
+    program.starts_with(dir.filter(|dir| !dir.is_empty())?).then_some(())?;
+    image.map(Into::into)
+}
+
+/// A path as a word in the Exec line of a desktop file.
+#[cfg(target_os = "linux")]
+pub fn desktop_exec(program: &std::path::Path) -> String {
+    // As the desktop entry specification has it: these are special inside
+    // quotes, and the backslash once more in any value.
+    let mut quoted = String::from("\"");
+    for c in program.to_string_lossy().chars() {
+        match c {
+            '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '%' => quoted.push_str("%%"),
+            c => quoted.push(c),
+        }
+    }
+    quoted + "\""
+}
+
 /// A command that runs this same program. Falls back to `scythe` on PATH
 /// when it cannot be found.
 pub fn self_command() -> Command {
@@ -57,7 +87,7 @@ pub fn ensure_desktop_entry() -> std::io::Result<()> {
     let system = std::env::var("XDG_DATA_DIRS").ok().filter(|dirs| !dirs.is_empty());
     let system = system.unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
     let system: Vec<_> = std::env::split_paths(&system).collect();
-    ensure_desktop_entry_in(&home, &system, &program())
+    ensure_desktop_entry_in(&home, &system, &installed_program())
 }
 
 /// In a desktop file written here, and in no other.
@@ -77,20 +107,10 @@ fn ensure_desktop_entry_in(home: &std::path::Path, system: &[std::path::PathBuf]
         // The one in the home would come first, and hide it from menus.
         return if ours { std::fs::remove_file(&entry) } else { Ok(()) };
     }
-    // As the desktop entry specification has it: these are special inside
-    // quotes, and the backslash once more in any value.
-    let mut quoted = String::new();
-    for c in program.to_string_lossy().chars() {
-        match c {
-            '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
-            '\\' => quoted.push_str("\\\\\\\\"),
-            '%' => quoted.push_str("%%"),
-            c => quoted.push(c),
-        }
-    }
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Scythe\nIcon=scythe\nExec=\"{}\"\nTerminal=false\nNoDisplay=true\n{}\n",
-        quoted, ENTRY_MARK
+        "[Desktop Entry]\nType=Application\nName=Scythe\nIcon=scythe\nExec={}\nTerminal=false\nNoDisplay=true\n{}\n",
+        desktop_exec(program),
+        ENTRY_MARK
     );
     if present.as_ref() == Some(&text) {
         return Ok(());
@@ -118,6 +138,16 @@ mod tests {
         let updated = std::path::Path::new("/nowhere/bin/scythe (deleted)");
         assert_eq!(replaced_by(updated), Some("/nowhere/bin/scythe".into()));
         assert_eq!(replaced_by(std::path::Path::new("/nowhere/bin/scythe")), None);
+    }
+
+    /// A hotkey or login entry with the path of a mounted AppImage works
+    /// until the image is closed.
+    #[test]
+    fn test_an_appimage_is_started_through_its_image() {
+        let find = |image: &str, dir: &str, program: &str| appimage(Some(image.into()), Some(dir.into()), std::path::Path::new(program));
+        assert_eq!(find("/home/me/scythe.AppImage", "/tmp/.mount_a", "/tmp/.mount_a/usr/bin/scythe"), Some("/home/me/scythe.AppImage".into()));
+        assert_eq!(find("/home/me/terminal.AppImage", "/tmp/.mount_b", "/usr/bin/scythe"), None, "another program's image");
+        assert_eq!(appimage(None, None, std::path::Path::new("/usr/bin/scythe")), None);
     }
 
     #[test]
