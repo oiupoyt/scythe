@@ -7,6 +7,13 @@ arch=('x86_64')
 url="https://github.com/oiupoyt/scythe"
 license=('GPL-3.0-only')
 depends=('ffmpeg' 'pipewire' 'alsa-lib' 'libpulse' 'libva' 'libxcb')
+optdepends=('xdg-desktop-portal-hyprland: recording on Hyprland'
+            'xdg-desktop-portal-wlr: recording on Sway'
+            'xdg-desktop-portal-kde: recording on KDE Plasma'
+            'xdg-desktop-portal-gnome: recording on GNOME'
+            'libva-mesa-driver: encoding on AMD GPUs'
+            'intel-media-driver: encoding on Intel GPUs'
+            'nvidia-utils: encoding on NVIDIA GPUs')
 makedepends=('cargo' 'git' 'pkgconf' 'clang')
 provides=('scythe')
 conflicts=('scythe')
@@ -28,7 +35,8 @@ package() {
     install -Dm755 target/release/scythe "$pkgdir/usr/bin/scythe"
     ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/scythe-daemon"
     ln -sf "/usr/bin/scythe" "$pkgdir/usr/bin/scythe-ui"
-    install -Dm644 packaging/scythe.desktop "$pkgdir/usr/share/applications/scythe.desktop"
+    install -Dm644 packaging/scythe.desktop "$pkgdir/usr/share/applications/com.scythe.Scythe.desktop"
+    install -Dm644 packaging/linux/scythe-daemon.service "$pkgdir/usr/lib/systemd/user/scythe-daemon.service"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/scythe-git/LICENSE"
     install -Dm644 NOTICE.md "$pkgdir/usr/share/licenses/scythe-git/NOTICE.md"
     install -Dm644 assets/logo/scythe-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/scythe.png"
