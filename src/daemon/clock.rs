@@ -29,6 +29,11 @@ impl VideoPtsClock {
         self.last
     }
 
+    #[cfg(test)]
+    pub(super) fn last(&self) -> i64 {
+        self.last
+    }
+
     /// The pts a frame would get now. Every frame so far has a lower one, and
     /// every later one has this or more.
     pub(super) fn peek(&self, elapsed: Duration, fps: u32) -> i64 {

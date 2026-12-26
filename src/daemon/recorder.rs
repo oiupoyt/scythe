@@ -215,6 +215,7 @@ pub(super) struct Recorder {
     last_save: Option<(Instant, Option<u32>)>,
     replay_check: Instant,
     last_trim: Instant,
+    last_tick: Instant,
     last_encode_error: Option<String>,
 }
 
@@ -244,6 +245,7 @@ impl Recorder {
             last_save: None,
             replay_check: start,
             last_trim: start,
+            last_tick: start,
             last_encode_error: None,
             config,
             encoders,
@@ -256,12 +258,12 @@ impl Recorder {
 
     /// Runs until the daemon is replaced or exits.
     pub(super) fn run(mut self, inputs: &Inputs) {
-        let ticker = crossbeam_channel::tick(self.pacer.interval);
         // Audio capture was running before this timeline began. What it
         // captured until now has no place on it.
         while inputs.audio.try_recv().is_ok() {}
         loop {
             self.begin_pass(inputs, Instant::now());
+            let timer = crossbeam_channel::at(self.next_tick());
             let after = crossbeam_channel::select! {
                 recv(inputs.shutdown) -> finished => {
                     if let Ok(finished) = finished {
@@ -284,8 +286,7 @@ impl Recorder {
                     Ok(frame) => self.frame_arrived(inputs.frames.try_iter().last().unwrap_or(frame), Instant::now()),
                     Err(_) => After::GoOn,
                 },
-                recv(ticker) -> _ => {
-                    while ticker.try_recv().is_ok() {}
+                recv(timer) -> _ => {
                     self.tick(Instant::now());
                     After::GoOn
                 }
@@ -361,7 +362,13 @@ impl Recorder {
         After::GoOn
     }
 
+    /// When `tick` has to be called if nothing else happens.
+    fn next_tick(&self) -> Instant {
+        self.last_tick + self.pacer.interval
+    }
+
     fn tick(&mut self, now: Instant) {
+        self.last_tick = now;
         self.check_audio(now);
         self.check_replay(now);
         if let Some(stream) = self.stream.as_ref().filter(|stream| !stream.is_alive()) {

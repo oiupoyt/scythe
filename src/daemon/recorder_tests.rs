@@ -215,7 +215,10 @@ impl Bench {
     }
 
     fn frame(&mut self, value: u8, ms: u64) {
-        let now = self.at(ms);
+        self.frame_at(value, self.at(ms));
+    }
+
+    fn frame_at(&mut self, value: u8, now: Instant) {
         assert!(matches!(self.recorder.frame_arrived(raw(value), now), After::GoOn));
     }
 
@@ -438,6 +441,57 @@ fn test_frames_keep_the_configured_rate_and_are_all_new() {
     }
     let repeats = bench.log.take().iter().filter(|entry| *entry == "repeat").count();
     assert!((45..=52).contains(&repeats), "{} repeats in 1 s at 50 fps", repeats);
+}
+
+/// Runs the loop's timer for 30 s, always woken a little late as in real
+/// life, with a picture every so many microseconds. Returns the pts of what
+/// was encoded, and when that was.
+fn paced(picture_every: Option<u64>) -> Vec<(i64, Duration)> {
+    let mut bench = Bench::new(with_replay(), World::default());
+    let (start, end) = (bench.start, Duration::from_secs(30));
+    let mut encoded = Vec::new();
+    let mut now = Duration::from_millis(5);
+    let mut picture = now;
+    while now < end {
+        let tick = (bench.recorder.next_tick() - start).max(now) + Duration::from_micros(90);
+        if picture <= tick {
+            now = picture.max(now);
+            bench.frame_at(1, start + now);
+            picture = picture_every.map_or(end * 2, |every| picture + Duration::from_micros(every));
+        } else {
+            now = tick;
+            bench.recorder.tick(start + now);
+        }
+        if !bench.log.take().is_empty() {
+            encoded.push((bench.recorder.video_clock.last(), now));
+        }
+    }
+    encoded
+}
+
+/// The timer counted from when it was last looked at, so every wake-up that
+/// came late put all later ones off: 59.5 pictures a second. The timestamps
+/// fell behind, and every 7 s they jumped 5 frames to catch up.
+#[test]
+fn test_the_timestamps_keep_up_without_jumps() {
+    // A still screen, one a little slower than the recording, one of half its
+    // rate and one that is faster.
+    for every in [None, Some(16_800), Some(33_000), Some(8_333)] {
+        let encoded = paced(every);
+        let jumps = encoded.windows(2).filter(|pair| pair[1].0 != pair[0].0 + 1).count();
+        assert_eq!(jumps, 0, "with a picture every {:?} us", every);
+        let behind = |(pts, at): &(i64, Duration)| at.as_secs_f64() * 60.0 - *pts as f64;
+        let furthest = encoded.iter().map(behind).fold(0.0, f64::max);
+        assert!(furthest < 2.2, "{:.1} frames behind with a picture every {:?} us", furthest, every);
+    }
+}
+
+/// While nothing is recorded, the timer is all that wakes the daemon.
+#[test]
+fn test_an_idle_recorder_rarely_wakes_up() {
+    let mut bench = Bench::new(no_replay(), World::default());
+    bench.tick(1000);
+    assert!(bench.recorder.next_tick() >= bench.at(1040));
 }
 
 /// Applies a config. Returns whether the daemon goes on.
