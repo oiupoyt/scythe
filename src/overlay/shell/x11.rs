@@ -598,21 +598,32 @@ impl X {
         }
     }
 
-    /// Asks the window manager to focus a window, as a pager would: window
-    /// managers obey those.
-    unsafe fn activate(&self, window: xlib::Window) {
+    /// Asks the window manager for something about a mapped window.
+    unsafe fn tell_window_manager(&self, window: xlib::Window, what: xlib::Atom, data: [c_long; 5]) {
         unsafe {
             let mut event: xlib::XEvent = std::mem::zeroed();
             let message: &mut xlib::XClientMessageEvent = event.as_mut();
             message.type_ = xlib::ClientMessage;
             message.window = window;
-            message.message_type = self.atoms.active_window;
+            message.message_type = what;
             message.format = 32;
-            message.data.set_long(0, 2);
-            message.data.set_long(1, xlib::CurrentTime as c_long);
+            for (index, value) in data.into_iter().enumerate() {
+                message.data.set_long(index, value);
+            }
             let mask = xlib::SubstructureRedirectMask | xlib::SubstructureNotifyMask;
             (self.xlib.XSendEvent)(self.display, self.root, xlib::False, mask, &mut event);
             (self.xlib.XFlush)(self.display);
+        }
+    }
+
+    /// Makes a mapped window fullscreen and gives it the focus. Some window
+    /// managers drop the state set before mapping.
+    unsafe fn take_over(&self, window: xlib::Window) {
+        let atoms = &self.atoms;
+        unsafe {
+            // 1: add; 2: as a pager asks, which window managers obey.
+            self.tell_window_manager(window, atoms.wm_state, [1, atoms.fullscreen as c_long, atoms.above as c_long, 2, 0]);
+            self.tell_window_manager(window, atoms.active_window, [2, xlib::CurrentTime as c_long, 0, 0, 0]);
         }
     }
 }
@@ -845,7 +856,7 @@ impl Shell {
                 }
                 (xlib::MapNotify, Some(Part::Main)) => {
                     if let Some(window) = self.main.window.as_ref().filter(|window| window.mode == Mode::Fullscreen) {
-                        x.activate(window.id);
+                        x.take_over(window.id);
                     }
                 }
                 (xlib::FocusIn, Some(Part::Main)) => {
