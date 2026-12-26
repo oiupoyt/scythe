@@ -1,66 +1,43 @@
-//! Video encoding on Windows: NVENC, AMF or QuickSync, or on the CPU.
+//! Video encoding from pictures in memory: NVENC, AMF, QuickSync, or the CPU.
 
+#[cfg(target_os = "linux")]
+use super::dmabuf::Mappings;
 use super::ffi::{Codec, Scaler};
-use super::{Layout, VideoCodec, VideoOptions, configure};
+use super::{Layout, Maker, VideoOptions, configure};
 use crate::capture::Frame;
 use crate::ring::Packet;
 use ffmpeg_next::ffi::*;
 use std::ffi::CStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Maker {
-    Nvidia,
-    Amd,
-    Intel,
-    Software,
-}
-
-pub struct WindowsHwEncoder {
+pub struct MemoryEncoder {
     codec: Codec,
     scaler: Scaler,
     has_frame: bool,
     force_keyframe: bool,
     options: VideoOptions,
+    #[cfg(target_os = "linux")]
+    mappings: Mappings,
 }
 
-impl WindowsHwEncoder {
-    /// Opens the first encoder that works, best first. H.264 comes last for
-    /// GPUs that lack the chosen codec.
-    pub fn open(options: VideoOptions) -> Result<Self, String> {
-        use Maker::*;
-        let candidates: &[(&CStr, Maker)] = match options.codec {
-            VideoCodec::Hevc => &[
-                (c"hevc_nvenc", Nvidia),
-                (c"hevc_amf", Amd),
-                (c"hevc_qsv", Intel),
-                (c"libx265", Software),
-                (c"h264_nvenc", Nvidia),
-                (c"libx264", Software),
-            ],
-            VideoCodec::Av1 => &[
-                (c"av1_nvenc", Nvidia),
-                (c"av1_amf", Amd),
-                (c"av1_qsv", Intel),
-                (c"libsvtav1", Software),
-                (c"h264_nvenc", Nvidia),
-                (c"libx264", Software),
-            ],
-            VideoCodec::H264 => &[(c"h264_nvenc", Nvidia), (c"h264_amf", Amd), (c"h264_qsv", Intel), (c"libx264", Software)],
-        };
-        for &(name, maker) in candidates {
-            let mut formats = [AVPixelFormat::AV_PIX_FMT_NV12, AVPixelFormat::AV_PIX_FMT_YUV420P];
-            if maker == Software {
-                formats.reverse();
-            }
-            for format in formats {
-                if let Ok(codec) = start(name, maker, format, &options) {
-                    println!("Video encoder: {} ({:?})", name.to_string_lossy(), format);
-                    let scaler = Scaler::new(format, options.width, options.height, options.full_range)?;
-                    return Ok(Self { codec, scaler, has_frame: false, force_keyframe: false, options });
-                }
-            }
+impl MemoryEncoder {
+    pub(super) fn open(name: &CStr, maker: Maker, options: &VideoOptions) -> Result<Self, String> {
+        let mut formats = [AVPixelFormat::AV_PIX_FMT_NV12, AVPixelFormat::AV_PIX_FMT_YUV420P];
+        if maker == Maker::Software {
+            formats.reverse();
         }
-        Err("no video encoder works on this system".into())
+        let (format, codec) = match start(name, maker, formats[0], options) {
+            Ok(codec) => (formats[0], codec),
+            Err(why) => (formats[1], start(name, maker, formats[1], options).map_err(|_| why)?),
+        };
+        Ok(Self {
+            codec,
+            scaler: Scaler::new(format, options.width, options.height, options.full_range)?,
+            has_frame: false,
+            force_keyframe: false,
+            options: options.clone(),
+            #[cfg(target_os = "linux")]
+            mappings: Mappings::default(),
+        })
     }
 
     pub fn force_keyframe(&mut self) {
@@ -72,9 +49,20 @@ impl WindowsHwEncoder {
     }
 
     pub fn encode_frame(&mut self, frame: &Frame, pts: i64) -> Result<Vec<Packet>, String> {
-        let Frame::Raw { width, height, stride, data } = frame;
-        Layout { width: *width, height: *height, stride: *stride as usize, len: data.len() }.check(self.options.width, self.options.height)?;
-        unsafe { self.scaler.convert(data.as_ptr(), *stride as i32)? };
+        let (width, height) = (self.options.width, self.options.height);
+        match frame {
+            Frame::Raw { width: w, height: h, stride, data } => {
+                Layout { width: *w, height: *h, stride: *stride as usize, len: data.len() }.check(width, height)?;
+                unsafe { self.scaler.convert(data.as_ptr(), *stride as i32)? };
+            }
+            #[cfg(target_os = "linux")]
+            Frame::DmaBuf(buffer) => {
+                let len = buffer.len() - buffer.offset as usize;
+                Layout { width: buffer.width, height: buffer.height, stride: buffer.stride as usize, len }.check(width, height)?;
+                let pixels = self.mappings.pixels(buffer)?;
+                unsafe { self.scaler.convert(pixels, buffer.stride as i32)? };
+            }
+        }
         self.has_frame = true;
         self.encode_cached_frame(pts)
     }
@@ -118,11 +106,18 @@ fn start(name: &CStr, maker: Maker, format: AVPixelFormat, options: &VideoOption
         }
         Maker::Intel => codec.option(c"preset", c"veryfast"),
         // SVT-AV1 numbers its presets.
-        Maker::Software if name == c"libsvtav1" => codec.option(c"preset", c"12"),
+        Maker::Software if name == c"libsvtav1" => {
+            codec.option(c"preset", c"12");
+            // It takes a peak rate only without a target.
+            codec.get().rc_max_rate = 0;
+            codec.get().rc_buffer_size = 0;
+        }
         Maker::Software => {
             codec.option(c"preset", c"ultrafast");
             codec.option(c"tune", c"zerolatency");
         }
+        #[cfg(target_os = "linux")]
+        Maker::Vaapi => return Err("not an encoder for pictures in memory".into()),
     }
     if maker == Maker::Software {
         codec.get().thread_count = 0;

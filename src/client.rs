@@ -81,12 +81,6 @@ fn start_daemon(wait: bool) {
     if query_status().is_ok() {
         return;
     }
-    #[cfg(target_os = "linux")]
-    if crate::hyprland_binds::is_hyprland() {
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "start", "xdg-desktop-portal-hyprland"])
-            .status();
-    }
     crate::platform::spawn_detached(crate::platform::self_command().arg("daemon"));
     if !wait {
         return;
@@ -190,6 +184,9 @@ fn print_status() -> Outcome {
     let status = query_status().map_err(|_| "the recorder is not running")?;
     let since = |on: bool, seconds: u64, off: &str, label: &str| if on { format!("{} ({}s)", label, seconds) } else { off.to_string() };
     println!("Daemon Status:");
+    if let Some(problem) = &status.problem {
+        println!("  Problem: {}", problem);
+    }
     println!("  State: {}", since(status.is_recording, status.recording_duration_sec, "IDLE", "RECORDING"));
     println!("  Livestream: {}", since(status.is_streaming, status.streaming_duration_sec, "OFF", "STREAMING"));
     println!("  Instant Replay: {}", if status.is_replay_active { "ACTIVE" } else { "OFF" });

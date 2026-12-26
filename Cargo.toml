@@ -28,6 +28,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { version = "0.3", default-features = false }
 ashpd = { version = "0.13.13", features = ["screencast"] }
 pipewire = "0.10.1"
 xcb = { version = "1.7.1", features = ["shm", "xfixes"] }

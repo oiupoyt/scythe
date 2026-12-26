@@ -66,6 +66,9 @@ pub struct DaemonStatus {
     pub is_streaming: bool,
     #[serde(default)]
     pub streaming_duration_sec: u64,
+    /// Why the recorder cannot record. None if it can.
+    #[serde(default)]
+    pub problem: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -475,6 +478,7 @@ mod tests {
             system_level_peak: 0.8,
             is_streaming: true,
             streaming_duration_sec: 120,
+            problem: Some("no desktop".to_string()),
         };
         let status_json = serde_json::to_string(&status).unwrap();
         let parsed_status: DaemonStatus = serde_json::from_str(&status_json).unwrap();

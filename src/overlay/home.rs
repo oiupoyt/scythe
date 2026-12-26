@@ -128,7 +128,7 @@ impl Overlay {
             ui.painter().text(at, Align2::LEFT_CENTER, problem, look.body(), TEXT);
             let size = vec2(look.px(160.0), look.px(36.0));
             let place = Rect::from_min_size(pos2(strip.right() - size.x - look.px(10.0), strip.center().y - size.y * 0.5), size);
-            if button_at(ui, look, place, "Start recorder", None) {
+            if !self.online && button_at(ui, look, place, "Start recorder", None) {
                 self.ask(Ask::StartRecorder);
             }
         }

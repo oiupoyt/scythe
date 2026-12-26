@@ -158,8 +158,9 @@ impl Overlay {
         if toast { self.toast.as_ref().is_some_and(|toast| toast.since.elapsed() < TOAST_TIME) } else { self.open }
     }
 
-    fn problem(&self) -> Option<&'static str> {
-        (!self.online).then_some("The recorder is not running.")
+    /// Why nothing can be recorded now.
+    fn problem(&self) -> Option<String> {
+        if self.online { self.status.problem.clone() } else { Some("The recorder is not running.".to_string()) }
     }
 
     fn ask(&mut self, ask: Ask) {

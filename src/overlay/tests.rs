@@ -123,6 +123,9 @@ fn render_the_overlay() {
     shoot("01-home-idle", FULL_HD, &idle);
     shoot("02-home-busy", FULL_HD, &busy);
     shoot("03-home-no-recorder", FULL_HD, &|overlay| overlay.online = false);
+    shoot("03b-home-problem", FULL_HD, &|overlay| {
+        overlay.status.problem = Some("Choose what to record in the screen share dialog".into());
+    });
     shoot("04-replay", FULL_HD, &|overlay| overlay.page = Some(Page::Replay));
     shoot("05-home-720p", Vec2::new(1280.0, 720.0), &busy);
     shoot("06-replay-720p", Vec2::new(1280.0, 720.0), &|overlay| overlay.page = Some(Page::Replay));
