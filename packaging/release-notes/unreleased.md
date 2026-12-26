@@ -6,7 +6,13 @@
 - `scythe --status` says when the recorder is not running, instead of starting it.
 - An empty hotkey in the config file is left unbound.
 
+- `--pause` pauses and resumes the recording. It used to start and stop one, like `--record`.
+- On Hyprland, a key your own config uses for something else is left alone and reported. Scythe used to take it over.
+
 ### Added
+- Hotkeys on KDE, GNOME 48 and later, Sway and X11, whenever the recorder runs. KDE and GNOME ask you once. Elsewhere on Wayland they work over X11 programs, as most games are. See `docs/hotkeys.md`.
+- Hotkeys and commands to turn the replay on or off (`--replay`), and to save the last minute (`--save-1min`) or 10 minutes (`--save-10min`). The livestream can have a hotkey too.
+- Controllers: hold Home to open the overlay, or press it with the D-pad to save the replay, take a screenshot or record. Off by default; set `controller_enabled` to true.
 - `scythe --version`, and a help text that lists every command.
 
 ### Fixed

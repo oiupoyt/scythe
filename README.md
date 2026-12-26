@@ -37,7 +37,7 @@ It is a work in progress. Releases are 0.2.x, and the [checklist](TODO_CHECKLIST
 - **Audio.** System sound, microphone, or both mixed, each with its own volume.
 - **Overlay.** Opens with `Alt+Z`: replay, record and stream controls, a clip gallery with trimming, screenshots, and settings.
 - **Livestreaming.** RTMP to Twitch, YouTube, Kick or a custom server.
-- **Hyprland.** Registers its hotkeys and window rules at runtime. `hyprland.conf` is not edited.
+- **Hotkeys on every desktop.** Hyprland, Sway and X11 need no setup; KDE and GNOME 48 ask you once. No config file of yours is edited, and nothing runs as root. [How it works](docs/hotkeys.md)
 - **Laptops.** Can pause the replay buffer on battery and resume on AC.
 - **Updates.** The in-app updater checks every download against the release's `SHA256SUMS`.
 
@@ -62,6 +62,11 @@ Every shortcut can be changed in Settings. Each has a command you can bind yours
 | Show or hide the cursor in recordings | `Ctrl+Shift+F10` | `scythe --cursor` |
 | Mute or unmute the microphone | `Ctrl+Shift+M` | `scythe --mute-mic` |
 | Mute or unmute system audio | `Ctrl+Shift+N` | `scythe --mute-sys` |
+| Pause or resume the recording | `Ctrl+Shift+F8` | `scythe --pause` |
+| Turn the replay on or off | none | `scythe --replay` |
+| Save the last minute | none | `scythe --save-1min` |
+| Save the last 10 minutes | none | `scythe --save-10min` |
+| Start or stop the livestream | none | `scythe --stream` |
 
 ## Install
 
