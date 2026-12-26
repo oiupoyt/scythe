@@ -2,7 +2,7 @@
 
 use super::Overlay;
 use super::look::*;
-use egui::{Align2, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// Where the overlay's window is on the desktop.
 #[derive(Debug, Clone, Copy, PartialEq)]

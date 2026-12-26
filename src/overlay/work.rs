@@ -138,7 +138,10 @@ impl Work for System {
             }
             Job::ListTargets => {
                 std::thread::spawn(move || {
+                    #[cfg(target_os = "linux")]
                     let ours = crate::session::current() == Some(crate::session::Session::X11);
+                    #[cfg(not(target_os = "linux"))]
+                    let ours = true;
                     let screens = if ours { crate::capture::list_screens() } else { Vec::new() };
                     let windows = if ours { crate::capture::list_windows() } else { Vec::new() };
                     events(Event::Targets { screens, windows });
