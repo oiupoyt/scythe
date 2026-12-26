@@ -114,6 +114,16 @@ fn declined(e: ashpd::Error) -> ShareError {
     })
 }
 
+/// Tells the portal who asks, before anything else on this connection. It
+/// keeps the user's choice under that name, and otherwise guesses one from
+/// how the daemon was started. Portals before 1.20 cannot be told.
+async fn name_ourselves() {
+    let _ = crate::platform::ensure_desktop_entry();
+    if let Ok(id) = ashpd::AppID::try_from(crate::platform::APP_ID) {
+        let _ = ashpd::register_host_app(id).await;
+    }
+}
+
 /// Notices when the desktop ends the share, as its "stop sharing" button does.
 struct Closed {
     seen: Arc<AtomicBool>,
@@ -167,6 +177,7 @@ impl WaylandCapture {
     /// Asks the portal for a screen. `asking` is called when that may open a
     /// dialog.
     pub async fn open(request: PortalRequest, asking: impl FnOnce()) -> Result<Self, ShareError> {
+        name_ourselves().await;
         let proxy = Screencast::new().await.map_err(not_ready)?;
         let session = proxy.create_session(Default::default()).await.map_err(not_ready)?;
 
