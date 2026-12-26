@@ -110,23 +110,6 @@ pub(crate) enum Wake {
     Event(Event),
 }
 
-/// Whether a hotkey, written like "Alt+Z", has just been pressed.
-fn pressed(input: &egui::InputState, hotkey: &str) -> bool {
-    let (mut wanted, mut key) = (egui::Modifiers::NONE, None);
-    for part in hotkey.split('+').map(str::trim) {
-        match part.to_lowercase().as_str() {
-            "ctrl" | "control" => wanted.ctrl = true,
-            "alt" => wanted.alt = true,
-            "shift" => wanted.shift = true,
-            // The desktop keeps combinations with this one to itself.
-            "super" | "meta" => return false,
-            _ => key = egui::Key::from_name(part),
-        }
-    }
-    let held = input.modifiers;
-    key.is_some_and(|key| input.key_pressed(key)) && (held.ctrl, held.alt, held.shift) == (wanted.ctrl, wanted.alt, wanted.shift)
-}
-
 struct Toast {
     title: String,
     text: String,
@@ -178,6 +161,9 @@ pub(crate) struct Overlay {
     selected: Option<clips::Selected>,
     update: UpdateStatus,
     update_checked: Option<Instant>,
+    super_held: bool,
+    /// Steps of a controller, as the keys that do the same.
+    steps: Vec<egui::Key>,
     work: Option<Box<dyn Work>>,
 }
 
@@ -194,6 +180,7 @@ impl Overlay {
                 Ok(done) => self.notify(title, done, icon),
                 Err(why) => self.notify(title, format!("Failed: {}", why), ToastIcon::Error),
             },
+            Wake::Event(Event::Step(key)) => self.steps.push(key),
             Wake::Event(Event::Sound(sound)) => self.sound = Some(sound),
             Wake::Event(Event::Update(update)) => self.update = update,
             Wake::Event(Event::Targets { screens, windows }) => (self.screens, self.windows) = (screens, windows),
@@ -247,6 +234,9 @@ impl Overlay {
             self.draft = self.config.clone();
             work.watch(Watch::State);
         }
+        if self.config.controller_enabled {
+            self.run(Job::Controller(true));
+        }
         let due = self.update_checked.is_none_or(|at| at.elapsed() > CHECK_UPDATES_EVERY);
         if due && self.config.auto_check_updates && matches!(self.update, UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::Failed(_)) {
             self.ask(Ask::CheckUpdate);
@@ -257,6 +247,10 @@ impl Overlay {
         self.save();
         self.open = false;
         self.turn_to(None);
+        self.steps.clear();
+        if self.config.controller_enabled {
+            self.run(Job::Controller(false));
+        }
         if let Some(work) = &mut self.work {
             work.watch(Watch::Not);
         }
@@ -370,6 +364,17 @@ impl Overlay {
         self.desktop = Desktop { origin, per_point };
     }
 
+    /// Super is held or not, which egui does not say.
+    pub(crate) fn set_super(&mut self, held: bool) {
+        self.super_held = held;
+    }
+
+    /// Input that did not come from the window.
+    pub(crate) fn take_events(&mut self) -> Vec<egui::Event> {
+        let press = |key| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+        self.steps.drain(..).flat_map(press).collect()
+    }
+
     pub(crate) fn main_ui(&mut self, ui: &mut egui::Ui) {
         // The whole window, whatever margins the area we are given has.
         let screen = ui.ctx().content_rect();
@@ -393,6 +398,11 @@ impl Overlay {
         controls::picture(ui, &pictures.close, close.center(), look.px(16.0), TEXT);
 
         let listening = self.listen(ui);
+        // The arrows go from what has the focus, so something has to have it.
+        let arrows = [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowLeft, egui::Key::ArrowRight];
+        if ui.input(|input| arrows.iter().any(|key| input.key_pressed(*key))) && ui.memory(|memory| memory.focused().is_none()) {
+            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::Next));
+        }
         match self.page {
             None => self.home(ui, look, screen),
             Some(page) => self.page(ui, look, screen, page),
@@ -402,7 +412,7 @@ impl Overlay {
         }
         // While X11 windows have the keyboard, the recorder does not see its
         // hotkeys. The one that opened the overlay has to close it.
-        if response.clicked() || ui.input(|input| pressed(input, &self.config.menu_hotkey)) {
+        if response.clicked() || ui.input(|input| pages::pressed(input, &self.config.menu_hotkey, self.super_held)) {
             self.hide();
         } else if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             if self.page.is_some() {

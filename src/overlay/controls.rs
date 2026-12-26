@@ -101,6 +101,8 @@ pub(super) fn slider_at(ui: &mut Ui, look: Look, place: Rect, name: &str, share:
 pub(super) struct Rows<'a> {
     pub(super) ui: &'a mut Ui,
     pub(super) look: Look,
+    /// How high a row is on a 1080p screen.
+    pub(super) height: f32,
 }
 
 const CONTROL: f32 = 40.0;
@@ -118,7 +120,7 @@ impl Rows<'_> {
     /// right.
     fn row(&mut self, name: &str, note: &str, width: f32) -> Rect {
         let look = self.look;
-        let (rect, _) = self.ui.allocate_exact_size(vec2(self.ui.available_width(), look.px(66.0)), Sense::hover());
+        let (rect, _) = self.ui.allocate_exact_size(vec2(self.ui.available_width(), look.px(self.height)), Sense::hover());
         let painter = self.ui.painter().with_clip_rect(rect.with_max_x(rect.right() - width - look.px(16.0)).intersect(self.ui.clip_rect()));
         if note.is_empty() {
             painter.text(rect.left_center(), Align2::LEFT_CENTER, name, look.body(), TEXT);

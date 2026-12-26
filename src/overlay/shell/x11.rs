@@ -1098,6 +1098,7 @@ impl Shell {
     fn modifiers(&mut self, state: c_uint) {
         let held = |mask: c_uint| state & mask != 0;
         self.main.canvas.set_modifiers(held(xlib::ControlMask), held(xlib::Mod1Mask), held(xlib::ShiftMask));
+        self.overlay.set_super(held(xlib::Mod4Mask));
     }
 
     fn pointer_at(&mut self, x: f64, y: f64) {
@@ -1468,6 +1469,7 @@ impl Shell {
         let size = Size { pixels: [place.width, place.height], scale: *scale };
         if part == Part::Main {
             overlay.set_desktop((place.x, place.y), *scale);
+            overlay.take_events().into_iter().for_each(|event| view.canvas.push(event));
         }
         let shown = view.canvas.draw(target, size, |ui| {
             if let Some(backdrop) = backdrop.as_mut() {
