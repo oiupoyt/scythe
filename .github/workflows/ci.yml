@@ -38,7 +38,7 @@ jobs:
             libavcodec-dev libavformat-dev libavutil-dev \
             libswresample-dev libswscale-dev libavfilter-dev libavdevice-dev \
             libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev \
-            libasound2-dev \
+            libasound2-dev libwayland-dev libxkbcommon-dev \
             mesa-vulkan-drivers libvulkan1
 
       - name: Setup Rust toolchain
@@ -113,7 +113,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             base-devel git rust clang pkgconf \
-            ffmpeg pipewire libva libxcb alsa-lib
+            ffmpeg pipewire libva libxcb alsa-lib wayland libxkbcommon
 
       - name: Checkout repository
         uses: actions/checkout@v4
