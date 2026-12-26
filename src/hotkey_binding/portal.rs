@@ -478,6 +478,11 @@ mod tests {
         }
     }
 
+    /// Whether something becomes true within a few seconds.
+    fn soon(mut happened: impl FnMut() -> bool) -> bool {
+        (0..300).any(|_| happened() || { std::thread::sleep(Duration::from_millis(10)); false })
+    }
+
     struct Bench {
         fake: Fake,
         portal: Portal,
@@ -553,17 +558,10 @@ mod tests {
     fn test_a_setting_changed_while_the_dialog_is_open_is_not_held_up() {
         let mut bench = Bench::new(User::IsAway);
         bench.portal.bind(&[hotkey(HotkeyAction::Menu, "Alt+Z")]);
-        while bench.fake.asked().is_empty() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert!(soon(|| bench.fake.asked().len() == 1), "the dialog did not open");
         bench.portal.bind(&[hotkey(HotkeyAction::Menu, "Alt+X")]);
-        for _ in 0..300 {
-            if bench.fake.asked().len() == 2 && bench.fake.seen.lock().unwrap().open_sessions.len() == 1 {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the first dialog blocks the second: {:?}", bench.fake.asked());
+        let replaced = || bench.fake.asked().len() == 2 && bench.fake.seen.lock().unwrap().open_sessions.len() == 1;
+        assert!(soon(replaced), "the first dialog blocks the second: {:?}", bench.fake.asked());
     }
 
     /// The daemon restarts when the frame rate changes. A user who said no
@@ -590,13 +588,7 @@ mod tests {
         bench.portal.bind(&two_hotkeys());
         refused_later(&bench.presses);
         bench.portal.unbind();
-        for _ in 0..300 {
-            if bench.fake.seen.lock().unwrap().open_sessions.is_empty() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the hotkeys are still bound");
+        assert!(soon(|| bench.fake.seen.lock().unwrap().open_sessions.is_empty()), "the hotkeys are still bound");
     }
 
     #[test]

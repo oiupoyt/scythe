@@ -3,13 +3,14 @@
 
     press_keys.py [--hold SECONDS] KEY...     e.g. press_keys.py alt z
 
-Needs zwp_virtual_keyboard_v1, which Sway and Hyprland have. It only talks to
-the socket in WAYLAND_DISPLAY and refuses one in the user's own session.
+Needs zwp_virtual_keyboard_v1, which Sway and Hyprland have, or KWin started
+with KWIN_WAYLAND_NO_PERMISSION_CHECKS=1. It only talks to the socket in
+WAYLAND_DISPLAY and refuses one in the user's own session.
 """
 import os, socket, struct, sys, time
 
 # Kernel key numbers.
-KEYS = {"ctrl": 29, "shift": 42, "alt": 56, "super": 125, "z": 44, "x": 45, "m": 50, "n": 49, "f9": 67}
+KEYS = {"ctrl": 29, "shift": 42, "alt": 56, "super": 125, "z": 44, "x": 45, "m": 50, "n": 49, "f9": 67, "enter": 28, "tab": 15, "space": 57}
 MODIFIERS = {"shift": 1, "ctrl": 4, "alt": 8, "super": 64}
 KEYMAP = b"""xkb_keymap {
   xkb_keycodes { include "evdev+aliases(qwerty)" };
@@ -68,27 +69,48 @@ for target, opcode, body in events_until(FIRST_SYNC):
     if target == REGISTRY and opcode == 0:
         name, length = struct.unpack("II", body[:8])
         globals_[body[8:8 + length - 1].decode()] = name
-for interface, new_id in (("wl_seat", SEAT), ("zwp_virtual_keyboard_manager_v1", MANAGER)):
+
+def bind(interface, version, new_id):
     if interface not in globals_:
         sys.exit("the compositor has no " + interface)
-    send(REGISTRY, 0, struct.pack("I", globals_[interface]) + text(interface) + struct.pack("II", 1, new_id))
-send(MANAGER, 0, struct.pack("II", SEAT, KEYBOARD))
-keymap = os.memfd_create("keymap")
-os.write(keymap, KEYMAP)
-send(KEYBOARD, 0, struct.pack("II", 1, len(KEYMAP)), keymap)
+    send(REGISTRY, 0, struct.pack("I", globals_[interface]) + text(interface) + struct.pack("II", version, new_id))
+
+kwin = "zwp_virtual_keyboard_manager_v1" not in globals_
+if kwin:
+    bind("org_kde_kwin_fake_input", 4, KEYBOARD)
+    send(KEYBOARD, 0, text("scythe tests") + text("pressing hotkeys"))
+else:
+    bind("wl_seat", 1, SEAT)
+    bind("zwp_virtual_keyboard_manager_v1", 1, MANAGER)
+    send(MANAGER, 0, struct.pack("II", SEAT, KEYBOARD))
+    keymap = os.memfd_create("keymap")
+    os.write(keymap, KEYMAP)
+    send(KEYBOARD, 0, struct.pack("II", 1, len(KEYMAP)), keymap)
 time.sleep(0.2)
 
 clock = lambda: int(time.monotonic() * 1000) & 0xffffffff
-held = 0
-for key in args:
-    send(KEYBOARD, 1, struct.pack("III", clock(), KEYS[key], 1))
-    if key in MODIFIERS:
-        held |= MODIFIERS[key]
+
+def key(name, down):
+    if kwin:
+        send(KEYBOARD, 10, struct.pack("II", KEYS[name], down))
+    else:
+        send(KEYBOARD, 1, struct.pack("III", clock(), KEYS[name], down))
+
+def modifiers(held):
+    # KWin works them out from the keys.
+    if not kwin:
         send(KEYBOARD, 2, struct.pack("IIII", held, 0, 0, 0))
+
+held = 0
+for name in args:
+    key(name, 1)
+    if name in MODIFIERS:
+        held |= MODIFIERS[name]
+        modifiers(held)
 time.sleep(hold)
-for key in reversed(args):
-    send(KEYBOARD, 1, struct.pack("III", clock(), KEYS[key], 0))
-send(KEYBOARD, 2, struct.pack("IIII", 0, 0, 0, 0))
+for name in reversed(args):
+    key(name, 0)
+modifiers(0)
 send(1, 0, struct.pack("I", LAST_SYNC))
 for _ in events_until(LAST_SYNC):
     pass
