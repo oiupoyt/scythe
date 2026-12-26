@@ -258,7 +258,6 @@ check "the recording leaves out the pause" "$(newest Recording)" 4.6 5.7 "Music,
 sleep 1; ipc '"StopStreaming"'
 for _ in $(seq 50); do kill -0 "$SERVER" 2>/dev/null || break; sleep 0.1; done
 kill -0 "$SERVER" 2>/dev/null && fail "the server was not told that the stream is over" || pass "the server saw the stream end"
-cat "$T/server.log"
 python3 "$T/stream.py" "$T/stream.mkv" || FAILS=$((FAILS + 1))
 
 echo "--- the server goes away"

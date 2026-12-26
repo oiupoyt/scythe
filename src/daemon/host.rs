@@ -71,7 +71,7 @@ pub(super) struct Daemon {
     capture_wanted: Arc<AtomicBool>,
     audio_chunks: Sender<Chunk>,
     audio: Option<AudioCapture>,
-    /// Threads finishing files.
+    /// Threads finishing files or showing notifications.
     writers: Vec<JoinHandle<()>>,
 }
 
@@ -156,7 +156,7 @@ impl Host for Daemon {
     fn notify(&mut self, title: &str, text: &str, icon: ToastIcon) {
         // The overlay may have to start first. Encoding does not wait for it.
         let (title, text) = (title.to_string(), text.to_string());
-        std::thread::spawn(move || crate::overlay::show_shadowplay_toast(&title, &text, icon));
+        self.in_background(move || crate::overlay::show_shadowplay_toast(&title, &text, icon));
     }
 
     fn rebind_hotkeys(&mut self, config: &ScytheConfig) {
@@ -173,6 +173,8 @@ impl Host for Daemon {
         }
         // The new daemon would not know that it has to end this.
         self.audio = None;
+        // A notification may still be on its way.
+        self.wait_for_files();
         super::lifecycle::restart();
     }
 }
