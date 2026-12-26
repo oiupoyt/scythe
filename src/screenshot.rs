@@ -93,7 +93,9 @@ fn write(picture: &image::RgbImage, path: &Path) -> image::ImageResult<()> {
 fn capture_screen(path: &Path, jpeg: bool, cursor: bool) -> Result<(), String> {
     if crate::session::current() == Some(crate::session::Session::X11) {
         use crate::capture::FrameSource;
-        let frame = crate::capture::x11::X11Capture::new().and_then(|mut screen| screen.next_frame());
+        // The screen in use, as the recorder would capture it.
+        let screen = crate::capture::target::Target::Screen { output: String::new() };
+        let frame = crate::capture::x11::X11Capture::open(screen, 60, cursor).and_then(|mut screen| screen.next_frame());
         return save(&frame.map_err(|e| e.to_string())?, path);
     }
     // Sway, Hyprland and their kind. It leaves the cursor out if asked to.
