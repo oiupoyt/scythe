@@ -299,21 +299,7 @@ impl Shell {
 
     fn typed(&mut self, event: &KeyEvent, pressed: bool, repeat: bool) {
         let key = keys::from_symbol(event.keysym.raw());
-        let canvas = &mut self.main.canvas;
-        if pressed && canvas.modifiers().ctrl {
-            match key {
-                Some(egui::Key::C) => return canvas.push(egui::Event::Copy),
-                Some(egui::Key::X) => return canvas.push(egui::Event::Cut),
-                Some(egui::Key::V) => {
-                    if let Some(text) = crate::overlay::clipboard::paste() {
-                        canvas.push(egui::Event::Paste(text));
-                    }
-                    return;
-                }
-                _ => {}
-            }
-        }
-        canvas.key(key, event.utf8.as_deref(), pressed, repeat);
+        keys::deliver(&mut self.main.canvas, key, event.utf8.as_deref(), pressed, repeat);
     }
 }
 

@@ -28,6 +28,20 @@ impl Gpu {
     /// `native_display` must be a live display of `platform` that outlives
     /// the returned value.
     pub(super) unsafe fn new(platform: Platform, native_display: *mut c_void) -> Result<Self, String> {
+        unsafe { Self::preferring(platform, native_display, None) }
+    }
+
+    /// Like `new`, taking the first pixel format whose native visual is
+    /// `preferred`, if there is one. On X11, drivers list formats with alpha
+    /// for visuals without it, and only a 32 bit visual shows the alpha.
+    ///
+    /// # Safety
+    /// As for `new`.
+    pub(super) unsafe fn preferring(
+        platform: Platform,
+        native_display: *mut c_void,
+        preferred: Option<&dyn Fn(egl::Int) -> bool>,
+    ) -> Result<Self, String> {
         let what = |what: &'static str| move |e: egl::Error| format!("{}: {}", what, e);
         let egl = unsafe { Egl::load_required() }.map_err(|e| format!("no EGL 1.5: {}", e))?;
         let display = unsafe { egl.get_platform_display(platform as egl::Enum, native_display, &[egl::ATTRIB_NONE]) }
@@ -49,9 +63,13 @@ impl Gpu {
             8,
             egl::NONE,
         ];
-        let config = egl
-            .choose_first_config(display, &config)
-            .map_err(what("no pixel format"))?
+        let mut configs = Vec::with_capacity(64);
+        egl.choose_config(display, &config, &mut configs).map_err(what("no pixel format"))?;
+        let visual = |config: &egl::Config| egl.get_config_attrib(display, *config, egl::NATIVE_VISUAL_ID).unwrap_or(0);
+        let config = preferred
+            .and_then(|preferred| configs.iter().find(|config| preferred(visual(config))))
+            .or(configs.first())
+            .copied()
             .ok_or("the GPU driver has no transparent windows")?;
         let context = egl
             .create_context(display, config, None, &[egl::CONTEXT_MAJOR_VERSION, 3, egl::NONE])
@@ -67,6 +85,11 @@ impl Gpu {
 
     pub(super) fn gl(&self) -> &Arc<glow::Context> {
         &self.gl
+    }
+
+    /// The native visual windows have to be made with, 0 if it has none.
+    pub(super) fn visual(&self) -> egl::Int {
+        self.egl.get_config_attrib(self.display, self.config, egl::NATIVE_VISUAL_ID).unwrap_or(0)
     }
 
     /// Starts drawing to a native window.

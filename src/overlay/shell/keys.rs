@@ -1,6 +1,26 @@
 //! Key symbols as egui keys. Wayland and X11 use the same numbers.
 
+use super::canvas::Canvas;
 use egui::Key;
+
+/// Hands a key to egui. Copy, cut and paste become what egui wants for them,
+/// with the clipboard read here because egui cannot.
+pub(super) fn deliver(canvas: &mut Canvas, key: Option<Key>, text: Option<&str>, pressed: bool, repeat: bool) {
+    if pressed && canvas.modifiers().ctrl {
+        match key {
+            Some(Key::C) => return canvas.push(egui::Event::Copy),
+            Some(Key::X) => return canvas.push(egui::Event::Cut),
+            Some(Key::V) => {
+                if let Some(text) = crate::overlay::clipboard::paste() {
+                    canvas.push(egui::Event::Paste(text));
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    canvas.key(key, text, pressed, repeat);
+}
 
 const LETTERS: [Key; 26] = [
     Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L, Key::M, Key::N, Key::O,
