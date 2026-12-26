@@ -294,7 +294,7 @@ Implemented in `src/hotkey.rs` (what there is), `src/hotkey_binding/` (Linux), `
 ### Keybind Registry:
 1. Open or close the overlay: `Alt+Z`
 2. Save the replay: `Ctrl+Shift+R`
-3. Start or stop recording: `Ctrl+Shift+F9`, or `Ctrl+Shift+F8`
+3. Start or stop recording: `Ctrl+Shift+F9`; pause it: `Ctrl+Shift+F8`
 4. Take a screenshot: `Ctrl+Shift+S`
 5. Show or hide the cursor: `Ctrl+Shift+F10`
 6. Mute the microphone: `Ctrl+Shift+M`
