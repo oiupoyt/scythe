@@ -13,6 +13,7 @@ mod vaapi;
 
 pub use audio::AudioEncoder;
 pub use choice::VideoEncoder;
+pub use ffi::error_text;
 
 use crate::config::ScytheConfig;
 use ffi::{Codec, range};

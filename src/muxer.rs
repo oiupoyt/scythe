@@ -142,7 +142,7 @@ impl Muxer {
                 av_dict_free(&mut io_opts);
                 if ret < 0 {
                     avformat_free_context(fmt_ctx);
-                    return Err(format!("Failed to open output URL/file (code {})", ret));
+                    return Err(crate::encoder::error_text(ret));
                 }
             }
 
