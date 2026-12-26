@@ -105,9 +105,9 @@ impl Muxer {
     /// ordinary MP4.
     pub fn recording(path: &str, params: &StreamParams) -> Result<Self, String> {
         if unsafe { avformat_version() } >= HYBRID_SINCE {
-            return Self::open(path, params, c"+faststart");
+            return Self::open(path, params, c"+hybrid_fragmented");
         }
-        let mut file = Self::open(path, params, c"+faststart")?;
+        let mut file = Self::open(path, params, c"+frag_keyframe+delay_moov+default_base_moof")?;
         file.fragments = Some(path.to_string());
         Ok(file)
     }

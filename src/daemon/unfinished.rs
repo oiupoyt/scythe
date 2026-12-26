@@ -42,9 +42,6 @@ fn left_in(folder: &Path) -> Vec<(Note, String)> {
 /// user about each.
 fn mend(left: Vec<(Note, String)>, repair: impl Fn(&str) -> Result<(), String>) -> Vec<(String, ToastIcon)> {
     let mut news = Vec::new();
-    if !left.is_empty() {
-        return news;
-    }
     for (note, recording) in left {
         let path = Path::new(&recording);
         if path.exists() {
