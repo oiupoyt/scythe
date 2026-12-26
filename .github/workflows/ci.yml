@@ -102,7 +102,7 @@ jobs:
 
       - name: Hotkeys on a real X server and a real Sway
         run: |
-          sudo apt-get install -y xvfb xdotool sway
+          sudo apt-get install -y xvfb xdotool python3-xlib sway
           tests/hotkeys_x11.sh target/release/scythe
           tests/hotkeys_sway.sh target/release/scythe
 

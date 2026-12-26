@@ -3,10 +3,11 @@
 #
 #   tests/hotkeys_x11.sh path/to/scythe
 #
-# Needs Xvfb and xdotool. Nothing reaches the display of the user.
+# Needs Xvfb, xdotool and python3-xlib. Nothing reaches the display of the user.
 set -u
 BIN=${1:?usage: tests/hotkeys_x11.sh path/to/scythe}
-. "$(dirname "$0")/hotkeys_common.sh"
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/hotkeys_common.sh"
 
 exec {number}<> "$T/display"
 Xvfb -displayfd $number -screen 0 640x480x24 -nolisten tcp > "$T/xvfb.log" 2>&1 &
@@ -35,7 +36,19 @@ xdotool key Num_Lock
 hold() { xdotool keydown alt keydown n; sleep 1.5; xdotool keyup n keyup alt; }
 expect "held for 1.5 s it is one press" 1 hold
 
-cp "$T/home/.config/scythe/config.json" "$T/kept.json"
+# The open overlay holds the keyboard and closes itself on the menu hotkey.
+# Scythe must not take the same press for another one.
+closed_by_its_key() {  # closed_by_its_key <now|released>
+    python3 "$HERE/keyboard_hog.py" "$1" > "$T/hog.log" 2>&1 &
+    local hog=$!
+    wait_for holding "$T/hog.log" || { fail "no program holds the keyboard"; cat "$T/hog.log"; }
+    hold
+    wait "$hog"
+}
+expect "a press the overlay took, which lets go once the key is up" 0 closed_by_its_key released
+expect "a press the overlay took, which lets go at once" 0 closed_by_its_key now
+expect "afterwards the hotkey works again" 1 xdotool key alt+n
+
 start_scythe "$T/second.log" DISPLAY="$DISPLAY"
 if wait_for "Another program has this key" "$T/second.log"; then pass "a key another program has is reported"; else fail "a key another program has is not reported"; fi
 
