@@ -108,11 +108,16 @@ pub(super) fn run(overlay: Overlay, wakes: Channel<Wake>) -> Result<(), String> 
         .map_err(|e| format!("the connection to the X server broke: {}", e))
 }
 
-/// With SCYTHE_TIMING set, says what the X11 side found.
+/// With SCYTHE_TIMING set, says what the X11 side found and did.
 fn debug(what: std::fmt::Arguments) {
-    if std::env::var_os("SCYTHE_TIMING").is_some() {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("SCYTHE_TIMING").is_some()) {
         eprintln!("{}", what);
     }
+}
+
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.0
 }
 
 /// Lets SIGTERM and SIGALRM end the process. Nothing in the overlay handles
@@ -979,6 +984,7 @@ impl Shell {
     }
 
     fn open(&mut self, part: Part) {
+        let started = Instant::now();
         let x = self.x.clone();
         let monitors: Vec<Monitor> = self.monitors.iter().map(|(monitor, _)| *monitor).collect();
         let Some(monitor) = pick_monitor(&monitors, unsafe { x.pointer() }) else { return };
@@ -990,6 +996,7 @@ impl Shell {
             Part::Toast => toast_place(monitor, scale),
         };
         let composited = unsafe { x.composited() };
+        let asked = ms(started);
         // Taken before the window is there, or it would show itself.
         let backdrop = needs_backdrop(self.visual.argb, composited)
             .then(|| unsafe { x.capture(place) })
@@ -997,7 +1004,16 @@ impl Shell {
             .map(|pixels| Backdrop { pixels: Some(pixels), texture: None });
         let mut window = unsafe { x.create(part, mode, place, &self.visual, composited) };
         (window.scale, window.frame, window.backdrop) = (scale, frame, backdrop);
-        debug(format_args!("x11: {:?} window {:#x}, {:?}, {:?}, {} pixels per point", part, window.id, mode, place, scale));
+        debug(format_args!(
+            "x11: {:?} window {:#x}, {:?}, {:?}, {} pixels per point; {:.1} ms asking, {:.1} ms in all",
+            part,
+            window.id,
+            mode,
+            place,
+            scale,
+            asked,
+            ms(started)
+        ));
 
         let view = self.view(part);
         view.canvas.clear_input();
@@ -1131,10 +1147,12 @@ impl Shell {
             Part::Toast => (&mut self.toast, &mut self.overlay),
         };
         let Some(window) = &mut view.window else { return Ok(()) };
+        let started = Instant::now();
         if window.target.is_none() {
             // EGL takes a pointer to the window's id on X11.
             let mut id = window.id;
             window.target = Some(unsafe { self.gpu.target((&mut id as *mut xlib::Window).cast())? });
+            debug(format_args!("x11: surface after {:.1} ms", ms(started)));
         }
         let Window { target: Some(target), backdrop, place, scale, frame, .. } = window else { return Ok(()) };
         view.stale = false;
@@ -1149,6 +1167,9 @@ impl Shell {
                 Part::Toast => overlay.toast_ui(ui),
             }
         })?;
+        if self.asked_at.is_some() {
+            debug(format_args!("x11: {:?} drawn after {:.1} ms", part, ms(started)));
+        }
 
         if let Some(timer) = view.timer.take() {
             self.events.remove(timer);
