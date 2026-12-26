@@ -2,10 +2,13 @@
 //! writing files. Nothing here may be waited for while drawing, so it runs on
 //! other threads and comes back as an `Event`.
 
+use super::clips::{self, Clip};
 use crate::capture::audio::Recordable;
+use crate::capture::target::{Monitor, WindowInfo};
 use crate::config::{ConfigPatch, ScytheConfig};
 use crate::ipc::{self, Command, DaemonStatus, ToastIcon};
 use crate::updater::{ReleaseInfo, UpdateStatus};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,9 +21,18 @@ pub(super) enum Job {
     Save(ConfigPatch),
     Screenshot(Box<ScytheConfig>),
     StartRecorder,
-    OpenFolder(std::path::PathBuf),
+    OpenFolder(PathBuf),
     /// Lists what sound can be recorded.
     ListSound,
+    /// Lists the screens and windows that can be recorded, where the
+    /// desktop does not ask by itself.
+    ListTargets,
+    ListClips(PathBuf),
+    /// Finds out about a clip.
+    LookAt(PathBuf),
+    Play(PathBuf),
+    Cut { path: PathBuf, start: f32, end: f32 },
+    Delete(PathBuf),
     CheckUpdate,
     Update(Box<ReleaseInfo>),
     /// Starts the program again after an update, recorder included.
@@ -36,6 +48,9 @@ pub(crate) enum Event {
     /// The settings as they are in the file now.
     Config(Box<ScytheConfig>),
     Sound(Recordable),
+    Targets { screens: Vec<Monitor>, windows: Vec<WindowInfo> },
+    Clips(Vec<Clip>),
+    Clip { path: PathBuf, seconds: Option<f32>, image: Option<egui::ColorImage> },
     Update(UpdateStatus),
 }
 
@@ -121,6 +136,37 @@ impl Work for System {
                     }
                 });
             }
+            Job::ListTargets => {
+                std::thread::spawn(move || {
+                    let ours = crate::session::current() == Some(crate::session::Session::X11);
+                    let screens = if ours { crate::capture::list_screens() } else { Vec::new() };
+                    let windows = if ours { crate::capture::list_windows() } else { Vec::new() };
+                    events(Event::Targets { screens, windows });
+                });
+            }
+            Job::ListClips(folder) => {
+                std::thread::spawn(move || events(Event::Clips(clips::list(&folder))));
+            }
+            Job::LookAt(path) => {
+                std::thread::spawn(move || {
+                    let seconds = clips::length(&path);
+                    let image = clips::still(&path, seconds.unwrap_or(0.0).min(2.0) * 0.5);
+                    events(Event::Clip { path, seconds, image });
+                });
+            }
+            Job::Play(path) => crate::platform::spawn_detached(std::process::Command::new("xdg-open").arg(path)),
+            Job::Cut { path, start, end } => {
+                std::thread::spawn(move || {
+                    let result = clips::cut(&path, start, end).map(|copy| format!("Saved {}", clips::file_name(&copy)));
+                    changed(&*events, &path, result, ToastIcon::Save);
+                });
+            }
+            Job::Delete(path) => {
+                std::thread::spawn(move || {
+                    let result = std::fs::remove_file(&path).map(|()| "Deleted".to_string()).map_err(|e| e.to_string());
+                    changed(&*events, &path, result, ToastIcon::Info);
+                });
+            }
             Job::CheckUpdate => {
                 std::thread::spawn(move || follow(&*events, crate::updater::spawn_update_check));
             }
@@ -135,6 +181,12 @@ impl Work for System {
         *self.watched.0.lock().unwrap_or_else(PoisonError::into_inner) = watch;
         self.watched.1.notify_all();
     }
+}
+
+/// Says how a change to a clip went, and lists its folder again.
+fn changed(events: &dyn Fn(Event), path: &Path, result: Result<String, String>, icon: ToastIcon) {
+    events(Event::Done { title: "CLIPS", result, icon });
+    events(Event::Clips(clips::list(path.parent().unwrap_or(Path::new(".")))));
 }
 
 /// Becomes the new version. The window, the socket and the lock go with this

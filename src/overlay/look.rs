@@ -5,6 +5,8 @@ use egui::{Color32, FontId, Vec2};
 pub(super) const TEXT: Color32 = Color32::from_rgb(245, 246, 248);
 /// Notes, units and states that are off.
 pub(super) const TEXT_DIM: Color32 = Color32::from_rgb(168, 174, 183);
+/// Leaves the colours of a picture as they are.
+pub(super) const UNTINTED: Color32 = Color32::WHITE;
 const TEXT_DARK: Color32 = Color32::from_rgb(12, 14, 17);
 
 /// Darkens the desktop.

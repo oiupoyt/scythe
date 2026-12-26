@@ -207,6 +207,80 @@ fn test_a_streaming_service_brings_its_server() {
     assert_eq!(bench.state().draft.stream_url, server, "an address of one's own starts from the last one");
 }
 
+fn drag(bench: &mut Bench, from: egui::Pos2, to: egui::Pos2) {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(from.lerp(to, 0.5)), egui::Event::PointerMoved(to), button(to, false)] {
+        bench.input_mut().events.push(event);
+        bench.run_steps(1);
+    }
+    bench.run_steps(2);
+}
+
+#[test]
+fn test_a_region_is_dragged_and_a_click_is_not_one() {
+    let mut bench = bench(FULL_HD, |overlay| overlay.page = Some(Page::Record));
+    press(&mut bench, "Region");
+    assert!(bench.state().picking.is_some(), "nothing to record was chosen, and nothing asked for it");
+    drag(&mut bench, pos2(500.0, 500.0), pos2(505.0, 503.0));
+    assert!(bench.state().picking.is_some(), "a click became a region");
+    // From the lower right to the upper left works as well.
+    drag(&mut bench, pos2(900.0, 700.0), pos2(100.0, 100.0));
+    let overlay = bench.state();
+    assert_eq!((overlay.draft.capture_region, overlay.picking), (Some([100, 100, 800, 600]), None));
+    assert_eq!((overlay.draft.capture_target.as_str(), overlay.page), ("region", Some(Page::Record)));
+}
+
+#[test]
+fn test_no_region_means_the_screen() {
+    let mut bench = bench(FULL_HD, |overlay| overlay.page = Some(Page::Record));
+    press(&mut bench, "Region");
+    bench.key_press(egui::Key::Escape);
+    bench.run_steps(2);
+    let overlay = bench.state();
+    assert_eq!((overlay.draft.capture_target.as_str(), overlay.page), ("screen", Some(Page::Record)));
+}
+
+fn some_clips() -> Vec<clips::Clip> {
+    let names = ["Replay-21-14-07_12-12-2026.mp4", "Recording-20-58-31_12-12-2026.mp4", "Replay-19-02-44_11-12-2026.mp4"];
+    let clip = |(i, name): (usize, &str)| clips::Clip {
+        path: format!("/videos/{}", name).into(),
+        bytes: 48_300_000 * (i as u64 * 9 + 1),
+        modified: std::time::SystemTime::now() - Duration::from_secs(5000 * (i as u64 * 8 + 1)),
+    };
+    names.into_iter().enumerate().map(clip).collect()
+}
+
+/// Deleting takes two presses, and anything else in between calls it off.
+#[test]
+fn test_deleting_a_clip_has_to_be_meant() {
+    let jobs = Jobs::default();
+    let work = jobs.clone();
+    let mut bench = bench(FULL_HD, |overlay| {
+        overlay.work = Some(Box::new(work));
+        overlay.page = Some(Page::Clips);
+        overlay.clips = Some(some_clips());
+    });
+    press(&mut bench, "Replay-21-14-07_12-12-2026.mp4");
+    press(&mut bench, "Delete");
+    assert!(!jobs.0.take().iter().any(|job| matches!(job, Job::Delete(_))), "deleted at the first press");
+    press(&mut bench, "Recording-20-58-31_12-12-2026.mp4");
+    press(&mut bench, "Delete");
+    press(&mut bench, "Really delete");
+    let deleted: Vec<_> = jobs.0.take().into_iter().filter_map(|job| if let Job::Delete(path) = job { Some(path) } else { None }).collect();
+    assert_eq!(deleted, [std::path::PathBuf::from("/videos/Recording-20-58-31_12-12-2026.mp4")]);
+}
+
+/// An answer about the clip chosen before must not set the length of this one.
+#[test]
+fn test_late_news_about_another_clip_is_ignored() {
+    let mut overlay = Overlay { selected: Some(clips::Selected::new("/b.mp4".into())), ..Overlay::default() };
+    for (path, seconds) in [("/a.mp4", 10.0), ("/b.mp4", 42.0)] {
+        overlay.wake(Wake::Event(Event::Clip { path: path.into(), seconds: Some(seconds), image: None }));
+    }
+    let clip = overlay.selected.unwrap();
+    assert_eq!((clip.seconds, clip.start, clip.end), (Some(42.0), 0.0, 42.0));
+}
+
 /// Nobody knows of a setting that has to be scrolled to.
 #[test]
 fn test_every_page_fits() {
@@ -286,6 +360,17 @@ fn render_the_overlay() {
         overlay.listening = Some(HotkeyAction::SaveReplay);
     });
     shoot("14-scythe", FULL_HD, &on(Page::Scythe));
+    shoot("16-clips", FULL_HD, &|overlay| {
+        overlay.page = Some(Page::Clips);
+        overlay.clips = Some(some_clips());
+        let mut clip = clips::Selected::new(some_clips()[0].path.clone());
+        (clip.seconds, clip.start, clip.end) = (Some(42.0), 6.0, 30.0);
+        overlay.selected = Some(clip);
+    });
+    shoot("17-region", FULL_HD, &|overlay| {
+        overlay.config.capture_region = Some([500, 300, 960, 540]);
+        overlay.picking = Some(Picking::default());
+    });
     shoot("15-audio-720p", Vec2::new(1280.0, 720.0), &on(Page::Audio));
     shoot("05-home-720p", Vec2::new(1280.0, 720.0), &busy);
     shoot("06-replay-720p", Vec2::new(1280.0, 720.0), &|overlay| overlay.page = Some(Page::Replay));
