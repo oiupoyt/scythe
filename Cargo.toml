@@ -8,6 +8,10 @@ license = "GPL-3.0-only"
 name = "scythe"
 path = "src/main.rs"
 
+[features]
+# FFmpeg inside the program, see packaging/linux/ffmpeg.sh.
+bundled = ["ffmpeg-next/static"]
+
 [dependencies]
 crossbeam-channel = "0.5.16"
 ffmpeg-next = "9.1.0"

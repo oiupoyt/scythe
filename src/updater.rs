@@ -358,15 +358,21 @@ fn make_executable(path: &std::path::Path) -> Result<(), String> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("Cannot make {} executable: {}", path.display(), e))
 }
 
+/// Moves a downloaded program to where the old one is.
+#[cfg(target_os = "linux")]
+fn put_in_place(new: &std::path::Path, program: &std::path::Path) -> Result<(), String> {
+    make_executable(new)?;
+    std::fs::rename(new, program).map_err(|e| format!("Cannot replace {}: {}", program.display(), e))
+}
+
 #[cfg(target_os = "linux")]
 fn update_appimage(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>, appimage: &std::path::Path) -> Result<String, String> {
     let asset = info.assets.iter().find(|a| a.name.ends_with(".AppImage")).ok_or("This release has no AppImage")?;
     say(status, info, &format!("Downloading {}...", asset.name));
     let download = appimage.with_extension("download");
     download_verified(info, asset, &download)?;
-    make_executable(&download)?;
     say(status, info, "Applying the update...");
-    std::fs::rename(&download, appimage).map_err(|e| format!("Cannot replace the AppImage: {}", e))?;
+    put_in_place(&download, appimage)?;
     Ok(format!("Updated the AppImage to v{}", info.version))
 }
 
@@ -400,8 +406,7 @@ fn update_from_tarball(info: &ReleaseInfo, status: &Arc<Mutex<UpdateStatus>>) ->
     say(status, info, &format!("Installing to {}...", exe.display()));
     let staged = exe.with_extension("new");
     std::fs::copy(&new, &staged).map_err(|e| format!("Cannot write {}: {}", staged.display(), e))?;
-    make_executable(&staged)?;
-    std::fs::rename(&staged, &exe).map_err(|e| format!("Cannot replace {}: {}", exe.display(), e))?;
+    put_in_place(&staged, &exe)?;
 
     // Installs from before v0.2.21 may lack the plain name.
     if let Some(bin) = exe.parent().filter(|dir| dir.ends_with(".local/bin")) {
@@ -714,5 +719,28 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  scythe-x86_64.
     fn test_first_release_is_kept_when_nothing_to_compare() {
         let picked = pick_newer_release(None, release("0.2.21", 7));
         assert_eq!(picked.version, "0.2.21");
+    }
+
+    /// The download was built for one distribution. On any other the update
+    /// put a program in place that could not start, over one that could.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_a_program_that_does_not_start_is_not_installed() {
+        let dir = std::env::temp_dir().join(format!("scythe-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (new, program) = (dir.join("scythe.new"), dir.join("scythe"));
+        std::fs::write(&program, "old").unwrap();
+        std::fs::write(&new, "#!/bin/sh\necho 'libavutil.so.58: cannot open shared object file' >&2\nexit 127\n").unwrap();
+        let refused = put_in_place(&new, &program);
+        let (kept, left) = (std::fs::read_to_string(&program).unwrap(), new.exists());
+        std::fs::write(&new, "#!/bin/sh\necho scythe 9.9.9\n").unwrap();
+        let taken = put_in_place(&new, &program);
+        let now = std::fs::read_to_string(&program).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(refused.unwrap_err().contains("libavutil.so.58"), "the reason is missing");
+        assert_eq!(kept, "old", "a working program was replaced");
+        assert!(!left, "the download was left behind");
+        assert_eq!(taken, Ok(()));
+        assert!(now.contains("9.9.9"));
     }
 }
