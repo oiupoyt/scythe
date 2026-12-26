@@ -60,9 +60,39 @@ pub fn ensure_desktop_entry() -> std::io::Result<()> {
     ensure_desktop_entry_in(&home, &system, &program())
 }
 
+/// In a desktop file written here, and in no other.
 #[cfg(target_os = "linux")]
-fn ensure_desktop_entry_in(_home: &std::path::Path, _system: &[std::path::PathBuf], _program: &std::path::Path) -> std::io::Result<()> {
-    Ok(())
+const ENTRY_MARK: &str = "X-Scythe-Generated=true";
+
+#[cfg(target_os = "linux")]
+fn ensure_desktop_entry_in(home: &std::path::Path, system: &[std::path::PathBuf], program: &std::path::Path) -> std::io::Result<()> {
+    let name = format!("applications/{}.desktop", APP_ID);
+    let entry = home.join(&name);
+    let present = std::fs::read_to_string(&entry).ok();
+    let ours = present.as_ref().is_some_and(|text| text.contains(ENTRY_MARK));
+    if (present.is_some() && !ours) || (!ours && system.iter().any(|dir| dir.join(&name).exists())) {
+        return Ok(());
+    }
+    // As the desktop entry specification has it: these are special inside
+    // quotes, and the backslash once more in any value.
+    let mut quoted = String::new();
+    for c in program.to_string_lossy().chars() {
+        match c {
+            '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '%' => quoted.push_str("%%"),
+            c => quoted.push(c),
+        }
+    }
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=Scythe\nIcon=scythe\nExec=\"{}\"\nTerminal=false\nNoDisplay=true\n{}\n",
+        quoted, ENTRY_MARK
+    );
+    if present.as_ref() == Some(&text) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(home.join("applications"))?;
+    std::fs::write(&entry, text)
 }
 
 /// Points WAYLAND_DISPLAY at a running compositor when the process was
