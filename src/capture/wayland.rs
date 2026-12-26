@@ -250,7 +250,7 @@ impl WaylandCapture {
             self.checked_at = Instant::now();
         }
         gone
-}
+    }
 
     /// Keeps only a region of the desktop from the shared screen.
     pub fn crop_to(mut self, region: Rect) -> Self {

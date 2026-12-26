@@ -20,34 +20,32 @@ pub fn take(config: &ScytheConfig) -> Result<PathBuf, String> {
         return Err("No screenshot tool could capture the screen".to_string());
     }
     if let Some(size) = scaled_size(&config.screenshot_resolution) {
-        scale_in_place(&path, |input, output| {
-            let mut cmd = std::process::Command::new("ffmpeg");
-            cmd.args(["-v", "error", "-nostdin", "-y", "-i"])
-                .arg(input)
-                .args(["-vf", &format!("scale={}:flags=lanczos", size)])
-                .arg(output);
-            crate::platform::no_window(&mut cmd).status().is_ok_and(|s| s.success())
-        });
+        scale_in_place(&path, |input, output| scale(input, output, size).is_ok());
     }
     Ok(path)
 }
 
-/// The ffmpeg size for a resolution preset. None keeps the captured size.
-fn scaled_size(preset: &str) -> Option<&'static str> {
+/// The size for a resolution preset. None keeps the captured size.
+fn scaled_size(preset: &str) -> Option<(u32, u32)> {
     match preset {
-        "720p" => Some("1280:720"),
-        "1080p" => Some("1920:1080"),
-        "1440p" => Some("2560:1440"),
-        "2160p" => Some("3840:2160"),
+        "720p" => Some((1280, 720)),
+        "1080p" => Some((1920, 1080)),
+        "1440p" => Some((2560, 1440)),
+        "2160p" => Some((3840, 2160)),
         _ => None,
     }
+}
+
+fn scale(input: &Path, output: &Path, (width, height): (u32, u32)) -> image::ImageResult<()> {
+    let picture = image::open(input)?.to_rgb8();
+    write(&image::imageops::resize(&picture, width, height, image::imageops::FilterType::Lanczos3), output)
 }
 
 /// Replaces an image with a scaled copy made by `scale(input, output)`,
 /// which returns whether it worked. If it did not, the image stays as it is.
 fn scale_in_place(path: &Path, scale: impl FnOnce(&Path, &Path) -> bool) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    // Same extension, so ffmpeg writes the same format.
+    // Same extension, so it is written in the same format.
     let scaled = path.with_file_name(format!("tmp_{}", name));
     if !(scale(path, &scaled) && std::fs::rename(&scaled, path).is_ok()) {
         eprintln!("Could not resize {}; keeping it at full size", path.display());
@@ -92,8 +90,9 @@ fn write(picture: &image::RgbImage, path: &Path) -> image::ImageResult<()> {
 #[cfg(target_os = "linux")]
 fn capture_screen(path: &Path, jpeg: bool, cursor: bool) -> Result<(), String> {
     if crate::session::current() == Some(crate::session::Session::X11) {
-        use crate::capture::FrameSource;
-        let frame = crate::capture::x11::X11Capture::new().and_then(|mut screen| screen.next_frame());
+        use crate::capture::{FrameSource, target::Target, x11::X11Capture};
+        let screen = Target::Screen { output: String::new() };
+        let frame = X11Capture::open(screen, crate::config::MAX_FPS, cursor).and_then(|mut screen| screen.next_frame());
         return save(&frame.map_err(|e| e.to_string())?, path);
     }
     // Sway, Hyprland and their kind. It leaves the cursor out if asked to.

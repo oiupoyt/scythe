@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod capture;
 pub mod cli;
 pub mod client;
+pub mod clip;
 #[cfg(target_os = "linux")]
 pub mod controller;
 pub mod encoder;

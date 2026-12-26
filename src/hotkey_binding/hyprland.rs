@@ -115,7 +115,7 @@ impl Hyprland {
         }
         let description = format!("Scythe: {}", hotkey.action.label());
         let event = event_name(hotkey.action);
-        let program = crate::platform::program().to_string_lossy().replace('\'', "'\\''");
+        let program = crate::platform::installed_program().to_string_lossy().replace('\'', "'\\''");
         let command = format!("'{}' {}", program, hotkey.action.command());
         let tries = if self.lua {
             let bind = |what: String| {

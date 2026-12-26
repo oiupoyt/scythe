@@ -273,10 +273,14 @@ fn dictionary(entries: &[(&CStr, &CStr)]) -> *mut AVDictionary {
 }
 
 /// A file being read.
-struct Input(*mut AVFormatContext);
+pub(crate) struct Input(*mut AVFormatContext);
 
 impl Input {
-    fn open(path: &str) -> Result<Self, String> {
+    pub(crate) fn as_ptr(&self) -> *mut AVFormatContext {
+        self.0
+    }
+
+    pub(crate) fn open(path: &str) -> Result<Self, String> {
         let path = CString::new(path).map_err(|e| e.to_string())?;
         let mut file = std::ptr::null_mut();
         let ret = unsafe { avformat_open_input(&mut file, path.as_ptr(), std::ptr::null(), std::ptr::null_mut()) };
@@ -288,7 +292,7 @@ impl Input {
         Ok(Self(file))
     }
 
-    fn streams(&self) -> &[*mut AVStream] {
+    pub(crate) fn streams(&self) -> &[*mut AVStream] {
         unsafe {
             match (*self.0).nb_streams {
                 0 => &[],
@@ -308,17 +312,42 @@ impl Drop for Input {
 /// again as an ordinary MP4. Leaves it alone if that fails.
 pub fn repair(path: &str) -> Result<(), String> {
     let copy = format!("{}.part", path);
-    let result = copy_streams(path, &copy).and_then(|()| std::fs::rename(&copy, path).map_err(|e| e.to_string()));
+    let result = copy_streams(path, &copy, Some(c"mp4"), None).and_then(|()| std::fs::rename(&copy, path).map_err(|e| e.to_string()));
     if result.is_err() {
         let _ = std::fs::remove_file(&copy);
     }
     result
 }
 
-fn copy_streams(from: &str, to: &str) -> Result<(), String> {
+/// Copies the part of a file from `start` to `end`, in seconds, to a new one
+/// of the same kind. It begins at the keyframe before `start`.
+pub(crate) fn copy_part(from: &str, to: &str, start: f32, end: f32) -> Result<(), String> {
+    copy_streams(from, to, None, Some(Part { start: (start.max(0.0) as f64 * 1e6) as i64, end: (end as f64 * 1e6) as i64 }))
+}
+
+/// In microseconds from the beginning of the file.
+struct Part {
+    start: i64,
+    end: i64,
+}
+
+/// `format` is guessed from the name of the copy if it is not given.
+fn copy_streams(from: &str, to: &str, format: Option<&CStr>, part: Option<Part>) -> Result<(), String> {
     let input = Input::open(from)?;
+    let is_picture = |stream: *mut AVStream| unsafe { (*(*stream).codecpar).codec_type == AVMediaType::AVMEDIA_TYPE_VIDEO };
+    let picture = input.streams().iter().position(|stream| is_picture(*stream));
+    let begins = match unsafe { (*input.0).start_time } {
+        AV_NOPTS_VALUE => 0,
+        begins => begins,
+    };
+    // Where the copy begins, once it is known.
+    let mut from_here = None;
+    if let Some(part) = &part {
+        unsafe { av_seek_frame(input.0, -1, begins + part.start, AVSEEK_FLAG_BACKWARD as i32) };
+        from_here = picture.is_none().then_some(begins + part.start);
+    }
     let unused = AVRational { num: 1, den: 1 };
-    let mut output = Muxer::create(to, Some(c"mp4"), TimeBases { video: unused, audio: unused })?;
+    let mut output = Muxer::create(to, format, TimeBases { video: unused, audio: unused })?;
     let mut copies = Vec::new();
     for &stream in input.streams() {
         unsafe {
@@ -338,7 +367,8 @@ fn copy_streams(from: &str, to: &str) -> Result<(), String> {
     let mut copied = false;
     // The last packet of a stream can be cut off in the middle.
     let mut broken = vec![false; copies.len()];
-    loop {
+    let mut over = vec![false; copies.len()];
+    while !over.iter().all(|over| *over) {
         unsafe {
             let packet = Packet::new(av_packet_alloc());
             if packet.ptr.is_null() {
@@ -353,7 +383,23 @@ fn copy_streams(from: &str, to: &str) -> Result<(), String> {
             if broken[index] {
                 continue;
             }
-            av_packet_rescale_ts(packet.ptr, (*input.streams()[index]).time_base, (*copy).time_base);
+            let time_base = (*input.streams()[index]).time_base;
+            if let Some(part) = &part {
+                let raw = &mut *packet.ptr;
+                let at = micros(if raw.pts == AV_NOPTS_VALUE { raw.dts } else { raw.pts }, time_base);
+                if from_here.is_none() && Some(index) == picture && packet.is_keyframe() {
+                    from_here = Some(at);
+                }
+                over[index] |= at >= begins + part.end;
+                let Some(first) = from_here.filter(|first| at >= *first && !over[index]) else { continue };
+                let shift = av_rescale_q(first, AVRational { num: 1, den: 1_000_000 }, time_base);
+                for time in [&mut raw.pts, &mut raw.dts] {
+                    if *time != AV_NOPTS_VALUE {
+                        *time -= shift;
+                    }
+                }
+            }
+            av_packet_rescale_ts(packet.ptr, time_base, (*copy).time_base);
             (*packet.ptr).pos = -1;
             let ret = av_interleaved_write_frame(output.fmt_ctx, packet.ptr);
             if ret < 0 {
@@ -404,19 +450,8 @@ pub(crate) mod testing {
         }
     }
 
-    pub(crate) fn params() -> StreamParams {
-        let of = |time_base| CodecParams { ptr: unsafe { avcodec_parameters_alloc() }, time_base };
-        StreamParams { video: of(VIDEO), audio: vec![(String::new(), of(AUDIO))] }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::encoder::AudioEncoder;
-
     /// The kind of every stream in a file, and its handler name.
-    fn streams(path: &str) -> Vec<(AVMediaType, String)> {
+    pub(crate) fn streams(path: &str) -> Vec<(AVMediaType, String)> {
         unsafe {
             let path = CString::new(path).unwrap();
             let mut file = std::ptr::null_mut();
@@ -432,6 +467,22 @@ mod tests {
             found
         }
     }
+
+    pub(crate) fn track_names(path: &str) -> Vec<String> {
+        streams(path).into_iter().filter(|(kind, _)| *kind == AVMediaType::AVMEDIA_TYPE_AUDIO).map(|(_, name)| name).collect()
+    }
+
+    pub(crate) fn params() -> StreamParams {
+        let of = |time_base| CodecParams { ptr: unsafe { avcodec_parameters_alloc() }, time_base };
+        StreamParams { video: of(VIDEO), audio: vec![(String::new(), of(AUDIO))] }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::track_names;
+    use super::*;
+    use crate::encoder::AudioEncoder;
 
     /// Two sound tracks and a picture, and what goes into them in 5 s.
     fn five_seconds() -> (StreamParams, Vec<Packet>) {
@@ -485,10 +536,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    fn track_names(path: &str) -> Vec<String> {
-        streams(path).into_iter().filter(|(kind, _)| *kind == AVMediaType::AVMEDIA_TYPE_AUDIO).map(|(_, name)| name).collect()
     }
 
     /// The boxes a file consists of.

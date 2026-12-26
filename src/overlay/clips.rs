@@ -6,7 +6,6 @@ use super::look::*;
 use super::{Job, Overlay};
 use egui::{Align2, Rect, Stroke, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +24,7 @@ impl Clip {
 /// The clip being looked at.
 pub(super) struct Selected {
     pub(super) path: PathBuf,
-    /// Unknown until ffprobe has answered.
+    /// Unknown until the file was looked at.
     pub(super) seconds: Option<f32>,
     pub(super) image: Option<egui::ColorImage>,
     pub(super) texture: Option<egui::TextureHandle>,
@@ -66,18 +65,13 @@ pub(super) fn list(folder: &Path) -> Vec<Clip> {
 
 /// How long a video is.
 pub(super) fn length(path: &Path) -> Option<f32> {
-    let mut probe = Command::new("ffprobe");
-    probe.args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(path).stdin(Stdio::null());
-    String::from_utf8_lossy(&probe.output().ok()?.stdout).trim().parse().ok()
+    crate::clip::length(path)
 }
 
 /// A picture from a video, `at` seconds in.
 pub(super) fn still(path: &Path, at: f32) -> Option<egui::ColorImage> {
-    let mut grab = Command::new("ffmpeg");
-    grab.args(["-v", "error", "-nostdin", "-ss", &format!("{:.2}", at), "-i"]).arg(path);
-    grab.args(["-frames:v", "1", "-vf", "scale=640:-2", "-f", "image2pipe", "-c:v", "png", "-"]).stdin(Stdio::null());
-    let image = image::load_from_memory(&grab.output().ok()?.stdout).ok()?.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
+    let picture = crate::clip::still(path, at)?;
+    Some(egui::ColorImage::from_rgba_unmultiplied([picture.width, picture.height], &picture.rgba))
 }
 
 /// Where a cut copy goes, without overwriting anything.
@@ -91,15 +85,8 @@ fn copy_name(path: &Path) -> PathBuf {
 /// Copies a part of a video, without encoding it again.
 pub(super) fn cut(path: &Path, start: f32, end: f32) -> Result<PathBuf, String> {
     let copy = copy_name(path);
-    let mut cut = Command::new("ffmpeg");
-    cut.args(["-v", "error", "-nostdin", "-n", "-ss", &format!("{:.2}", start), "-to", &format!("{:.2}", end), "-i"]).arg(path);
-    cut.args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"]).arg(&copy);
-    let output = cut.output().map_err(|e| format!("cannot run ffmpeg: {}", e))?;
-    if output.status.success() {
-        return Ok(copy);
-    }
-    let _ = std::fs::remove_file(&copy);
-    Err(String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("ffmpeg gave up").to_string())
+    crate::clip::cut(path, &copy, start, end)?;
+    Ok(copy)
 }
 
 fn size(bytes: u64) -> String {
