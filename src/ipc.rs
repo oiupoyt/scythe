@@ -236,6 +236,40 @@ pub fn query_status() -> IpcResult<DaemonStatus> {
     result
 }
 
+/// What the overlay is asked to do. It listens on a socket of its own, so a
+/// hotkey reaches it without starting a process.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum OverlayMessage {
+    Toggle,
+    Show,
+    Hide,
+    /// Ends the overlay's process.
+    Quit,
+    Toast { title: String, text: String, icon: ToastIcon },
+}
+
+/// How long an overlay that had to be started may take until it listens.
+#[cfg(unix)]
+const OVERLAY_START_LIMIT: Duration = Duration::from_secs(5);
+
+#[cfg(unix)]
+pub fn get_overlay_socket_path() -> std::path::PathBuf {
+    runtime_dir().join("scythe-overlay.sock")
+}
+
+/// Gives the overlay a message: one length-prefixed JSON frame, without an
+/// answer. Starts the overlay if it is not running.
+#[cfg(unix)]
+pub fn send_overlay_message(message: &OverlayMessage) -> IpcResult<()> {
+    let start = || crate::platform::spawn_detached(crate::platform::self_command().arg("overlay"));
+    send_overlay_message_to(&get_overlay_socket_path(), message, start, OVERLAY_START_LIMIT)
+}
+
+#[cfg(unix)]
+fn send_overlay_message_to(_path: &std::path::Path, _message: &OverlayMessage, _start: impl FnOnce(), _limit: Duration) -> IpcResult<()> {
+    Ok(())
+}
+
 pub fn get_overlay_pid_path() -> std::path::PathBuf {
     #[cfg(unix)]
     {
@@ -430,5 +464,108 @@ mod tests {
         let parsed_status: DaemonStatus = serde_json::from_str(&status_json).unwrap();
         assert!(parsed_status.is_streaming);
         assert_eq!(parsed_status.streaming_duration_sec, 120);
+    }
+
+    /// The overlay is written against this format.
+    #[test]
+    fn test_overlay_messages_have_a_fixed_form() {
+        let json = |message: &OverlayMessage| serde_json::to_string(message).unwrap();
+        assert_eq!(json(&OverlayMessage::Toggle), r#""Toggle""#);
+        let toast = OverlayMessage::Toast { title: "REPLAY".into(), text: "Saved".into(), icon: ToastIcon::Save };
+        assert_eq!(json(&toast), r#"{"Toast":{"title":"REPLAY","text":"Saved","icon":"Save"}}"#);
+    }
+
+    #[cfg(unix)]
+    mod overlay_socket {
+        use super::*;
+        use std::cell::Cell;
+        use std::os::unix::net::UnixListener;
+        use std::path::{Path, PathBuf};
+
+        fn socket(name: &str) -> PathBuf {
+            let path = std::env::temp_dir().join(format!("scythe-{}-{}.sock", name, std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            path
+        }
+
+        fn first_message(listener: UnixListener) -> OverlayMessage {
+            let (mut connection, _) = listener.accept().unwrap();
+            serde_json::from_slice(&read_frame(&mut connection).unwrap()).unwrap()
+        }
+
+        /// Sends with an overlay that listens as soon as it is started.
+        /// Returns what it got.
+        fn send_to_an_overlay_started_late(path: &Path) -> Option<OverlayMessage> {
+            let (got, messages) = std::sync::mpsc::channel();
+            let start = || {
+                let path = path.to_path_buf();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    let _ = std::fs::remove_file(&path);
+                    let _ = got.send(first_message(UnixListener::bind(&path).unwrap()));
+                });
+            };
+            send_overlay_message_to(path, &OverlayMessage::Toggle, start, Duration::from_secs(10)).unwrap();
+            messages.recv_timeout(Duration::from_secs(5)).ok()
+        }
+
+        #[test]
+        fn test_a_running_overlay_gets_the_message() {
+            let path = socket("running");
+            let listener = UnixListener::bind(&path).unwrap();
+            let overlay = std::thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                for _ in 0..200 {
+                    if let Ok((mut connection, _)) = listener.accept() {
+                        connection.set_nonblocking(false).unwrap();
+                        return serde_json::from_slice::<OverlayMessage>(&read_frame(&mut connection).unwrap()).ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            });
+            let sent = send_overlay_message_to(&path, &OverlayMessage::Show, || panic!("started a second overlay"), Duration::ZERO);
+            let got = overlay.join().unwrap();
+            let _ = std::fs::remove_file(&path);
+            assert!(sent.is_ok());
+            assert_eq!(got, Some(OverlayMessage::Show));
+        }
+
+        #[test]
+        fn test_a_message_starts_an_overlay_that_is_not_running() {
+            let path = socket("absent");
+            let got = send_to_an_overlay_started_late(&path);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(got, Some(OverlayMessage::Toggle));
+        }
+
+        /// An overlay that crashed leaves its socket file behind.
+        #[test]
+        fn test_a_socket_nobody_listens_on_counts_as_not_running() {
+            let path = socket("stale");
+            drop(UnixListener::bind(&path).unwrap());
+            assert!(path.exists());
+            let got = send_to_an_overlay_started_late(&path);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(got, Some(OverlayMessage::Toggle));
+        }
+
+        #[test]
+        fn test_nothing_is_started_only_to_be_hidden() {
+            let path = socket("hide");
+            for message in [OverlayMessage::Hide, OverlayMessage::Quit] {
+                let sent = send_overlay_message_to(&path, &message, || panic!("started an overlay for {:?}", message), Duration::ZERO);
+                assert!(sent.is_ok(), "{:?} without an overlay is an error", message);
+            }
+        }
+
+        #[test]
+        fn test_an_overlay_that_does_not_come_up_is_an_error() {
+            let started = Cell::new(0);
+            let limit = Duration::from_millis(80);
+            let sent = send_overlay_message_to(&socket("broken"), &OverlayMessage::Toggle, || started.set(started.get() + 1), limit);
+            assert!(sent.is_err(), "a message nobody got was reported as sent");
+            assert_eq!(started.get(), 1);
+        }
     }
 }
