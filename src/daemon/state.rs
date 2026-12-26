@@ -100,6 +100,8 @@ impl DaemonState {
             streaming_duration_sec: streaming.unwrap_or(0),
             is_paused: false,
             replay_buffered_sec: 0,
+            hotkey_problems: Vec::new(),
+            controller_problem: None,
         }
     }
 }

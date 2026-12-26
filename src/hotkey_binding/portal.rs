@@ -150,7 +150,7 @@ mod tests {
         let header = message.header();
         let sender = header.sender().unwrap().to_string();
         let path_of = |kind: &str, token: &str| format!("/org/freedesktop/portal/desktop/{}/{}/{}", kind, sender[1..].replace('.', "_"), token);
-        let token = |options: &HashMap<String, OwnedValue>, name: &str| <&str>::try_from(&options[name]).unwrap().to_string();
+        let token = |options: &HashMap<String, OwnedValue>, name: &str| <&str>::try_from(&*options[name]).unwrap().to_string();
         let member = header.member().unwrap().to_string();
         // The request to answer, how, and with what.
         let (request, code, results) = match member.as_str() {
