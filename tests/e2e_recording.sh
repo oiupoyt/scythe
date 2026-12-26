@@ -79,6 +79,8 @@ if len(sys.argv) > 3: print(answer[sys.argv[3]])
 elif "Err" in answer: sys.exit(answer["Err"])
 P
 ipc() { python3 "$T/ipc.py" "$RUN/scythe.sock" "$@"; }
+# There is no compositor in the private runtime directory, so SCYTHE_OVERLAY
+# keeps notifications off the screen of whoever runs this.
 start_daemon() {
     local arguments="daemon --mock" session=()
     if [ "$SOURCE" = screen ]; then
@@ -86,7 +88,7 @@ start_daemon() {
         session=(XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}")
     fi
     # shellcheck disable=SC2086
-    env -i PATH="$PATH" LANG=C HOME="$T/home" XDG_RUNTIME_DIR="$RUN" PIPEWIRE_RUNTIME_DIR="$SND/run" PULSE_SERVER="unix:$SND/run/pulse/native" \
+    env -i PATH="$PATH" LANG=C HOME="$T/home" XDG_RUNTIME_DIR="$RUN" PIPEWIRE_RUNTIME_DIR="$SND/run" PULSE_SERVER="unix:$SND/run/pulse/native" SCYTHE_OVERLAY=wayland \
         "${session[@]}" setsid "$BIN" $arguments >> "$T/daemon.log" 2>&1 &
     DPID=$!
     for _ in $(seq 150); do
