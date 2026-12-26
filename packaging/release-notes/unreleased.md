@@ -14,7 +14,7 @@
 - `scythe --save-last <seconds>` saves only the end of the replay.
 - Several sound tracks in one file, each with its own name and mix of system sound, microphones, devices and single applications. An application is recorded from the moment it plays something, also if it is started later. This needs PipeWire. Until Settings has a page for it, tracks are set in the config file, and `scythe --list-audio` lists the names to use:
   `"audio_tracks": [{"name": "Game", "sources": [{"App": "Minecraft"}]}, {"name": "Voice", "sources": ["Microphone", {"App": "Discord"}]}]`
-- A recording survives a crash of Scythe or of the computer, up to its last moments. It is repaired at the next start, with a notification.
+- A recording survives a crash of Scythe, up to about its last second. If the computer itself goes down, more of the end can be missing. It is repaired at the next start, with a notification.
 
 ### Fixed
 - Recordings and livestreams started with their sound a few frames ahead of the picture.
