@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 pub(super) struct Server {
     listener: UnixListener,
-    /// Held for as long as the process runs, so there is only one.
-    _lock: File,
+    /// Held for as long as the listener lives, so there is only one overlay.
+    lock: File,
 }
 
 impl Server {
@@ -28,14 +28,16 @@ impl Server {
         // With the lock held, a socket that exists was left by a crash.
         let _ = std::fs::remove_file(socket);
         let listener = UnixListener::bind(socket).map_err(failed)?;
-        Ok(Some(Self { listener, _lock: lock }))
+        Ok(Some(Self { listener, lock }))
     }
 
     /// Hands every message on, with the moment it came. Ends when `forward`
     /// returns false.
     pub(super) fn listen(self, forward: impl Fn(OverlayMessage, Instant) -> bool + Send + 'static) {
+        let Self { listener, lock } = self;
         std::thread::spawn(move || {
-            for connection in self.listener.incoming() {
+            let _held = lock;
+            for connection in listener.incoming() {
                 let at = Instant::now();
                 let Ok(mut connection) = connection else { continue };
                 // A sender that hangs must not block the ones after it.
