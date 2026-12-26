@@ -1206,7 +1206,7 @@ impl Shell {
         let Some(monitor) = pick_monitor(&monitors, (pointer_x, pointer_y)) else { return };
         let frame = self.monitors.iter().find(|(found, _)| *found == monitor).map_or(frame_time(0), |(_, frame)| *frame);
         let scale = xft_scale(&unsafe { x.resources() });
-        let mode = mode_for(part, x.xwayland, unsafe { x.focus() });
+        let mode = mode_for(part, x.xwayland, x11_focused(false, false, unsafe { x.focus() }));
         let place = match part {
             Part::Main => Place::from(monitor),
             Part::Toast => toast_place(monitor, scale),
@@ -1591,12 +1591,22 @@ fn press(button: u32) -> Option<Press> {
     }
 }
 
-/// `focus` is the X input focus: 0 for none, 1 for PointerRoot.
-fn mode_for(part: Part, xwayland: bool, focus: c_ulong) -> Mode {
+/// `x11_focused`: an X11 client window has the focus, see `x11_focused`.
+fn mode_for(part: Part, xwayland: bool, x11_focused: bool) -> Mode {
     match part {
-        Part::Main if xwayland && focus <= 1 => Mode::Fullscreen,
+        Part::Main if xwayland && !x11_focused => Mode::Fullscreen,
         _ => Mode::Over,
     }
+}
+
+/// Whether an X11 client window has the focus. With a window manager, that
+/// is its active window, when the window manager manages it (it has
+/// WM_STATE): KWin and Mutter put the input focus, and at times the active
+/// window, on a window of their own while a Wayland window is focused.
+/// Without one, the input focus, 0 for none and 1 for PointerRoot.
+fn x11_focused(window_manager: bool, active_is_client: bool, focus: c_ulong) -> bool {
+    let _ = (window_manager, active_is_client, focus);
+    todo!()
 }
 
 /// `statuses` are the latest answers for the keyboard and the pointer, 0
@@ -1803,12 +1813,25 @@ mod tests {
 
     #[test]
     fn test_xwayland_without_an_x11_window_focused_takes_a_fullscreen_window() {
-        let x11_window = 0x0400_0007;
-        assert_eq!(mode_for(Part::Main, true, 0), Mode::Fullscreen);
-        assert_eq!(mode_for(Part::Main, true, 1), Mode::Fullscreen, "PointerRoot is no window either");
-        assert_eq!(mode_for(Part::Main, true, x11_window), Mode::Over, "XWayland grabs while an X11 window has the focus");
-        assert_eq!(mode_for(Part::Main, false, 0), Mode::Over, "a real X server always grabs");
-        assert_eq!(mode_for(Part::Toast, true, 0), Mode::Over, "a notification never takes the focus");
+        assert_eq!(mode_for(Part::Main, true, false), Mode::Fullscreen);
+        assert_eq!(mode_for(Part::Main, true, true), Mode::Over, "XWayland grabs while an X11 window has the focus");
+        assert_eq!(mode_for(Part::Main, false, false), Mode::Over, "a real X server always grabs");
+        assert_eq!(mode_for(Part::Toast, true, false), Mode::Over, "a notification never takes the focus");
+    }
+
+    #[test]
+    fn test_the_window_managers_own_window_is_no_x11_focus() {
+        // Seen on KWin's own Xwayland: with nothing focused the input focus is
+        // KWin's window 0x200000, and after a window closes so is
+        // _NET_ACTIVE_WINDOW. Neither carries WM_STATE.
+        let kwin = 0x20_0000;
+        assert!(!x11_focused(true, false, kwin), "the window manager's own window");
+        assert!(x11_focused(true, true, 0x40_0001), "a managed X11 client is active");
+        assert!(!x11_focused(true, false, 0), "a Wayland window is active");
+        // A bare X server without a window manager.
+        assert!(x11_focused(false, false, 0x40_0001));
+        assert!(!x11_focused(false, false, 1), "PointerRoot");
+        assert!(!x11_focused(false, false, 0), "nothing");
     }
 
     #[test]
