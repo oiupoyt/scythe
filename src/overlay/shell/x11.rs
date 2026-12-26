@@ -124,10 +124,11 @@ fn ms(since: Instant) -> f64 {
 }
 
 /// With SCYTHE_DEBUG_INPUT set, says every key and button the overlay is
-/// given, typed text included. For checking layouts and dead keys.
+/// given, typed text included. For checking layouts and dead keys, and only
+/// in debug builds: a stream key is typed text too.
 fn input_log(what: std::fmt::Arguments) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("SCYTHE_DEBUG_INPUT").is_some()) {
+    if cfg!(debug_assertions) && *ON.get_or_init(|| std::env::var_os("SCYTHE_DEBUG_INPUT").is_some()) {
         eprintln!("{}", what);
     }
 }

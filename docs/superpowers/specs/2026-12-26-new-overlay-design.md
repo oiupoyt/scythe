@@ -37,7 +37,8 @@ games, which keep their focus under the grab.
 
 - from the hotkey message to the first frame: under 50 ms
 - hidden: no wakeups, 0% CPU, no surface, under 60 MB resident
-- shown and still: no redraws
+- shown and still: no redraws. The recorder is asked for its state five times a
+  second meanwhile, which costs no measurable CPU time
 
 **First screen**, as in classic ShadowPlay: the desktop dimmed, a slim bar on
 top, and three large buttons in the middle of the upper half: Instant Replay,
