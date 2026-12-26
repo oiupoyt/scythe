@@ -229,7 +229,7 @@ mod tests {
 
     impl FrameSource for Flaky {
         fn next_frame(&mut self) -> Result<Frame, Box<dyn std::error::Error + Send + Sync>> {
-            self.0 = self.0.checked_sub(1).ok_or(()).map_or(0, |left| left);
+            self.0 = self.0.saturating_sub(1);
             if self.0 > 0 { Err("the screencast ended".into()) } else { Ok(Frame::Raw { width: 1, height: 1, stride: 4, data: Arc::new(vec![0; 4]) }) }
         }
     }
