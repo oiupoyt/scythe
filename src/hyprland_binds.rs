@@ -1,16 +1,8 @@
-//! Hotkeys and window rules on Hyprland, added to the running compositor
-//! without touching its config file.
+//! Window rules on Hyprland, added to the running compositor without touching
+//! its config file. The hotkeys are in `hotkey_binding::hyprland`.
 
-use crate::config::ScytheConfig;
-use crate::hotkey::HotkeyAction;
 #[cfg(unix)]
 use std::env;
-#[cfg(unix)]
-use std::io::{BufRead, BufReader};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
-#[cfg(unix)]
-use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Command;
 
@@ -26,37 +18,6 @@ pub fn is_hyprland() -> bool {
     {
         false
     }
-}
-
-/// The modifiers, in Hyprland's names, and the key of a hotkey such as
-/// "Ctrl+Shift+R".
-fn split_hotkey(hotkey: &str) -> Option<(Vec<&'static str>, &str)> {
-    let mut parts: Vec<&str> = hotkey.split('+').map(str::trim).collect();
-    let key = parts.pop().filter(|key| !key.is_empty())?;
-    let modifiers = parts
-        .into_iter()
-        .filter_map(|part| match part.to_lowercase().as_str() {
-            "ctrl" | "control" => Some("CONTROL"),
-            "shift" => Some("SHIFT"),
-            "alt" => Some("ALT"),
-            "super" | "win" | "windows" | "meta" | "cmd" => Some("SUPER"),
-            _ => None,
-        })
-        .collect();
-    Some((modifiers, key))
-}
-
-/// "Ctrl+Shift+R" as ("CONTROL_SHIFT", "R"), for `hyprctl keyword bind`.
-pub fn hotkey_to_hyprland(hotkey: &str) -> Option<(String, String)> {
-    split_hotkey(hotkey).map(|(modifiers, key)| (modifiers.join("_"), key.to_string()))
-}
-
-/// "Ctrl+Shift+R" as "CONTROL + SHIFT + R", for Hyprland's Lua API.
-pub fn hotkey_to_hyprland_lua(hotkey: &str) -> Option<String> {
-    split_hotkey(hotkey).map(|(mut parts, key)| {
-        parts.push(key);
-        parts.join(" + ")
-    })
 }
 
 /// Window rules for Hyprland 0.55 and later, as arguments to
@@ -83,14 +44,12 @@ const LEGACY_RULES: [(&str, &[&str]); 5] = [
 
 /// Runs a line of Lua in Hyprland. Says so when Hyprland refuses it.
 #[cfg(unix)]
-fn run_lua(script: &str) -> bool {
-    let Ok(out) = Command::new("hyprctl").args(["eval", script]).output() else { return false };
+fn run_lua(script: &str) {
+    let Ok(out) = Command::new("hyprctl").args(["eval", script]).output() else { return };
     let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let accepted = out.status.success() && answer.starts_with("ok");
-    if !accepted {
+    if !(out.status.success() && answer.starts_with("ok")) {
         eprintln!("Hyprland refused `{}`: {}", script, answer);
     }
-    accepted
 }
 
 #[cfg(unix)]
@@ -111,28 +70,10 @@ fn speaks_lua() -> bool {
     LUA.load(Ordering::Relaxed)
 }
 
-/// A text as a Lua string.
+/// Adds the window rules to the running Hyprland. Takes a program start for
+/// each rule.
 #[cfg(unix)]
-fn lua_string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// The hotkeys this process has bound. Locked while they change, so a config
-/// reload and a changed hotkey do not undo each other's half-done work.
-#[cfg(unix)]
-static BOUND: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(unix)]
-fn bound() -> std::sync::MutexGuard<'static, Vec<String>> {
-    BOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Adds the window rules and the hotkeys to the running Hyprland.
-#[cfg(unix)]
-pub fn register_hyprland_binds(config: &ScytheConfig) {
-    if !is_hyprland() {
-        return;
-    }
+pub fn add_window_rules() {
     if speaks_lua() {
         for rule in LUA_RULES {
             run_lua(&format!("hl.window_rule({{ {} }})", rule));
@@ -144,142 +85,12 @@ pub fn register_hyprland_binds(config: &ScytheConfig) {
             }
         }
     }
-    bind_all(config, &mut bound());
 }
-
-#[cfg(unix)]
-fn bind_all(config: &ScytheConfig, bound: &mut Vec<String>) {
-    *bound = hotkeys_of(config);
-    let mut config = config.clone();
-    for action in HotkeyAction::ALL {
-        let hotkey = action.hotkey(&mut config).clone();
-        let command = format!("scythe-ui {}", action.command());
-        // A key bound twice would run its command twice.
-        unbind_hotkey(&hotkey);
-        if speaks_lua() {
-            if let Some(combo) = hotkey_to_hyprland_lua(&hotkey) {
-                run_lua(&format!("hl.bind({}, hl.dsp.exec_cmd({}))", lua_string(&combo), lua_string(&command)));
-            }
-        } else if let Some((modifiers, key)) = hotkey_to_hyprland(&hotkey) {
-            set_keyword("bind", &format!("{}, {}, exec, {}", modifiers, key, command));
-        }
-    }
-}
-
-/// Unbinds the hotkeys that `config` no longer uses, then binds the ones it
-/// does. The daemon alone does this: with the overlay binding too, a key
-/// could end up unbound, or bound twice.
-#[cfg(unix)]
-pub fn rebind_hyprland(config: &ScytheConfig) {
-    if !is_hyprland() {
-        return;
-    }
-    let mut bound = bound();
-    for hotkey in stale_hotkeys(&bound, config) {
-        unbind_hotkey(&hotkey);
-    }
-    bind_all(config, &mut bound);
-}
-
-/// Removes every hotkey this process has bound.
-#[cfg(unix)]
-pub fn unregister_hyprland_binds() {
-    for hotkey in bound().drain(..) {
-        unbind_hotkey(&hotkey);
-    }
-}
-
-#[cfg(unix)]
-fn unbind_hotkey(hotkey: &str) {
-    if speaks_lua() {
-        if let Some(combo) = hotkey_to_hyprland_lua(hotkey) {
-            // Earlier runs may have left it bound more than once.
-            run_lua(&format!("for i = 1, 10 do pcall(function() hl.unbind({}) end) end", lua_string(&combo)));
-        }
-    } else if let Some((modifiers, key)) = hotkey_to_hyprland(hotkey) {
-        set_keyword("unbind", &format!("{}, {}", modifiers, key));
-    }
-}
-
-/// Bound hotkeys that `config` does not use.
-#[cfg(unix)]
-fn stale_hotkeys(bound: &[String], config: &ScytheConfig) -> Vec<String> {
-    let used = hotkeys_of(config);
-    bound.iter().filter(|hotkey| !used.contains(hotkey)).cloned().collect()
-}
-
-#[cfg(unix)]
-fn hotkeys_of(config: &ScytheConfig) -> Vec<String> {
-    let mut config = config.clone();
-    HotkeyAction::ALL.iter().map(|action| action.hotkey(&mut config).clone()).collect()
-}
-
-#[cfg(not(unix))]
-pub fn register_hyprland_binds(_config: &ScytheConfig) {}
-#[cfg(not(unix))]
-pub fn rebind_hyprland(_config: &ScytheConfig) {}
-#[cfg(not(unix))]
-pub fn unregister_hyprland_binds() {}
-
-#[cfg(unix)]
-/// Find Hyprland socket2 for live event listening
-fn get_hyprland_socket2() -> Option<PathBuf> {
-    let sig = env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let path = crate::ipc::runtime_dir().join("hypr").join(&sig).join(".socket2.sock");
-    if path.exists() {
-        return Some(path);
-    }
-    let fallback = PathBuf::from(format!("/tmp/hypr/{}/.socket2.sock", sig));
-    if fallback.exists() {
-        return Some(fallback);
-    }
-    None
-}
-
-#[cfg(unix)]
-/// Puts the binds and window rules back whenever Hyprland reloads its
-/// config, which drops everything added while it runs.
-pub fn spawn_hyprland_reload_watcher() {
-    if !is_hyprland() {
-        return;
-    }
-
-    std::thread::spawn(|| {
-        loop {
-            if let Some(sock_path) = get_hyprland_socket2()
-                && let Ok(stream) = UnixStream::connect(&sock_path) {
-                    let reader = BufReader::new(stream);
-                    for line in reader.lines().map_while(Result::ok) {
-                        if line.starts_with("configreloaded") {
-                            println!("Hyprland reloaded its config; adding the hotkeys and window rules again");
-                            let config = ScytheConfig::load();
-                            register_hyprland_binds(&config);
-                        }
-                    }
-            }
-            std::thread::sleep(std::time::Duration::from_secs(3));
-        }
-    });
-}
-
-#[cfg(not(unix))]
-pub fn spawn_hyprland_reload_watcher() {}
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[cfg(unix)]
-    /// The daemon bound the new keys and left the old ones, so both opened
-    /// the overlay until the overlay's own unbinding won the race.
-    #[test]
-    fn test_a_changed_hotkey_is_unbound_and_a_reused_one_is_not() {
-        let old = ScytheConfig { menu_hotkey: "Alt+Z".into(), save_hotkey: "Alt+S".into(), ..ScytheConfig::default() };
-        // The menu moves to the key that saved replays; saving gets a new one.
-        let new = ScytheConfig { menu_hotkey: "Alt+S".into(), save_hotkey: "Alt+R".into(), ..old.clone() };
-        assert_eq!(stale_hotkeys(&hotkeys_of(&old), &new), vec!["Alt+Z"]);
-        assert!(stale_hotkeys(&hotkeys_of(&old), &old).is_empty());
-    }
+    use super::*;
 
     /// Hyprland 0.57 refused the rules for the overlay and notifications
     /// because of `border` and `shadow`, so neither was ever floated, pinned
@@ -309,57 +120,4 @@ mod tests {
             }
         }
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_text_from_the_config_stays_inside_its_lua_string() {
-        assert_eq!(lua_string("ALT + \" ) os.exit() --"), "\"ALT + \\\" ) os.exit() --\"");
-        assert_eq!(lua_string("a\\"), "\"a\\\\\"");
-    }
-
-    #[test]
-    fn test_hotkey_to_hyprland_conversion() {
-        assert_eq!(
-            hotkey_to_hyprland("Ctrl+Shift+R"),
-            Some(("CONTROL_SHIFT".to_string(), "R".to_string()))
-        );
-        assert_eq!(
-            hotkey_to_hyprland("Alt+Z"),
-            Some(("ALT".to_string(), "Z".to_string()))
-        );
-        assert_eq!(
-            hotkey_to_hyprland("Ctrl+Shift+F9"),
-            Some(("CONTROL_SHIFT".to_string(), "F9".to_string()))
-        );
-        assert_eq!(
-            hotkey_to_hyprland("F12"),
-            Some(("".to_string(), "F12".to_string()))
-        );
-        assert_eq!(
-            hotkey_to_hyprland("Super+Alt+S"),
-            Some(("SUPER_ALT".to_string(), "S".to_string()))
-        );
-    }
-
-    #[test]
-    fn test_hotkey_to_hyprland_lua_conversion() {
-        assert_eq!(
-            hotkey_to_hyprland_lua("Ctrl+Shift+R"),
-            Some("CONTROL + SHIFT + R".to_string())
-        );
-        assert_eq!(
-            hotkey_to_hyprland_lua("Alt+Z"),
-            Some("ALT + Z".to_string())
-        );
-        assert_eq!(
-            hotkey_to_hyprland_lua("F12"),
-            Some("F12".to_string())
-        );
-        assert_eq!(
-            hotkey_to_hyprland_lua("Super+Alt+S"),
-            Some("SUPER + ALT + S".to_string())
-        );
-    }
 }
-
-

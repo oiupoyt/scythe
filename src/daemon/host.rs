@@ -144,17 +144,17 @@ impl Host for Daemon {
     }
 
     fn rebind_hotkeys(&mut self, config: &ScytheConfig) {
-        // Dozens of hyprctl calls; off the recorder thread so encoding does
-        // not stall while they run.
-        let config = config.clone();
-        std::thread::spawn(move || crate::hyprland_binds::rebind_hyprland(&config));
+        #[cfg(target_os = "linux")]
+        crate::hotkey_binding::apply(config);
+        #[cfg(not(target_os = "linux"))]
+        let _ = config;
     }
 
-    fn restart_daemon(&mut self, old: &ScytheConfig, new: &ScytheConfig) {
-        // The new daemon does not know which keys this one had bound.
-        if crate::hotkey::hotkeys_changed(old, new) {
-            crate::hyprland_binds::unregister_hyprland_binds();
-        }
+    fn restart_daemon(&mut self, _old: &ScytheConfig, _new: &ScytheConfig) {
+        // Binds in a compositor would outlive this process, and the new
+        // daemon does not know them.
+        #[cfg(target_os = "linux")]
+        crate::hotkey_binding::stop();
         super::lifecycle::restart();
     }
 }

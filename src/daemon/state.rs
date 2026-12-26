@@ -100,6 +100,9 @@ impl DaemonState {
             streaming_duration_sec: streaming.unwrap_or(0),
             is_paused: false,
             replay_buffered_sec: 0,
+            #[cfg(target_os = "linux")]
+            hotkey_problems: crate::hotkey_binding::problems(),
+            #[cfg(not(target_os = "linux"))]
             hotkey_problems: Vec::new(),
             controller_problem: None,
         }

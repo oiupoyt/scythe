@@ -102,7 +102,7 @@ pub fn reset_hotkeys(config: &mut ScytheConfig) {
 /// whether controllers count.
 pub fn hotkeys_changed(old: &ScytheConfig, new: &ScytheConfig) -> bool {
     let (mut old, mut new) = (old.clone(), new.clone());
-    HotkeyAction::ALL.iter().any(|action| action.hotkey(&mut old) != action.hotkey(&mut new))
+    old.controller_enabled != new.controller_enabled || HotkeyAction::ALL.iter().any(|action| action.hotkey(&mut old) != action.hotkey(&mut new))
 }
 
 /// The modifiers of a hotkey. The bits are those of X11, which Hyprland uses
@@ -136,21 +136,117 @@ pub struct ModifierNames {
 
 impl Combo {
     /// Reads a hotkey. The error says what is wrong with it.
-    pub fn parse(_text: &str) -> Result<Self, String> {
-        Err("not read yet".to_string())
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut modifiers = 0;
+        let mut key = None;
+        for part in text.split('+').map(str::trim) {
+            match part.to_lowercase().as_str() {
+                "ctrl" | "control" => modifiers |= modifier::CTRL,
+                "alt" => modifiers |= modifier::ALT,
+                "shift" => modifiers |= modifier::SHIFT,
+                "super" | "win" | "windows" | "meta" | "cmd" | "logo" => modifiers |= modifier::SUPER,
+                // Hyprland and Sway get this text in commands, so nothing
+                // that could end a word may pass. Hyprland names mouse
+                // buttons "mouse:274".
+                name if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') => {
+                    return Err(format!("\"{}\" is not a key", part));
+                }
+                _ if key.is_some() => return Err("Only one key can be pressed with Ctrl, Alt, Shift or Super".to_string()),
+                _ => key = Some(part),
+            }
+        }
+        let key = key.ok_or("There is no key besides Ctrl, Alt, Shift or Super")?;
+        let (key, keysym) = match known_key(key) {
+            Some((name, keysym)) => (name, Some(keysym)),
+            None => (key.to_string(), None),
+        };
+        Ok(Self { modifiers, key, keysym })
     }
 
     /// The names of the modifiers held.
-    pub fn modifier_names(&self, _names: &ModifierNames) -> Vec<&'static str> {
-        Vec::new()
+    pub fn modifier_names(&self, names: &ModifierNames) -> Vec<&'static str> {
+        [(modifier::CTRL, names.ctrl), (modifier::ALT, names.alt), (modifier::SHIFT, names.shift), (modifier::SUPER, names.super_)]
+            .into_iter()
+            .filter(|(bit, _)| self.modifiers & bit != 0)
+            .map(|(_, name)| name)
+            .collect()
     }
+}
+
+/// Keys with a name: what they are called in hotkeys (lower case), in
+/// xkbcommon, their X11 number, and in the web's names, which the library
+/// for Windows uses.
+const KEYS: [(&[&str], &str, u32, &str); 31] = [
+    (&["space"], "space", 0x20, "Space"),
+    (&["quote", "apostrophe"], "apostrophe", 0x27, "Quote"),
+    (&["comma"], "comma", 0x2c, "Comma"),
+    (&["minus"], "minus", 0x2d, "Minus"),
+    (&["period"], "period", 0x2e, "Period"),
+    (&["slash"], "slash", 0x2f, "Slash"),
+    (&["semicolon"], "semicolon", 0x3b, "Semicolon"),
+    (&["equals", "equal"], "equal", 0x3d, "Equal"),
+    (&["openbracket", "bracketleft"], "bracketleft", 0x5b, "BracketLeft"),
+    (&["backslash"], "backslash", 0x5c, "Backslash"),
+    (&["closebracket", "bracketright"], "bracketright", 0x5d, "BracketRight"),
+    (&["backtick", "grave", "backquote"], "grave", 0x60, "Backquote"),
+    (&["backspace"], "BackSpace", 0xff08, "Backspace"),
+    (&["tab"], "Tab", 0xff09, "Tab"),
+    (&["return", "enter"], "Return", 0xff0d, "Enter"),
+    (&["pause"], "Pause", 0xff13, "Pause"),
+    (&["scrolllock", "scroll_lock"], "Scroll_Lock", 0xff14, "ScrollLock"),
+    (&["escape", "esc"], "Escape", 0xff1b, "Escape"),
+    (&["home"], "Home", 0xff50, "Home"),
+    (&["left", "arrowleft"], "Left", 0xff51, "ArrowLeft"),
+    (&["up", "arrowup"], "Up", 0xff52, "ArrowUp"),
+    (&["right", "arrowright"], "Right", 0xff53, "ArrowRight"),
+    (&["down", "arrowdown"], "Down", 0xff54, "ArrowDown"),
+    (&["pageup", "page_up", "pgup", "prior"], "Page_Up", 0xff55, "PageUp"),
+    (&["pagedown", "page_down", "pgdn", "next"], "Page_Down", 0xff56, "PageDown"),
+    (&["end"], "End", 0xff57, "End"),
+    (&["print", "printscreen"], "Print", 0xff61, "PrintScreen"),
+    (&["insert"], "Insert", 0xff63, "Insert"),
+    (&["menu"], "Menu", 0xff67, "ContextMenu"),
+    (&["delete", "del"], "Delete", 0xffff, "Delete"),
+    (&["plus"], "plus", 0x2b, "NumpadAdd"),
+];
+
+/// The number in "F1" to "F24".
+fn function_key(name: &str) -> Option<u32> {
+    let number = name.strip_prefix(['F', 'f'])?.parse().ok()?;
+    (1..=24).contains(&number).then_some(number)
+}
+
+/// A key's name in xkbcommon and its number in X11.
+fn known_key(name: &str) -> Option<(String, u32)> {
+    let lower = name.to_lowercase();
+    if let [character] = lower.as_bytes() {
+        return Some((lower.clone(), *character as u32));
+    }
+    if let Some(number) = function_key(name) {
+        return Some((format!("F{}", number), 0xffbd + number));
+    }
+    KEYS.iter().find(|(names, ..)| names.contains(&lower.as_str())).map(|(_, name, keysym, _)| (name.to_string(), *keysym))
 }
 
 #[cfg(any(windows, test))]
 impl Combo {
     /// The same hotkey for the library that listens on Windows.
     pub fn for_windows(&self) -> Option<global_hotkey::hotkey::HotKey> {
-        None
+        use global_hotkey::hotkey::{HotKey, Modifiers};
+        let code = match self.key.as_bytes() {
+            [character] if character.is_ascii_digit() => format!("Digit{}", self.key),
+            [_] => format!("Key{}", self.key.to_uppercase()),
+            _ if function_key(&self.key).is_some() => self.key.clone(),
+            _ => KEYS.iter().find(|(_, name, ..)| *name == self.key)?.3.to_string(),
+        };
+        let bits = [
+            (modifier::CTRL, Modifiers::CONTROL),
+            (modifier::ALT, Modifiers::ALT),
+            (modifier::SHIFT, Modifiers::SHIFT),
+            (modifier::SUPER, Modifiers::META),
+        ];
+        let modifiers = bits.into_iter().filter(|(bit, _)| self.modifiers & bit != 0).map(|(_, modifier)| modifier).collect();
+        Some(HotKey::new(Some(modifiers), code.parse().ok()?))
     }
 }
 

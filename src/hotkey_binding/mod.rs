@@ -65,13 +65,24 @@ enum Method {
 /// The ways to try, best first. A compositor asks nothing and knows every
 /// key. X11 asks nothing either, but on Wayland it sees only its own
 /// programs.
-fn methods(_wayland: bool) -> &'static [Method] {
-    &[]
+fn methods(wayland: bool) -> &'static [Method] {
+    if wayland {
+        &[Method::Hyprland, Method::Sway, Method::Portal, Method::X11Programs]
+    } else {
+        &[Method::X11, Method::Portal]
+    }
 }
 
 /// The first way that works here.
-fn open_first<T>(_methods: &[Method], _open: impl FnMut(Method) -> Result<T, String>) -> Result<T, String> {
-    Err(String::new())
+fn open_first<T>(methods: &[Method], mut open: impl FnMut(Method) -> Result<T, String>) -> Result<T, String> {
+    let mut reasons = Vec::new();
+    for method in methods {
+        match open(*method) {
+            Ok(opened) => return Ok(opened),
+            Err(e) => reasons.push(format!("{:?}: {}", method, e)),
+        }
+    }
+    Err(reasons.join("; "))
 }
 
 fn is_wayland() -> bool {
@@ -91,8 +102,23 @@ fn open(method: Method, on_press: &OnPress, messages: &Sender<Message>) -> Resul
 }
 
 /// The hotkeys a config asks for, and what is wrong with the others.
-fn wanted(_config: &ScytheConfig) -> (Vec<Hotkey>, Vec<HotkeyProblem>) {
-    (Vec::new(), Vec::new())
+fn wanted(config: &ScytheConfig) -> (Vec<Hotkey>, Vec<HotkeyProblem>) {
+    let mut config = config.clone();
+    let (mut hotkeys, mut problems) = (Vec::<Hotkey>::new(), Vec::new());
+    for action in HotkeyAction::ALL {
+        let text = action.hotkey(&mut config).trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        match Combo::parse(&text) {
+            Err(e) => problems.push(problem(action, &text, format!("{}.", e))),
+            Ok(combo) => match hotkeys.iter().find(|other| other.combo == combo) {
+                Some(other) => problems.push(problem(action, &text, format!("\"{}\" has the same keys.", other.action.label()))),
+                None => hotkeys.push(Hotkey { action, combo, text }),
+            },
+        }
+    }
+    (hotkeys, problems)
 }
 
 fn problem(action: HotkeyAction, hotkey: &str, reason: String) -> HotkeyProblem {

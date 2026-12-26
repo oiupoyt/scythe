@@ -20,14 +20,7 @@ pub fn run() -> client::Outcome {
         return Ok(());
     }
     let mut config = ScytheConfig::load();
-    crate::hotkey_binding::start(&config, |action| {
-        println!("Pressed: {}", action.label());
-        std::thread::spawn(move || {
-            if let Err(e) = client::act(action) {
-                eprintln!("{}: {}", action.label(), e);
-            }
-        });
-    });
+    crate::hotkey_binding::start(&config, client::act_in_background);
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         use tokio::signal::unix::{SignalKind, signal};
         let mut ended = signal(SignalKind::terminate())?;

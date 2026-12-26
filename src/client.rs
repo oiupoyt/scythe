@@ -54,6 +54,16 @@ pub fn run(request: Request) -> Outcome {
     }
 }
 
+/// Does what a hotkey is for, and returns at once.
+pub fn act_in_background(action: HotkeyAction) {
+    std::thread::spawn(move || {
+        println!("Hotkey: {}", action.label());
+        if let Err(e) = act(action) {
+            eprintln!("{}: {}", action.label(), e);
+        }
+    });
+}
+
 /// Does what a hotkey is for.
 pub fn act(action: HotkeyAction) -> Outcome {
     match action {
@@ -124,7 +134,7 @@ fn start_daemon(wait: bool) {
 }
 
 /// Starts the process that listens for hotkeys, unless one is running.
-/// Only Windows needs it: on Hyprland the compositor has the hotkeys.
+/// Only Windows needs it: on Linux the recorder listens.
 fn start_hotkey_loop() {
     #[cfg(target_os = "windows")]
     if !crate::hotkey_loop::is_running() {

@@ -39,14 +39,110 @@ pub(super) struct Service {
     binder: Option<Box<dyn Binder>>,
     problems: Arc<Mutex<Vec<HotkeyProblem>>>,
     retries: &'static [Duration],
+    /// How many of `retries` were used up without finding a way.
+    failures: usize,
 }
 
 impl Service {
     pub(super) fn new(config: ScytheConfig, open: Open, problems: Arc<Mutex<Vec<HotkeyProblem>>>) -> Self {
-        Self { config, open, binder: None, problems, retries: &RETRIES }
+        Self { config, open, binder: None, problems, retries: &RETRIES, failures: 0 }
     }
 
-    pub(super) fn run(self, _inbox: &Receiver<Message>) {}
+    /// Runs until it is told to stop.
+    pub(super) fn run(mut self, inbox: &Receiver<Message>) {
+        self.bind();
+        loop {
+            let waiting = self.binder.is_none() && !wanted(&self.config).0.is_empty();
+            let message = match self.retries.get(self.failures.wrapping_sub(1)).filter(|_| waiting) {
+                Some(delay) => match inbox.recv_timeout(*delay) {
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.bind();
+                        continue;
+                    }
+                    message => message.ok(),
+                },
+                None => inbox.recv().ok(),
+            };
+            match message {
+                Some(Message::Settings(config)) => {
+                    // Asking for the same again could open a dialog again.
+                    let same = self.binder.is_some() && wanted(&config) == wanted(&self.config);
+                    self.config = *config;
+                    if same {
+                        continue;
+                    }
+                    self.failures = 0;
+                    self.bind();
+                }
+                Some(Message::Dropped) => {
+                    if let Some(binder) = &mut self.binder {
+                        binder.forget();
+                    }
+                    self.bind();
+                }
+                Some(Message::Lost) => {
+                    println!("Hotkeys: the desktop is gone; looking for it again");
+                    self.binder = None;
+                    self.failures = 0;
+                    self.bind();
+                }
+                Some(Message::Refused(refused)) => self.report(refused),
+                Some(Message::Stop(done)) => {
+                    if let Some(binder) = &mut self.binder {
+                        binder.unbind();
+                    }
+                    let _ = done.send(());
+                    return;
+                }
+                None => return,
+            }
+        }
+    }
+
+    /// Brings what is bound in line with the config.
+    fn bind(&mut self) {
+        let (hotkeys, _) = wanted(&self.config);
+        if hotkeys.is_empty() {
+            // Not worth a permission dialog.
+            if let Some(binder) = &mut self.binder {
+                binder.unbind();
+            }
+            return self.report(Vec::new());
+        }
+        if self.binder.is_none() {
+            match (self.open)() {
+                Ok(binder) => {
+                    self.binder = Some(binder);
+                    self.failures = 0;
+                }
+                Err(e) => {
+                    self.failures += 1;
+                    eprintln!("Hotkeys cannot be bound: {}", e);
+                    let nowhere = |action| format!("This desktop lets no program listen for keys. {}", by_hand(action));
+                    return self.report(hotkeys.iter().map(|hotkey| (hotkey.action, nowhere(hotkey.action))).collect());
+                }
+            }
+        }
+        if let Some(binder) = &mut self.binder {
+            match binder.bind(&hotkeys) {
+                Answer::Done(refused) => self.report(refused),
+                Answer::Later => self.report(Vec::new()),
+            }
+        }
+    }
+
+    /// Makes what does not work known, together with what is wrong in the
+    /// config itself.
+    fn report(&self, refused: Vec<super::Refusal>) {
+        let (_, mut problems) = wanted(&self.config);
+        let mut config = self.config.clone();
+        for (action, reason) in refused {
+            let hotkey = action.hotkey(&mut config).clone();
+            eprintln!("Hotkey {} for \"{}\" does not work: {}", hotkey, action.label(), reason);
+            problems.push(problem(action, &hotkey, reason));
+        }
+        *self.problems.lock().unwrap_or_else(PoisonError::into_inner) = problems;
+    }
 }
 
 #[cfg(test)]

@@ -3,24 +3,180 @@
 //! listens to anyway, so no program has to start for it.
 
 use super::service::Message;
-use super::{Answer, Binder, Hotkey, OnPress};
+use super::{Answer, Binder, Hotkey, OnPress, action_of, event_name};
+use crate::hotkey::{Combo, ModifierNames};
 use crossbeam_channel::Sender;
+use serde::Deserialize;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long Hyprland may take to answer. It answers between two frames.
+const ANSWER_LIMIT: Duration = Duration::from_secs(2);
+
+const MODIFIERS: ModifierNames = ModifierNames { ctrl: "CONTROL", alt: "ALT", shift: "SHIFT", super_: "SUPER" };
 
 pub(super) struct Hyprland {
     /// Where the sockets are.
-    _dir: PathBuf,
+    dir: PathBuf,
+    /// Whether it takes Lua. Versions before 0.55, and later ones with an old
+    /// config file, take keywords.
+    lua: bool,
+    bound: Vec<Combo>,
+    /// Adds the window rules, which a config reload drops as well.
+    add_rules: fn(),
+    rules_added: bool,
+}
+
+/// A bind as Hyprland lists it.
+#[derive(Deserialize)]
+struct Bind {
+    modmask: u16,
+    key: String,
+    #[serde(default)]
+    submap: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    dispatcher: String,
+    #[serde(default)]
+    arg: String,
+}
+
+impl Bind {
+    fn is_on(&self, combo: &Combo) -> bool {
+        self.submap.is_empty() && self.modmask == combo.modifiers && self.key.eq_ignore_ascii_case(&combo.key)
+    }
+
+    /// Whether this is a bind of Scythe's: from here, from an earlier run
+    /// that crashed, or in the user's config.
+    fn is_ours(&self) -> bool {
+        [&self.description, &self.dispatcher, &self.arg].iter().any(|text| text.to_lowercase().contains("scythe"))
+    }
+
+    fn what_it_does(&self) -> &str {
+        if self.description.is_empty() { &self.dispatcher } else { &self.description }
+    }
 }
 
 impl Hyprland {
     pub(super) fn open(on_press: OnPress, messages: Sender<Message>) -> Result<Self, String> {
         let dir = instance_dir().ok_or("no Hyprland in this session")?;
-        Self::open_in(&dir, on_press, messages)
+        let mut hyprland = Self::open_in(&dir, on_press, messages)?;
+        hyprland.add_rules = crate::hyprland_binds::add_window_rules;
+        Ok(hyprland)
     }
 
-    fn open_in(dir: &Path, _on_press: OnPress, _messages: Sender<Message>) -> Result<Self, String> {
-        Ok(Self { _dir: dir.to_path_buf() })
+    fn open_in(dir: &Path, on_press: OnPress, messages: Sender<Message>) -> Result<Self, String> {
+        // Listening starts first, or an early press would be lost.
+        let events = UnixStream::connect(dir.join(".socket2.sock")).map_err(|e| format!("no events from Hyprland: {}", e))?;
+        let mut hyprland = Self { dir: dir.to_path_buf(), lua: false, bound: Vec::new(), add_rules: || {}, rules_added: false };
+        hyprland.lua = hyprland.request("/eval return 1")?.starts_with("ok");
+        std::thread::spawn(move || {
+            listen(events, &on_press, &messages);
+            let _ = messages.send(Message::Lost);
+        });
+        Ok(hyprland)
     }
+
+    fn request(&self, request: &str) -> Result<String, String> {
+        let ask = || {
+            let mut socket = UnixStream::connect(self.dir.join(".socket.sock"))?;
+            socket.set_read_timeout(Some(ANSWER_LIMIT))?;
+            socket.set_write_timeout(Some(ANSWER_LIMIT))?;
+            socket.write_all(request.as_bytes())?;
+            let mut answer = Vec::new();
+            socket.read_to_end(&mut answer)?;
+            Ok::<_, std::io::Error>(String::from_utf8_lossy(&answer).trim().to_string())
+        };
+        ask().map_err(|e| format!("Hyprland does not answer: {}", e))
+    }
+
+    /// Sends a command that is answered with "ok".
+    fn command(&self, command: &str) -> Result<(), String> {
+        let answer = self.request(command)?;
+        if answer.starts_with("ok") { Ok(()) } else { Err(format!("Hyprland says: {}", answer)) }
+    }
+
+    fn binds_on(&self, combo: &Combo) -> Vec<Bind> {
+        let binds = self.request("j/binds").ok().and_then(|answer| serde_json::from_str::<Vec<Bind>>(&answer).ok());
+        binds.unwrap_or_default().into_iter().filter(|bind| bind.is_on(combo)).collect()
+    }
+
+    fn bind_one(&self, hotkey: &Hotkey) -> Result<(), String> {
+        let there = self.binds_on(&hotkey.combo);
+        if let Some(other) = there.iter().find(|bind| !bind.is_ours()) {
+            return Err(format!("Your Hyprland config uses this key: {}.", other.what_it_does()));
+        }
+        // A key bound twice would do its thing twice.
+        self.unbind_one(&hotkey.combo);
+        if !there.is_empty() && !self.binds_on(&hotkey.combo).is_empty() {
+            // Written another way in the user's config, so it cannot be
+            // taken out. It starts Scythe by itself.
+            return Ok(());
+        }
+        let description = format!("Scythe: {}", hotkey.action.label());
+        let event = event_name(hotkey.action);
+        let program = crate::platform::program().to_string_lossy().replace('\'', "'\\''");
+        let command = format!("'{}' {}", program, hotkey.action.command());
+        let tries = if self.lua {
+            let bind = |what: String| {
+                // Games may ask for every key; these are still ours then.
+                format!("/eval hl.bind({}, {}, {{ description = {}, dont_inhibit = true }})", lua_string(&lua_keys(&hotkey.combo)), what, lua_string(&description))
+            };
+            vec![bind(format!("hl.dsp.event({})", lua_string(&event))), bind(format!("hl.dsp.exec_cmd({})", lua_string(&command)))]
+        } else {
+            let keys = keyword_keys(&hotkey.combo);
+            // A comma would start the next part.
+            let description = description.replace(',', "");
+            vec![
+                format!("/keyword bindd {}, {}, event, {}", keys, description, event),
+                // Before there was an event to send.
+                format!("/keyword bindd {}, {}, exec, {}", keys, description, command),
+                // Before binds had a description.
+                format!("/keyword bind {}, exec, {}", keys, command),
+            ]
+        };
+        let mut result = Err(String::new());
+        for request in &tries {
+            result = self.command(request);
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
+    }
+
+    fn unbind_one(&self, combo: &Combo) {
+        let _ = if self.lua {
+            self.command(&format!("/eval hl.unbind({})", lua_string(&lua_keys(combo))))
+        } else {
+            self.command(&format!("/keyword unbind {}", keyword_keys(combo)))
+        };
+    }
+}
+
+/// Hyprland writes single letters in upper case, and so do people's configs.
+fn key_name(combo: &Combo) -> String {
+    if combo.key.len() == 1 { combo.key.to_uppercase() } else { combo.key.clone() }
+}
+
+/// "CONTROL + SHIFT + R", for Lua.
+fn lua_keys(combo: &Combo) -> String {
+    let mut keys: Vec<_> = combo.modifier_names(&MODIFIERS).into_iter().map(String::from).collect();
+    keys.push(key_name(combo));
+    keys.join(" + ")
+}
+
+/// "CONTROL_SHIFT, R", for keywords.
+fn keyword_keys(combo: &Combo) -> String {
+    format!("{}, {}", combo.modifier_names(&MODIFIERS).join("_"), key_name(combo))
+}
+
+/// A text as a Lua string.
+fn lua_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// The folder with the sockets of the Hyprland this session runs in.
@@ -29,12 +185,53 @@ fn instance_dir() -> Option<PathBuf> {
     [crate::ipc::runtime_dir().join("hypr"), "/tmp/hypr".into()].into_iter().map(|dir| dir.join(&instance)).find(|dir| dir.exists())
 }
 
+/// Reads events until Hyprland ends.
+fn listen(events: UnixStream, on_press: &OnPress, messages: &Sender<Message>) {
+    let mut events = BufReader::new(events);
+    let mut line = Vec::new();
+    // Not read as text: window titles are cut off in the middle of letters.
+    while events.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+        let event = String::from_utf8_lossy(&line);
+        let event = event.trim_end();
+        if let Some(action) = event.strip_prefix("custom>>").and_then(action_of) {
+            on_press(action);
+        } else if event.starts_with("configreloaded>>") {
+            let _ = messages.send(Message::Dropped);
+        }
+        line.clear();
+    }
+}
+
 impl Binder for Hyprland {
-    fn bind(&mut self, _hotkeys: &[Hotkey]) -> Answer {
-        Answer::Done(Vec::new())
+    fn bind(&mut self, hotkeys: &[Hotkey]) -> Answer {
+        for combo in std::mem::take(&mut self.bound) {
+            if !hotkeys.iter().any(|hotkey| hotkey.combo == combo) {
+                self.unbind_one(&combo);
+            }
+        }
+        let mut refused = Vec::new();
+        for hotkey in hotkeys {
+            match self.bind_one(hotkey) {
+                Ok(()) => self.bound.push(hotkey.combo.clone()),
+                Err(e) => refused.push((hotkey.action, e)),
+            }
+        }
+        if !std::mem::replace(&mut self.rules_added, true) {
+            std::thread::spawn(self.add_rules);
+        }
+        Answer::Done(refused)
     }
 
-    fn unbind(&mut self) {}
+    fn unbind(&mut self) {
+        for combo in std::mem::take(&mut self.bound) {
+            self.unbind_one(&combo);
+        }
+    }
+
+    fn forget(&mut self) {
+        self.bound.clear();
+        self.rules_added = false;
+    }
 }
 
 #[cfg(test)]
@@ -42,7 +239,6 @@ mod tests {
     use super::super::tests_support::*;
     use super::*;
     use crate::hotkey::HotkeyAction;
-    use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -262,6 +458,12 @@ mod tests {
         let binds = fake.binds();
         assert_eq!(binds.len(), 1, "one press does two things: {:?}", binds);
         assert_eq!(binds[0].does, "event scythe:record");
+    }
+
+    #[test]
+    fn test_text_stays_inside_its_lua_string() {
+        assert_eq!(lua_string("ALT + \" ) os.exit() --"), "\"ALT + \\\" ) os.exit() --\"");
+        assert_eq!(lua_string("a\\"), "\"a\\\\\"");
     }
 
     #[test]
