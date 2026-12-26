@@ -347,6 +347,26 @@ mod tests {
         assert!(worst <= 481, "sound is up to {} ms off", worst / 48);
     }
 
+    /// While a livestream keeps the encoder busy, the clock for the picture
+    /// can be a few frames behind. Sound that belongs after the resume has
+    /// then come in before it.
+    #[test]
+    fn test_sound_from_just_before_the_resume_is_not_lost() {
+        let mut segment = Segment::new(0, TIME);
+        let mut sound: Vec<i64> = Vec::new();
+        for frame in 0..60 {
+            segment.video(&packet(0, frame, frame == 0));
+        }
+        sound.extend((0..50).filter_map(|i| segment.audio(0, &packet(1, i * 960, true))).map(|p| p.pts()));
+        segment.pause(60);
+        // Up to 2.06 s, when the picture is at 2 s.
+        sound.extend((50..103).filter_map(|i| segment.audio(0, &packet(1, i * 960, true))).map(|p| p.pts()));
+        segment.resume(120);
+        sound.extend(of(&segment.video(&packet(0, 120, true)), 1));
+        sound.extend((103..150).filter_map(|i| segment.audio(0, &packet(1, i * 960, true))).map(|p| p.pts()));
+        assert_eq!(sound, (0..100).map(|i| i * 960).collect::<Vec<_>>());
+    }
+
     #[test]
     fn test_the_file_goes_on_with_a_keyframe() {
         let mut segment = Segment::new(0, TIME);

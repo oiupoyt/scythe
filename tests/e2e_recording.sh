@@ -79,8 +79,25 @@ if len(sys.argv) > 3: print(answer[sys.argv[3]])
 elif "Err" in answer: sys.exit(answer["Err"])
 P
 ipc() { python3 "$T/ipc.py" "$RUN/scythe.sock" "$@"; }
-# There is no compositor in the private runtime directory, so SCYTHE_OVERLAY
-# keeps notifications off the screen of whoever runs this.
+# Stands in for the overlay: writes down the notifications it is sent. Without
+# it a real one would be started; SCYTHE_OVERLAY keeps that one off the screen
+# of whoever runs this, as there is no compositor in the private directory.
+cat > "$T/overlay.py" <<'P'
+import json, socket, struct, sys
+listener = socket.socket(socket.AF_UNIX); listener.bind(sys.argv[1]); listener.listen(8)
+while True:
+    connection, _ = listener.accept()
+    data = b"".join(iter(lambda: connection.recv(4096), b""))
+    if len(data) < 5: continue
+    message = json.loads(data[4:])
+    toast = message.get("Toast") if isinstance(message, dict) else None
+    print("%s: %s" % (toast["title"], toast["text"]) if toast else message, flush=True)
+P
+setsid python3 "$T/overlay.py" "$RUN/scythe-overlay.sock" > "$T/told" & GROUPS_TO_END="$GROUPS_TO_END $!"
+told() { # told <start of a notification>
+    for _ in $(seq 30); do grep -q "^$1" "$T/told" && break; sleep 0.1; done
+    grep -q "^$1" "$T/told" && pass "the user is told: $(grep "^$1" "$T/told" | tail -1)" || { fail "the user is not told: $1"; cat "$T/told"; }
+}
 start_daemon() {
     local arguments="daemon --mock" session=()
     if [ "$SOURCE" = screen ]; then
@@ -235,6 +252,7 @@ for _ in $(seq 50); do grep -q "which was cut off\|stays as it is" "$T/daemon.lo
 grep "which was cut off\|stays as it is" "$T/daemon.log"
 # The end of picture and sound were not written at the same moment.
 check "8.5 s recovered" "$F" 6.5 8.8 "" 1.1
+told "RECORDING: Recovered"
 [ -z "$(ls "$T/home/.local/state/scythe/unfinished")" ] && pass "it is not repaired again next time" || fail "the note is still there"
 ls "$OUT" | grep -v "mp4$" && fail "left something in the folder"
 
@@ -266,7 +284,7 @@ ipc '"StartStreaming"' || fail "did not connect again"
 sleep 3; kill -9 "$SERVER"
 for i in $(seq 100); do [ "$(ipc '"GetStatus"' is_streaming)" = False ] && break; sleep 0.1; done
 [ "$(ipc '"GetStatus"' is_streaming)" = False ] && pass "noticed after $((i / 10)) s" || fail "the stream is still shown as running after 10 s"
-grep -q "LIVESTREAM: .*lost" "$T/daemon.log" && pass "the user is told: $(grep -o "LIVESTREAM: .*lost[^(]*" "$T/daemon.log" | head -1)" || fail "nobody is told"
+told "LIVESTREAM: The connection to the server was lost"
 
 ipc '"StopDaemon"'; sleep 1
 kill "$GAME" "$MUSIC" 2>/dev/null
