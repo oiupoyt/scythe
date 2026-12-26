@@ -172,7 +172,8 @@ HELD=$(ipc '"GetStatus"' replay_buffered_sec)
 ipc '{"SaveReplayLast": 10}'
 check "last 10 s" "$(newest Replay)" 9.8 11.1
 sleep 1.1; ipc '"SaveReplay"'
-check "whole replay" "$(newest Replay)" 14 19
+# It grew while the last file was checked.
+check "whole replay" "$(newest Replay)" 14 26
 ipc '{"SetReplay": false}'
 
 echo "--- two tracks, one of them an application that comes and goes"
