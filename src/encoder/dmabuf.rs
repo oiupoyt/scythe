@@ -88,7 +88,7 @@ fn open(fd: BorrowedFd, id: BufferId, len: usize) -> Result<Mapping, String> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 
     fn buffer(value: u8, len: usize) -> OwnedFd {
         let fd = unsafe { libc::memfd_create(c"scythe-test".as_ptr(), 0) };
@@ -108,14 +108,18 @@ mod tests {
     #[test]
     fn test_a_new_buffer_with_an_old_number_is_read_afresh() {
         let mut mappings = Mappings::default();
-        let reused = buffer(1, 4096);
-        assert_eq!(first_byte(&mut mappings, &reused, 4096), 1);
-        // Another buffer takes the number over in one step. Closed first, the
-        // number could go to a file of a test running beside this one, which
-        // would then lose it.
+        let old = buffer(1, 4096);
+        assert_eq!(first_byte(&mut mappings, &old, 4096), 1);
+        // Put another buffer on the same number. dup2 closes the old one and
+        // puts the new one there in one step. Closing first left the number
+        // free for a moment, another test's thread was given it, and the
+        // dup2 then closed that test's file under it: the test binary
+        // aborted with "owned file descriptor already closed".
+        let number = old.into_raw_fd();
         let new = buffer(2, 4096);
-        assert!(unsafe { libc::dup2(new.as_raw_fd(), reused.as_raw_fd()) } >= 0);
-        assert_eq!(first_byte(&mut mappings, &reused, 4096), 2);
+        assert_eq!(unsafe { libc::dup2(new.as_raw_fd(), number) }, number);
+        let new = unsafe { OwnedFd::from_raw_fd(number) };
+        assert_eq!(first_byte(&mut mappings, &new, 4096), 2);
     }
 
     #[test]
