@@ -152,7 +152,7 @@ Settings live in `~/.config/scythe/config.json` on Linux and `%APPDATA%\scythe\c
 ]
 ```
 
-A source is `"System"`, `"Microphone"`, `{ "App": "name" }` or `{ "Device": "name" }`, with the device name that `pactl list short sources` shows. Livestreams get the first track.
+A source is `"System"`, `"Microphone"`, `{ "App": "name" }` or `{ "Device": "name" }`, and `scythe --list-audio` lists the names. Livestreams get the first track.
 
 ## License
 

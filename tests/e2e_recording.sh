@@ -184,6 +184,10 @@ ipc '"StartRecording"'; sleep 3
 play "Test Game" 1000; GAME=$PLAYER; sleep 3; kill "$GAME"; sleep 3
 play "Test Game" 1000; GAME=$PLAYER; sleep 3
 ipc '"PauseRecording"'; sleep 2; ipc '"ResumeRecording"'; sleep 2
+LIST=$(sound "$BIN" --list-audio)
+for name in '"App": "Test Game"' '"App": "Music"' '"Device": "test-out.monitor"' '"Device": "test-mic"'; do
+    grep -q "$name" <<< "$LIST" && pass "listed: $name" || fail "not listed: $name"
+done
 ipc '"StopRecording"'; F=$(newest Recording)
 check "two tracks" "$F" 13.3 14.7 "Game,Everything"
 hears "the game is silent before it starts" "$F" 0 1000 0.5 2 no

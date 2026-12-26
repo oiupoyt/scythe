@@ -12,7 +12,7 @@
 - `scythe --version`, and a help text that lists every command.
 - Recordings can be paused and resumed. The file has no gap, and replay and livestream go on meanwhile.
 - `scythe --save-last <seconds>` saves only the end of the replay.
-- Several sound tracks in one file, each with its own name and mix of system sound, microphones, devices and single applications. An application is recorded from the moment it plays something, also if it is started later. This needs PipeWire. Until Settings has a page for it, tracks are set in the config file:
+- Several sound tracks in one file, each with its own name and mix of system sound, microphones, devices and single applications. An application is recorded from the moment it plays something, also if it is started later. This needs PipeWire. Until Settings has a page for it, tracks are set in the config file, and `scythe --list-audio` lists the names to use:
   `"audio_tracks": [{"name": "Game", "sources": [{"App": "Minecraft"}]}, {"name": "Voice", "sources": ["Microphone", {"App": "Discord"}]}]`
 - A recording survives a crash of Scythe or of the computer, up to its last moments. It is repaired at the next start, with a notification.
 

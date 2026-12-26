@@ -18,6 +18,8 @@ pub enum Request {
     StopRecording,
     /// Saves the last seconds of the replay.
     SaveReplayLast(u32),
+    /// Prints the names that sound tracks can be made of.
+    ListAudio,
     Reload,
     Status,
     Quit,
@@ -66,6 +68,7 @@ const ENTRIES: &[Entry] = &[
     Entry { names: &["--mute-mic"], help: Some("Mute or unmute the microphone"), request: |_| Request::Act(HotkeyAction::MuteMic) },
     Entry { names: &["--mute-sys"], help: Some("Mute or unmute system audio"), request: |_| Request::Act(HotkeyAction::MuteSystem) },
     Entry { names: &["--status", "status"], help: Some("Show what the recorder is doing"), request: |_| Request::Status },
+    Entry { names: &["--list-audio"], help: Some("List the applications and devices that can be recorded"), request: |_| Request::ListAudio },
     Entry { names: &["--reload"], help: Some("Have the recorder read its settings again"), request: |_| Request::Reload },
     Entry { names: &["--quit", "quit"], help: Some("Stop the recorder"), request: |_| Request::Quit },
     Entry { names: &["daemon", "--daemon", "--mock"], help: Some("Run the recorder in this process"), request: |_| Request::Daemon },

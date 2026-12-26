@@ -43,6 +43,7 @@ pub fn run(request: Request) -> Outcome {
             send_command(Command::ReloadConfig)
         }
         Request::Status => print_status(),
+        Request::ListAudio => list_audio(),
         Request::Quit => send_command(Command::StopDaemon),
         Request::Toast { title, subtitle, icon } => {
             crate::overlay::run_egui_toast(&title, &subtitle, ToastIcon::from_name(&icon));
@@ -216,6 +217,18 @@ fn toggle_mute(title: &str, usual: f32, volume: fn(&mut ScytheConfig) -> &mut f3
     // Without a recorder there is nothing to tell; it reads the file later.
     let _ = send_command(Command::ReloadConfig);
     show_shadowplay_toast(title, if muted { "Unmuted" } else { "Muted" }, ToastIcon::Info);
+    Ok(())
+}
+
+/// Prints what can be recorded, as it has to be written in `audio_tracks`.
+fn list_audio() -> Outcome {
+    let found = crate::capture::audio::recordable()?;
+    for app in &found.applications {
+        println!("{{ \"App\": \"{}\" }}", app);
+    }
+    for device in found.outputs.iter().chain(&found.inputs) {
+        println!("{{ \"Device\": \"{}\" }}  {}", device.name, device.description);
+    }
     Ok(())
 }
 
