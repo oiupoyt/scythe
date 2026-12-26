@@ -100,6 +100,12 @@ jobs:
           test -x target/release/scythe
           ls -la target/release/scythe
 
+      - name: Hotkeys on a real X server and a real Sway
+        run: |
+          sudo apt-get install -y xvfb xdotool sway
+          tests/hotkeys_x11.sh target/release/scythe
+          tests/hotkeys_sway.sh target/release/scythe
+
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:

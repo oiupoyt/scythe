@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Presses keys in a headless Wayland compositor, like a keyboard would.
+
+    press_keys.py [--hold SECONDS] KEY...     e.g. press_keys.py alt z
+
+Needs zwp_virtual_keyboard_v1, which Sway and Hyprland have. It only talks to
+the socket in WAYLAND_DISPLAY and refuses one in the user's own session.
+"""
+import os, socket, struct, sys, time
+
+# Kernel key numbers.
+KEYS = {"ctrl": 29, "shift": 42, "alt": 56, "super": 125, "z": 44, "x": 45, "m": 50, "n": 49, "f9": 67}
+MODIFIERS = {"shift": 1, "ctrl": 4, "alt": 8, "super": 64}
+KEYMAP = b"""xkb_keymap {
+  xkb_keycodes { include "evdev+aliases(qwerty)" };
+  xkb_types { include "complete" };
+  xkb_compat { include "complete" };
+  xkb_symbols { include "pc+us+inet(evdev)" };
+};\0"""
+
+args = sys.argv[1:]
+hold = 0.05
+if args[0] == "--hold":
+    hold, args = float(args[1]), args[2:]
+
+display = os.environ["WAYLAND_DISPLAY"]
+path = display if display.startswith("/") else os.path.join(os.environ["XDG_RUNTIME_DIR"], display)
+if os.path.realpath(path).startswith("/run/user/"):
+    sys.exit("refusing to press keys in a real session")
+wire = socket.socket(socket.AF_UNIX)
+wire.connect(path)
+
+def text(value):
+    raw = value.encode() + b"\0"
+    return struct.pack("I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
+
+def send(target, opcode, body=b"", fd=None):
+    message = struct.pack("II", target, (len(body) + 8) << 16 | opcode) + body
+    rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", fd))] if fd is not None else []
+    wire.sendmsg([message], rights)
+
+received = b""
+def events_until(done):
+    """Yields (object, opcode, body) until the callback `done` fires."""
+    global received
+    while True:
+        while len(received) >= 8:
+            target, head = struct.unpack("II", received[:8])
+            size = head >> 16
+            if len(received) < size:
+                break
+            body, received = received[8:size], received[size:]
+            if target == 1 and head & 0xffff == 0:
+                sys.exit("the compositor refused: %r" % body)
+            if target == done:
+                return
+            yield target, head & 0xffff, body
+        more = wire.recv(65536)
+        if not more:
+            sys.exit("the compositor closed the connection")
+        received += more
+
+REGISTRY, FIRST_SYNC, SEAT, MANAGER, KEYBOARD, LAST_SYNC = range(2, 8)
+send(1, 1, struct.pack("I", REGISTRY))
+send(1, 0, struct.pack("I", FIRST_SYNC))
+globals_ = {}
+for target, opcode, body in events_until(FIRST_SYNC):
+    if target == REGISTRY and opcode == 0:
+        name, length = struct.unpack("II", body[:8])
+        globals_[body[8:8 + length - 1].decode()] = name
+for interface, new_id in (("wl_seat", SEAT), ("zwp_virtual_keyboard_manager_v1", MANAGER)):
+    if interface not in globals_:
+        sys.exit("the compositor has no " + interface)
+    send(REGISTRY, 0, struct.pack("I", globals_[interface]) + text(interface) + struct.pack("II", 1, new_id))
+send(MANAGER, 0, struct.pack("II", SEAT, KEYBOARD))
+keymap = os.memfd_create("keymap")
+os.write(keymap, KEYMAP)
+send(KEYBOARD, 0, struct.pack("II", 1, len(KEYMAP)), keymap)
+time.sleep(0.2)
+
+clock = lambda: int(time.monotonic() * 1000) & 0xffffffff
+held = 0
+for key in args:
+    send(KEYBOARD, 1, struct.pack("III", clock(), KEYS[key], 1))
+    if key in MODIFIERS:
+        held |= MODIFIERS[key]
+        send(KEYBOARD, 2, struct.pack("IIII", held, 0, 0, 0))
+time.sleep(hold)
+for key in reversed(args):
+    send(KEYBOARD, 1, struct.pack("III", clock(), KEYS[key], 0))
+send(KEYBOARD, 2, struct.pack("IIII", 0, 0, 0, 0))
+send(1, 0, struct.pack("I", LAST_SYNC))
+for _ in events_until(LAST_SYNC):
+    pass
+time.sleep(0.1)
