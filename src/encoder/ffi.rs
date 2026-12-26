@@ -266,6 +266,49 @@ impl Drop for Scaler {
     }
 }
 
+/// Puts an NV12 picture on a black canvas of another size. The GPU scales a
+/// resized window; the bars around it are painted here, where they come out
+/// black on every driver.
+pub(super) struct Letterbox {
+    canvas: AvFrame,
+    full_range: bool,
+}
+
+impl Letterbox {
+    pub(super) fn new(width: u32, height: u32, full_range: bool) -> Result<Self, String> {
+        let mut canvas = AvFrame::image(AVPixelFormat::AV_PIX_FMT_NV12, width, height)?;
+        set_colour(canvas.get(), full_range);
+        Ok(Self { canvas, full_range })
+    }
+
+    /// The canvas with `picture`, an NV12 image of the place's size, in its place.
+    pub(super) fn place(&mut self, picture: &mut AvFrame, place: Rect) -> Result<&mut AvFrame, String> {
+        let source = picture.get();
+        if source.format != AVPixelFormat::AV_PIX_FMT_NV12 as i32 || (source.width as u32, source.height as u32) != (place.width, place.height) {
+            return Err(format!("cannot place a {}x{} picture in {:?}", source.width, source.height, place));
+        }
+        unsafe {
+            // The encoder may still hold the previous image.
+            check(av_frame_make_writable(self.canvas.as_ptr()), "cannot reuse an image")?;
+            let canvas = self.canvas.get();
+            if !Rect::sized(canvas.width as u32, canvas.height as u32).contains(&place) {
+                return Err(format!("{:?} is not on the canvas", place));
+            }
+            Planes::Nv12.fill_black(canvas, self.full_range);
+            let target = Planes::Nv12.at(canvas, place);
+            // Luma row by row, then the half-height plane of blue and red.
+            for (plane, rows) in [(0, place.height as usize), (1, place.height as usize / 2)] {
+                for row in 0..rows {
+                    let from = source.data[plane].add(row * source.linesize[plane] as usize);
+                    let to = target[plane].add(row * canvas.linesize[plane] as usize);
+                    ptr::copy_nonoverlapping(from, to, place.width as usize);
+                }
+            }
+        }
+        Ok(&mut self.canvas)
+    }
+}
+
 /// How the encoder's pixel formats lay out their planes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Planes {
@@ -432,6 +475,33 @@ mod tests {
         let place = Rect::new(8, 0, 32, 32);
         let (luma, _) = convert(&pixels, 64, View { area: Rect::sized(16, 16), place }, (48, 32));
         assert!(luma.iter().enumerate().all(|(i, &y)| if (8..40).contains(&(i % 48)) { y == 235 } else { y == 16 }));
+    }
+
+    /// Bars painted by the GPU came out green on radeonsi.
+    #[test]
+    fn test_a_picture_scaled_on_the_gpu_is_placed_between_black_bars() {
+        let pixels = picture(32, 32);
+        let mut scaler = Scaler::new(AVPixelFormat::AV_PIX_FMT_NV12, 32, 32, false).unwrap();
+        let alone = unsafe { scaler.convert(pixels.as_ptr(), 128, &View::whole(32, 32)) }.unwrap();
+        let expected = planes(alone);
+        let mut letterbox = Letterbox::new(64, 48, false).unwrap();
+        let place = Rect::new(16, 8, 32, 32);
+        let (luma, chroma) = planes(letterbox.place(alone, place).unwrap());
+        for y in 0..48usize {
+            for x in 0..64usize {
+                let inside = (8..40).contains(&y) && (16..48).contains(&x);
+                let want = if inside { expected.0[(y - 8) * 32 + x - 16] } else { 16 };
+                assert_eq!(luma[y * 64 + x], want, "luma at {},{}", x, y);
+            }
+        }
+        for y in 0..24usize {
+            for x in 0..64usize {
+                let inside = (4..20).contains(&y) && (16..48).contains(&x);
+                let want = if inside { expected.1[(y - 4) * 32 + x - 16] } else { 128 };
+                assert_eq!(chroma[y * 64 + x], want, "colour at {},{}", x, y);
+            }
+        }
+        assert!(letterbox.place(alone, Rect::new(40, 0, 32, 32)).is_err(), "placed past the canvas");
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! Video encoding on Linux, with VAAPI.
 
 use super::dmabuf::Mappings;
-use super::ffi::{AvFrame, BufferRef, Codec, Scaler, check};
+use super::ffi::{AvFrame, BufferRef, Codec, Letterbox, Scaler, check};
 use super::gpu::{GpuConverter, Shape};
 use super::{Layout, VideoCodec, VideoOptions, configure};
-use crate::capture::target::View;
+use crate::capture::target::{Rect, View};
 use crate::capture::{DmaBuf, Frame};
 use crate::ring::Packet;
 use ffmpeg_next::ffi::*;
@@ -35,6 +35,8 @@ pub struct VaapiEncoder {
     gpu_failures: u32,
     /// Colour conversion on the CPU, set up when first needed.
     cpu: Option<Scaler>,
+    /// Bars around pictures the GPU scaled, set up when first needed.
+    letterbox: Option<Letterbox>,
     /// Where images converted on the CPU are uploaded to.
     uploads: BufferRef,
     /// The surface encoded last. An unchanged screen sends it again without
@@ -105,6 +107,7 @@ impl VaapiEncoder {
             gpu_refused: None,
             gpu_failures: 0,
             cpu: None,
+            letterbox: None,
             uploads,
             last: None,
             refused_dmabufs: 0,
@@ -168,10 +171,18 @@ impl VaapiEncoder {
         Ok(packets)
     }
 
+    /// Whether a picture leaves bars on the canvas.
+    fn letterboxed(&self, view: &View) -> bool {
+        view.place != Rect::sized(self.options.width, self.options.height)
+    }
+
     /// The GPU converter for frames of this size and view. Built anew when
     /// they change, as for a window being resized. None converts on the CPU.
+    /// A letterboxed picture comes out at its own size.
     fn gpu_for(&mut self, input: (u32, u32), view: &View) -> Option<&mut GpuConverter> {
-        let shape = Shape { input, view: *view, canvas: (self.options.width, self.options.height) };
+        let output = (view.place.width, view.place.height);
+        let view = View { area: view.area, place: Rect::sized(output.0, output.1) };
+        let shape = Shape { input, view, canvas: output };
         if !self.gpu_allowed || self.gpu_refused == Some(shape) {
             return None;
         }
@@ -204,7 +215,7 @@ impl VaapiEncoder {
         if self.refused_dmabufs < MAX_GPU_FAILURES
             && let Some(gpu) = self.gpu_for((buffer.width, buffer.height), view)
         {
-            match gpu.convert_dmabuf(buffer) {
+            match gpu.convert_dmabuf(buffer).and_then(|surface| self.place(surface, view)) {
                 Ok(surface) => {
                     self.refused_dmabufs = 0;
                     return Ok(surface);
@@ -224,6 +235,25 @@ impl VaapiEncoder {
         unsafe { self.convert(start.add(buffer.offset as usize), buffer.stride as i32, (buffer.width, buffer.height), view) }
     }
 
+    /// Puts a surface the GPU converted in its place on the canvas: as it is
+    /// when it fills the canvas, else between black bars painted on the CPU.
+    fn place(&mut self, surface: AvFrame, view: &View) -> Result<AvFrame, String> {
+        if !self.letterboxed(view) {
+            return Ok(surface);
+        }
+        let mut picture = AvFrame::new()?;
+        check(unsafe { av_hwframe_transfer_data(picture.as_ptr(), surface.as_ptr(), 0) }, "cannot read back the scaled picture")?;
+        let VideoOptions { width, height, full_range, .. } = self.options;
+        let letterbox = match &mut self.letterbox {
+            Some(letterbox) => letterbox,
+            none => none.insert(Letterbox::new(width, height, full_range)?),
+        };
+        let image = letterbox.place(&mut picture, view.place)?;
+        let boxed = AvFrame::from_pool(&self.uploads)?;
+        check(unsafe { av_hwframe_transfer_data(boxed.as_ptr(), image.as_ptr(), 0) }, "upload failed")?;
+        Ok(boxed)
+    }
+
     /// Converts the viewed part of a BGRX image to a surface the encoder
     /// takes: on the GPU when the driver allows, otherwise with swscale.
     ///
@@ -232,7 +262,7 @@ impl VaapiEncoder {
     /// image of `size`, and the view's area must lie inside it.
     unsafe fn convert(&mut self, pixels: *const u8, stride: i32, size: (u32, u32), view: &View) -> Result<AvFrame, String> {
         if let Some(gpu) = self.gpu_for(size, view) {
-            match unsafe { gpu.convert(pixels, stride) } {
+            match unsafe { gpu.convert(pixels, stride) }.and_then(|surface| self.place(surface, view)) {
                 Ok(surface) => {
                     self.gpu_failures = 0;
                     return Ok(surface);

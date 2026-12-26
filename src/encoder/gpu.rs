@@ -20,7 +20,11 @@ pub(super) struct Shape {
 /// The filters after the source, with their options. scale_vaapi converts
 /// BGRX to the encoder's NV12 the way the swscale path does: BT.709, in the
 /// range the user picked. A crop only marks the frame; scale_vaapi reads
-/// just that part. pad_vaapi puts black bars around a letterboxed picture.
+/// just that part.
+///
+/// Black bars are not painted here. pad_vaapi leaves them unpainted on some
+/// drivers (green on radeonsi, where the background colour is not taken),
+/// so a letterboxed picture is scaled to its own size and placed on the CPU.
 fn filters(shape: &Shape, full_range: bool) -> Vec<(&'static CStr, String)> {
     let View { area, place } = shape.view;
     let mut chain = Vec::new();
@@ -29,9 +33,6 @@ fn filters(shape: &Shape, full_range: bool) -> Vec<(&'static CStr, String)> {
     }
     let range = if full_range { "full" } else { "limited" };
     chain.push((c"scale_vaapi", format!("w={}:h={}:format=nv12:out_range={}:out_color_matrix=bt709", place.width, place.height, range)));
-    if place != Rect::sized(shape.canvas.0, shape.canvas.1) {
-        chain.push((c"pad_vaapi", format!("w={}:h={}:x={}:y={}:color=black", shape.canvas.0, shape.canvas.1, place.x, place.y)));
-    }
     chain
 }
 
@@ -224,15 +225,9 @@ mod tests {
     }
 
     #[test]
-    fn test_a_resized_window_is_scaled_and_letterboxed() {
-        let view = View { area: Rect::sized(640, 720), place: Rect::new(320, 0, 640, 720) };
-        let window = Shape { input: (640, 720), view, canvas: (1280, 720) };
-        assert_eq!(
-            names(&window),
-            [
-                "scale_vaapi w=640:h=720:format=nv12:out_range=limited:out_color_matrix=bt709",
-                "pad_vaapi w=1280:h=720:x=320:y=0:color=black"
-            ]
-        );
+    fn test_a_resized_window_is_scaled_on_the_gpu() {
+        let view = View { area: Rect::sized(1000, 720), place: Rect::sized(640, 460) };
+        let window = Shape { input: (1000, 720), view, canvas: (640, 460) };
+        assert_eq!(names(&window), ["scale_vaapi w=640:h=460:format=nv12:out_range=limited:out_color_matrix=bt709"]);
     }
 }
