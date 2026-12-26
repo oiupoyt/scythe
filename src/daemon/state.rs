@@ -98,6 +98,8 @@ impl DaemonState {
             system_level_peak: self.audio_levels.get_system_peak(),
             is_streaming: streaming.is_some(),
             streaming_duration_sec: streaming.unwrap_or(0),
+            is_paused: false,
+            replay_buffered_sec: 0,
         }
     }
 }
