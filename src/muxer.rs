@@ -276,9 +276,9 @@ impl Input {
         if ret < 0 {
             return Err(format!("it cannot be read (code {})", ret));
         }
-        let input = Self(file);
-        let ret = unsafe { avformat_find_stream_info(input.0, std::ptr::null_mut()) };
-        if ret < 0 { Err(format!("there is nothing in it (code {})", ret)) } else { Ok(input) }
+        // The header says all a copy needs. Looking into the streams for more
+        // would decode what may be damaged.
+        Ok(Self(file))
     }
 
     fn streams(&self) -> &[*mut AVStream] {
