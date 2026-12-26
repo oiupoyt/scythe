@@ -245,6 +245,9 @@ impl Shell {
         window.waiting = true;
         view.stale = false;
 
+        if part == Part::Main {
+            overlay.take_events().into_iter().for_each(|event| view.canvas.push(event));
+        }
         let size = Size { pixels, scale: window.scale as f32 };
         let shown = view.canvas.draw(target, size, |ui| match part {
             Part::Main => overlay.main_ui(ui),
@@ -326,7 +329,14 @@ impl CompositorHandler for Shell {
         }
     }
 
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+        if self.part_of(surface) == Some(Part::Main)
+            && let Some(info) = self.outputs.info(output)
+        {
+            // The portal counts in the compositor's units, as points do.
+            self.overlay.set_desktop(info.logical_position.unwrap_or(info.location), 1.0);
+        }
+    }
 
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }
@@ -431,6 +441,7 @@ impl KeyboardHandler for Shell {
         _: u32,
     ) {
         self.main.canvas.set_modifiers(modifiers.ctrl, modifiers.alt, modifiers.shift);
+        self.overlay.set_super(modifiers.logo);
     }
 }
 

@@ -13,6 +13,7 @@ use super::state::{DaemonState, Phase, RESTARTING};
 use super::trim_memory;
 use crate::capture::Frame;
 use crate::capture::audio::{CHANNELS, Chunk, SAMPLE_RATE};
+use crate::capture::target::{Framing, Target};
 use crate::config::{AudioSource, ScytheConfig};
 use crate::ipc::{Command, Reply, ToastIcon};
 use crate::muxer::TimeBases;
@@ -54,8 +55,9 @@ pub(super) struct Inputs {
 #[must_use]
 enum After {
     GoOn,
-    /// Only a new daemon can work with this config.
-    Replace(Box<ScytheConfig>),
+    /// Only a new daemon can work with this config. The reply, if any, is
+    /// given once what was being recorded is written.
+    Replace(Box<ScytheConfig>, Option<Sender<Reply>>),
 }
 
 /// Decides when the next frame is due.
@@ -146,7 +148,8 @@ pub(super) fn answer(to: Option<Sender<Reply>>, reply: Reply) {
 
 /// Whether a change needs a new capture session and encoder.
 fn needs_restart(old: &ScytheConfig, new: &ScytheConfig) -> bool {
-    old.show_cursor != new.show_cursor
+    target_changed(old, new)
+        || old.show_cursor != new.show_cursor
         || old.fps != new.fps
         || old.video_codec != new.video_codec
         || old.color_range != new.color_range
@@ -154,6 +157,22 @@ fn needs_restart(old: &ScytheConfig, new: &ScytheConfig) -> bool {
         || old.audio_codec != new.audio_codec
         || old.sound_tracks().len() != new.sound_tracks().len()
         || old.record_low_power != new.record_low_power
+}
+
+/// Whether something else is to be captured. Settings of a target that is
+/// not chosen change nothing.
+fn target_changed(old: &ScytheConfig, new: &ScytheConfig) -> bool {
+    Target::from_config(old) != Target::from_config(new)
+}
+
+/// What a config captures, for people, before anything is opened.
+fn describe(config: &ScytheConfig) -> String {
+    match Target::from_config(config) {
+        Target::Screen { output } if output.is_empty() => "the screen".to_string(),
+        Target::Screen { output } => output,
+        Target::Window { .. } => "a window".to_string(),
+        Target::Region(region) => format!("Region {}x{}", region.width, region.height),
+    }
 }
 
 fn audio_changed(old: &ScytheConfig, new: &ScytheConfig) -> bool {
@@ -175,8 +194,8 @@ pub(super) struct Recorder {
     host: Box<dyn Host>,
     state: Arc<DaemonState>,
     time_bases: TimeBases,
-    /// The size the encoder was opened for.
-    size: (u32, u32),
+    /// How frames become the picture the encoder was opened for.
+    framing: Framing,
 
     /// Zero on the timeline that video and audio share.
     start: Instant,
@@ -205,13 +224,13 @@ impl Recorder {
         encoders: Box<dyn Encoders>,
         host: Box<dyn Host>,
         state: Arc<DaemonState>,
-        size: (u32, u32),
+        framing: Framing,
         start: Instant,
     ) -> Result<Self, String> {
         let time_bases = encoders.params(&config)?.time_bases();
         let mut recorder = Self {
             time_bases,
-            size,
+            framing,
             start,
             video_clock: VideoPtsClock::new(),
             audio_clocks: config.sound_tracks().iter().map(|_| AudioPtsClock::new(SAMPLE_RATE)).collect(),
@@ -271,8 +290,8 @@ impl Recorder {
                     After::GoOn
                 }
             };
-            if let After::Replace(config) = after {
-                return self.replace_daemon(&config, inputs, Instant::now());
+            if let After::Replace(config, reply) = after {
+                return self.replace_daemon(&config, reply, inputs, Instant::now());
             }
         }
     }
@@ -325,10 +344,13 @@ impl Recorder {
     }
 
     fn frame_arrived(&mut self, frame: Frame, now: Instant) -> After {
+        // A window being resized is fitted into the picture. A screen of
+        // another size had its mode changed, and is captured anew.
         let size = frame_size(&frame);
-        if size != self.size {
-            println!("The screen is {}x{} now, not {}x{}", size.0, size.1, self.size.0, self.size.1);
-            return After::Replace(Box::new(self.config.clone()));
+        if self.framing.view(size).is_none() {
+            let canvas = self.framing.canvas();
+            println!("The screen is {}x{} now, not {}x{}", size.0, size.1, canvas.0, canvas.1);
+            return After::Replace(Box::new(self.config.clone()), None);
         }
         self.screen.latest = Some(frame);
         self.screen.paused = None;
@@ -374,15 +396,17 @@ impl Recorder {
     /// Encodes the latest frame, or repeats it if it was encoded already.
     fn encode(&mut self, now: Instant) {
         let Some(frame) = &self.screen.latest else { return };
+        // Only frames the framing takes get this far.
+        let Some(view) = self.framing.view(frame_size(frame)) else { return };
         let pts = self.video_clock.next(now.duration_since(self.start), self.config.fps);
         self.pacer.encoded(now);
 
         let encoded_before = pixels(frame).zip(self.screen.encoded.as_ref()).is_some_and(|(now, before)| Arc::ptr_eq(now, before));
         let result = if self.screen.fresh && !encoded_before {
-            self.encoders.video(frame, pts)
+            self.encoders.video(frame, &view, pts)
         } else {
             // Fails when the encoder has nothing to repeat yet.
-            self.encoders.video_again(pts).or_else(|_| self.encoders.video(frame, pts))
+            self.encoders.video_again(pts).or_else(|_| self.encoders.video(frame, &view, pts))
         };
         match result {
             Ok(packets) => {
@@ -696,8 +720,7 @@ impl Recorder {
 
     fn apply_config(&mut self, new: ScytheConfig, reply: Option<Sender<Reply>>) -> After {
         if needs_restart(&self.config, &new) {
-            answer(reply, Ok(()));
-            return After::Replace(Box::new(new));
+            return After::Replace(Box::new(new), reply);
         }
         let old = std::mem::replace(&mut self.config, new);
         if crate::hotkey::hotkeys_changed(&old, &self.config) {
@@ -721,11 +744,29 @@ impl Recorder {
         After::GoOn
     }
 
-    fn replace_daemon(&mut self, new: &ScytheConfig, inputs: &Inputs, now: Instant) {
+    fn replace_daemon(&mut self, new: &ScytheConfig, reply: Option<Sender<Reply>>, inputs: &Inputs, now: Instant) {
         // From here on the IPC server turns commands away. The ones that got
         // through before that are answered here.
         self.state.set_phase(Phase::Restarting);
+        let recorded = self.recording.is_some();
+        let replayed = self.replay.is_active();
+        if recorded {
+            // Whoever changed the config hears whether the recording was
+            // written, once it is.
+            self.stop_recording(reply, &inputs.audio, now);
+        } else {
+            answer(reply, Ok(()));
+        }
         self.stop_all(&inputs.audio, now);
+        if target_changed(&self.config, new) {
+            let what = describe(new);
+            println!("Capturing {} from now on", what);
+            if recorded {
+                self.host.notify("RECORDING SAVED", &format!("Now capturing {}", what), ToastIcon::Save);
+            } else if replayed {
+                self.host.notify("REPLAY", &format!("Now capturing {}; the replay starts over", what), ToastIcon::Replay);
+            }
+        }
         for request in inputs.requests.try_iter() {
             answer(request.reply, Err(RESTARTING.to_string()));
         }

@@ -31,6 +31,7 @@ fn default_pause_hotkey() -> String { "Ctrl+Shift+F8".to_string() }
 fn default_mute_mic_hotkey() -> String { "Ctrl+Shift+M".to_string() }
 fn default_mute_sys_hotkey() -> String { "Ctrl+Shift+N".to_string() }
 fn default_screenshot_resolution() -> String { "native".to_string() }
+fn default_capture_target() -> String { "screen".to_string() }
 
 /// Frame rates the encoders are opened at. The config, Settings and the
 /// recorder clock all stay inside this range, so the timestamps the
@@ -174,10 +175,35 @@ pub struct ScytheConfig {
     pub mute_mic_hotkey: String,
     #[serde(default = "default_mute_sys_hotkey")]
     pub mute_sys_hotkey: String,
+    #[serde(default)]
+    pub replay_toggle_hotkey: String,
+    #[serde(default)]
+    pub save_1min_hotkey: String,
+    #[serde(default)]
+    pub save_10min_hotkey: String,
+    #[serde(default)]
+    pub stream_hotkey: String,
+    /// Whether gamepads can open the overlay and save replays.
+    #[serde(default)]
+    pub controller_enabled: bool,
     #[serde(default = "default_screenshot_resolution")]
     pub screenshot_resolution: String,
     #[serde(default)]
     pub use_monospace_font: bool,
+
+    /// "screen", "window" or "region".
+    #[serde(default = "default_capture_target")]
+    pub capture_target: String,
+    /// An output name. Empty for the one in use.
+    #[serde(default)]
+    pub capture_screen: String,
+    /// x, y, width and height in pixels of the desktop.
+    #[serde(default)]
+    pub capture_region: Option<[i32; 4]>,
+    /// The X11 window to capture, as "0x3a00007". Empty for the focused one.
+    /// Wayland lets the user pick in the portal's dialog instead.
+    #[serde(default)]
+    pub capture_window: String,
 }
 
 impl Default for ScytheConfig {
@@ -231,8 +257,17 @@ impl Default for ScytheConfig {
             pause_hotkey: default_pause_hotkey(),
             mute_mic_hotkey: default_mute_mic_hotkey(),
             mute_sys_hotkey: default_mute_sys_hotkey(),
+            replay_toggle_hotkey: String::new(),
+            save_1min_hotkey: String::new(),
+            save_10min_hotkey: String::new(),
+            stream_hotkey: String::new(),
+            controller_enabled: false,
             screenshot_resolution: default_screenshot_resolution(),
             use_monospace_font: false,
+            capture_target: default_capture_target(),
+            capture_screen: String::new(),
+            capture_region: None,
+            capture_window: String::new(),
         }
     }
 }
@@ -724,6 +759,18 @@ mod tests {
         assert_eq!(parsed.mute_sys_hotkey, "Ctrl+Shift+N");
         assert_eq!(parsed.screenshot_resolution, "native");
         assert!(!parsed.use_monospace_font);
+        assert_eq!(parsed.capture_target, "screen");
+        assert_eq!((parsed.capture_screen.as_str(), parsed.capture_region, parsed.capture_window.as_str()), ("", None, ""));
+    }
+
+    /// A config written before there was a choice records the screen.
+    #[test]
+    fn test_an_old_config_captures_the_screen() {
+        let config: ScytheConfig = serde_json::from_str(r#"{"fps": 60}"#).unwrap();
+        assert_eq!(config.capture_target, "screen");
+        assert_eq!(config.capture_region, None);
+        let region: ScytheConfig = serde_json::from_str(r#"{"capture_target": "region", "capture_region": [10, -20, 800, 600]}"#).unwrap();
+        assert_eq!(region.capture_region, Some([10, -20, 800, 600]));
     }
 
     #[test]

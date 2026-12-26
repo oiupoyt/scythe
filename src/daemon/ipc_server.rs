@@ -160,6 +160,7 @@ impl IpcServer {
                 Phase::Restarting => return Err(RESTARTING.to_string()),
                 // It reads its config when it starts, and once more for this.
                 Phase::Starting if command == Command::ReloadConfig => {
+                    rebind_hotkeys();
                     let _ = self.recorder.send(Request::from(command));
                     return Ok(());
                 }
@@ -170,6 +171,7 @@ impl IpcServer {
                 }
                 Phase::Starting => std::thread::sleep(Duration::from_millis(50)),
                 Phase::Failed if command == Command::ReloadConfig => {
+                    rebind_hotkeys();
                     if self.state.settings_help() {
                         self.state.try_again();
                     }
@@ -193,6 +195,15 @@ impl IpcServer {
             Err(RecvTimeoutError::Timeout) => Err("the recorder did not finish in time".to_string()),
             Err(RecvTimeoutError::Disconnected) => Err(stopped()),
         }
+    }
+}
+
+/// Has changed hotkeys bound. The recorder does this for itself, but only once
+/// there is one.
+fn rebind_hotkeys() {
+    #[cfg(target_os = "linux")]
+    if let Ok(config) = ScytheConfig::read() {
+        crate::hotkey_binding::apply(&config);
     }
 }
 

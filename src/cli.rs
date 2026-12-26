@@ -15,7 +15,6 @@ pub enum Request {
     /// Listens for global hotkeys until it is stopped.
     HotkeyLoop,
     Act(HotkeyAction),
-    ToggleStreaming,
     StartRecording,
     StopRecording,
     /// Saves the last seconds of the replay.
@@ -60,11 +59,14 @@ const ENTRIES: &[Entry] = &[
         // 0 is refused in `parse`.
         request: |rest| Request::SaveReplayLast(rest.first().and_then(|seconds| seconds.parse().ok()).unwrap_or(0)),
     },
+    Entry { names: &["--save-1min"], help: Some("Save the last minute of the replay"), request: |_| Request::Act(HotkeyAction::SaveLastMinute) },
+    Entry { names: &["--save-10min"], help: Some("Save the last 10 minutes of the replay"), request: |_| Request::Act(HotkeyAction::SaveLastTenMinutes) },
+    Entry { names: &["--replay"], help: Some("Turn the replay on or off"), request: |_| Request::Act(HotkeyAction::ToggleReplay) },
     Entry { names: &["--record", "record", "--toggle"], help: Some("Start or stop recording"), request: |_| Request::Act(HotkeyAction::ToggleRecord) },
     Entry { names: &["--start"], help: Some("Start recording"), request: |_| Request::StartRecording },
     Entry { names: &["--stop"], help: Some("Stop recording"), request: |_| Request::StopRecording },
     Entry { names: &["--pause"], help: Some("Pause or resume the recording"), request: |_| Request::Act(HotkeyAction::PauseRecord) },
-    Entry { names: &["--stream", "--toggle-stream"], help: Some("Start or stop the livestream"), request: |_| Request::ToggleStreaming },
+    Entry { names: &["--stream", "--toggle-stream"], help: Some("Start or stop the livestream"), request: |_| Request::Act(HotkeyAction::ToggleStream) },
     Entry { names: &["--screenshot", "screenshot"], help: Some("Take a screenshot"), request: |_| Request::Act(HotkeyAction::Screenshot) },
     Entry { names: &["--cursor", "--toggle-cursor"], help: Some("Show or hide the cursor in recordings"), request: |_| Request::Act(HotkeyAction::ToggleCursor) },
     Entry { names: &["--mute-mic"], help: Some("Mute or unmute the microphone"), request: |_| Request::Act(HotkeyAction::MuteMic) },
@@ -75,7 +77,7 @@ const ENTRIES: &[Entry] = &[
     Entry { names: &["--quit", "quit"], help: Some("Stop the recorder"), request: |_| Request::Quit },
     Entry { names: &["daemon", "--daemon", "--mock"], help: Some("Run the recorder in this process"), request: |_| Request::Daemon },
     Entry { names: &["overlay"], help: Some("Keep the overlay loaded, hidden until it is opened"), request: |_| Request::Overlay },
-    Entry { names: &["--hotkeys", "--background"], help: Some("Listen for global hotkeys (X11 and Windows)"), request: |_| Request::HotkeyLoop },
+    Entry { names: &["--hotkeys", "--background"], help: Some("Listen for global hotkeys without the recorder"), request: |_| Request::HotkeyLoop },
     Entry {
         names: &["--toast"],
         help: Some("Show a notification: --toast <title> <text> [icon]"),

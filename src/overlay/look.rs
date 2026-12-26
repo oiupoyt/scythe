@@ -5,6 +5,8 @@ use egui::{Color32, FontId, Vec2};
 pub(super) const TEXT: Color32 = Color32::from_rgb(245, 246, 248);
 /// Notes, units and states that are off.
 pub(super) const TEXT_DIM: Color32 = Color32::from_rgb(168, 174, 183);
+/// Leaves the colours of a picture as they are.
+pub(super) const UNTINTED: Color32 = Color32::WHITE;
 const TEXT_DARK: Color32 = Color32::from_rgb(12, 14, 17);
 
 /// Darkens the desktop.
@@ -25,6 +27,9 @@ pub(super) const OUTLINE: Color32 = Color32::from_rgb(104, 113, 128);
 
 /// Recording, being live, and errors, whatever the accent is.
 pub(super) const RED: Color32 = Color32::from_rgb(235, 60, 66);
+
+/// Sound at a good level.
+pub(super) const LEVEL: Color32 = Color32::from_rgb(34, 197, 94);
 
 /// The accents to choose from: config value, name, colour.
 pub(super) const ACCENTS: [(&str, &str, Color32); 8] = [

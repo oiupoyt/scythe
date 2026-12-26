@@ -8,7 +8,13 @@
 - The pause hotkey (Ctrl+Shift+F8 unless you changed it) and `scythe --pause` really pause now. They used to be a second way to start and stop recording.
 - Stopping a recording takes no time however long it is. (With FFmpeg 8.1 or later. The AppImage has an older one and still has to go over the file once.)
 
+- `--pause` pauses and resumes the recording. It used to start and stop one, like `--record`.
+- On Hyprland, a key your own config uses for something else is left alone and reported. Scythe used to take it over.
+
 ### Added
+- Hotkeys on KDE, GNOME 48 and later, Sway and X11, whenever the recorder runs. KDE and GNOME ask you once. Elsewhere on Wayland they work over X11 programs, as most games are. See `docs/hotkeys.md`.
+- Hotkeys and commands to turn the replay on or off (`--replay`), and to save the last minute (`--save-1min`) or 10 minutes (`--save-10min`). The livestream can have a hotkey too.
+- Controllers: hold Home to open the overlay, or press it with the D-pad to save the replay, take a screenshot or record. Off by default; set `controller_enabled` to true.
 - `scythe --version`, and a help text that lists every command.
 - Recordings can be paused and resumed. The file has no gap, and replay and livestream go on meanwhile.
 - `scythe --save-last <seconds>` saves only the end of the replay.
@@ -21,7 +27,6 @@
 - A livestream whose connection breaks says so. It used to end without a word.
 - Sound that was not ready when Scythe started at login stayed off.
 - Replays saved after a recording had their sound seconds early.
-- On Hyprland 0.57 the overlay and notifications were never floated, pinned or placed, because Hyprland refused their window rules. The rules also come back after a config reload.
 - Changing a hotkey could leave the old one bound, or the new one unbound.
 - Kick was saved as a custom service and Custom RTMP as Twitch.
 - The Livestream tab cut the recording bitrate to 25 Mbps.

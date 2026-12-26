@@ -201,6 +201,8 @@ struct Atoms {
     notification: xlib::Atom,
     resources: xlib::Atom,
     compositor: xlib::Atom,
+    supporting_wm: xlib::Atom,
+    client_state: xlib::Atom,
 }
 
 /// The connection, and the libraries, all loaded at run time.
@@ -295,6 +297,8 @@ impl X {
                 "_NET_WM_WINDOW_TYPE_NOTIFICATION".to_string(),
                 "RESOURCE_MANAGER".to_string(),
                 format!("_NET_WM_CM_S{}", screen),
+                "_NET_SUPPORTING_WM_CHECK".to_string(),
+                "WM_STATE".to_string(),
             ];
             let names: Vec<CString> = names.into_iter().map(|name| CString::new(name).unwrap_or_default()).collect();
             let mut pointers: Vec<*mut c_char> = names.iter().map(|name| name.as_ptr().cast_mut()).collect();
@@ -319,6 +323,8 @@ impl X {
                 notification: found[14],
                 resources: found[15],
                 compositor: found[16],
+                supporting_wm: found[17],
+                client_state: found[18],
             };
             let input_method = open_input_method(&xlib, display);
             Ok(Self { xlib, randr, fixes, themes, input, shared, display, root, screen, atoms, xwayland, input_method })
@@ -391,6 +397,45 @@ impl X {
                 .collect();
             (input.XIFreeDeviceInfo)(list);
             devices
+        }
+    }
+
+    /// The first 32 bit value of a window property, of any type.
+    unsafe fn property(&self, window: xlib::Window, property: xlib::Atom) -> Option<c_ulong> {
+        let (mut kind, mut format, mut count, mut after) = (0, 0, 0, 0);
+        let mut data: *mut u8 = null_mut();
+        unsafe {
+            let status = (self.xlib.XGetWindowProperty)(
+                self.display,
+                window,
+                property,
+                0,
+                1,
+                xlib::False,
+                xlib::AnyPropertyType as xlib::Atom,
+                &mut kind,
+                &mut format,
+                &mut count,
+                &mut after,
+                &mut data,
+            );
+            if status != 0 || data.is_null() {
+                return None;
+            }
+            let value = (kind != 0 && format == 32 && count > 0).then(|| *(data as *const c_long) as c_ulong);
+            (self.xlib.XFree)(data.cast());
+            value
+        }
+    }
+
+    /// Whether an X11 client window has the focus, which XWayland needs to
+    /// grab.
+    unsafe fn x11_focused(&self) -> bool {
+        unsafe {
+            let window_manager = self.property(self.root, self.atoms.supporting_wm).is_some_and(|check| check != 0);
+            let active = self.property(self.root, self.atoms.active_window).unwrap_or(0);
+            let active_is_client = active > 1 && self.property(active, self.atoms.client_state).is_some();
+            x11_focused(window_manager, active_is_client, self.focus())
         }
     }
 
@@ -1053,6 +1098,7 @@ impl Shell {
     fn modifiers(&mut self, state: c_uint) {
         let held = |mask: c_uint| state & mask != 0;
         self.main.canvas.set_modifiers(held(xlib::ControlMask), held(xlib::Mod1Mask), held(xlib::ShiftMask));
+        self.overlay.set_super(held(xlib::Mod4Mask));
     }
 
     fn pointer_at(&mut self, x: f64, y: f64) {
@@ -1206,7 +1252,7 @@ impl Shell {
         let Some(monitor) = pick_monitor(&monitors, (pointer_x, pointer_y)) else { return };
         let frame = self.monitors.iter().find(|(found, _)| *found == monitor).map_or(frame_time(0), |(_, frame)| *frame);
         let scale = xft_scale(&unsafe { x.resources() });
-        let mode = mode_for(part, x.xwayland, unsafe { x.focus() });
+        let mode = mode_for(part, x.xwayland, unsafe { x.x11_focused() });
         let place = match part {
             Part::Main => Place::from(monitor),
             Part::Toast => toast_place(monitor, scale),
@@ -1421,6 +1467,10 @@ impl Shell {
         view.stale = false;
 
         let size = Size { pixels: [place.width, place.height], scale: *scale };
+        if part == Part::Main {
+            overlay.set_desktop((place.x, place.y), *scale);
+            overlay.take_events().into_iter().for_each(|event| view.canvas.push(event));
+        }
         let shown = view.canvas.draw(target, size, |ui| {
             if let Some(backdrop) = backdrop.as_mut() {
                 backdrop.paint(ui);
@@ -1591,12 +1641,21 @@ fn press(button: u32) -> Option<Press> {
     }
 }
 
-/// `focus` is the X input focus: 0 for none, 1 for PointerRoot.
-fn mode_for(part: Part, xwayland: bool, focus: c_ulong) -> Mode {
+/// `x11_focused`: an X11 client window has the focus, see `x11_focused`.
+fn mode_for(part: Part, xwayland: bool, x11_focused: bool) -> Mode {
     match part {
-        Part::Main if xwayland && focus <= 1 => Mode::Fullscreen,
+        Part::Main if xwayland && !x11_focused => Mode::Fullscreen,
         _ => Mode::Over,
     }
+}
+
+/// Whether an X11 client window has the focus. With a window manager, that
+/// is its active window, when the window manager manages it (it has
+/// WM_STATE): KWin and Mutter put the input focus, and at times the active
+/// window, on a window of their own while a Wayland window is focused.
+/// Without one, the input focus, 0 for none and 1 for PointerRoot.
+fn x11_focused(window_manager: bool, active_is_client: bool, focus: c_ulong) -> bool {
+    if window_manager { active_is_client } else { focus > 1 }
 }
 
 /// `statuses` are the latest answers for the keyboard and the pointer, 0
@@ -1803,12 +1862,25 @@ mod tests {
 
     #[test]
     fn test_xwayland_without_an_x11_window_focused_takes_a_fullscreen_window() {
-        let x11_window = 0x0400_0007;
-        assert_eq!(mode_for(Part::Main, true, 0), Mode::Fullscreen);
-        assert_eq!(mode_for(Part::Main, true, 1), Mode::Fullscreen, "PointerRoot is no window either");
-        assert_eq!(mode_for(Part::Main, true, x11_window), Mode::Over, "XWayland grabs while an X11 window has the focus");
-        assert_eq!(mode_for(Part::Main, false, 0), Mode::Over, "a real X server always grabs");
-        assert_eq!(mode_for(Part::Toast, true, 0), Mode::Over, "a notification never takes the focus");
+        assert_eq!(mode_for(Part::Main, true, false), Mode::Fullscreen);
+        assert_eq!(mode_for(Part::Main, true, true), Mode::Over, "XWayland grabs while an X11 window has the focus");
+        assert_eq!(mode_for(Part::Main, false, false), Mode::Over, "a real X server always grabs");
+        assert_eq!(mode_for(Part::Toast, true, false), Mode::Over, "a notification never takes the focus");
+    }
+
+    #[test]
+    fn test_the_window_managers_own_window_is_no_x11_focus() {
+        // Seen on KWin's own Xwayland: with nothing focused the input focus is
+        // KWin's window 0x200000, and after a window closes so is
+        // _NET_ACTIVE_WINDOW. Neither carries WM_STATE.
+        let kwin = 0x20_0000;
+        assert!(!x11_focused(true, false, kwin), "the window manager's own window");
+        assert!(x11_focused(true, true, 0x40_0001), "a managed X11 client is active");
+        assert!(!x11_focused(true, false, 0), "a Wayland window is active");
+        // A bare X server without a window manager.
+        assert!(x11_focused(false, false, 0x40_0001));
+        assert!(!x11_focused(false, false, 1), "PointerRoot");
+        assert!(!x11_focused(false, false, 0), "nothing");
     }
 
     #[test]

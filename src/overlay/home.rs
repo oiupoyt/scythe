@@ -5,6 +5,7 @@ use super::controls::*;
 use super::look::*;
 use super::{Ask, Overlay, Page};
 use crate::ipc::Command;
+use crate::updater::UpdateStatus;
 use egui::{Align2, Color32, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,13 +57,21 @@ impl Overlay {
             Tile::Replay => {
                 Face { title: "Instant Replay", state: "Off".into(), active: None, action: "Turn on", does: Ask::SetReplay(true), also: None }
             }
+            Tile::Record if status.is_paused => Face {
+                title: "Record",
+                state: format!("Paused {}", clock(status.recording_duration_sec)),
+                active: Some(RED),
+                action: "Stop",
+                does: tell(Command::StopRecording),
+                also: Some(("Resume", tell(Command::ResumeRecording))),
+            },
             Tile::Record if status.is_recording => Face {
                 title: "Record",
                 state: format!("Recording {}", clock(status.recording_duration_sec)),
                 active: Some(RED),
                 action: "Stop",
                 does: tell(Command::StopRecording),
-                also: None,
+                also: Some(("Pause", tell(Command::PauseRecording))),
             },
             Tile::Record => {
                 Face { title: "Record", state: "Not recording".into(), active: None, action: "Start", does: tell(Command::StartRecording), also: None }
@@ -120,17 +129,21 @@ impl Overlay {
             }
         }
 
+        let update = match &self.update {
+            UpdateStatus::Available(info) if !self.config.do_not_ask_updates => Some(format!("Scythe {} is available.", info.version)),
+            _ => None,
+        };
+        let below = pos2(left, top + tile.y + look.px(12.0));
+        let width = tiles_width + gap + side.x;
         if let Some(problem) = self.problem() {
-            let strip = Rect::from_min_size(pos2(left, top + tile.y + look.px(12.0)), vec2(tiles_width, look.px(56.0)));
-            ui.painter().rect_filled(strip, 0.0, TILE_ACTIVE);
-            ui.painter().rect_filled(strip.with_max_x(strip.left() + look.px(4.0)), 0.0, RED);
-            let at = pos2(strip.left() + look.px(20.0), strip.center().y);
-            ui.painter().text(at, Align2::LEFT_CENTER, problem, look.body(), TEXT);
-            let size = vec2(look.px(160.0), look.px(36.0));
-            let place = Rect::from_min_size(pos2(strip.right() - size.x - look.px(10.0), strip.center().y - size.y * 0.5), size);
-            if !self.online && button_at(ui, look, place, "Start recorder", None) {
+            let start = (!self.online).then_some("Start recorder");
+            if strip(ui, look, below, width, RED, &problem, start) {
                 self.ask(Ask::StartRecorder);
             }
+        } else if let Some(update) = update
+            && strip(ui, look, below, width, look.accent, &update, Some("See update"))
+        {
+            self.ask(Ask::Open(Page::Scythe));
         }
     }
 
@@ -180,4 +193,16 @@ impl Overlay {
             self.ask(face.does);
         }
     }
+}
+
+/// A line below the tiles with something to know, and maybe to do about it.
+fn strip(ui: &Ui, look: Look, at: egui::Pos2, width: f32, colour: Color32, text: &str, action: Option<&str>) -> bool {
+    let strip = Rect::from_min_size(at, vec2(width, look.px(56.0)));
+    ui.painter().rect_filled(strip, 0.0, TILE_ACTIVE);
+    ui.painter().rect_filled(strip.with_max_x(strip.left() + look.px(4.0)), 0.0, colour);
+    ui.painter().text(pos2(strip.left() + look.px(20.0), strip.center().y), Align2::LEFT_CENTER, text, look.body(), TEXT);
+    let Some(action) = action else { return false };
+    let size = vec2(look.px(160.0), look.px(36.0));
+    let place = Rect::from_min_size(pos2(strip.right() - size.x - look.px(10.0), strip.center().y - size.y * 0.5), size);
+    button_at(ui, look, place, action, None)
 }
