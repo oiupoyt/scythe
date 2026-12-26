@@ -21,6 +21,8 @@ pub(super) enum Job {
     Save(ConfigPatch),
     Screenshot(Box<ScytheConfig>),
     StartRecorder,
+    /// Listens to controllers, or stops.
+    Controller(bool),
     OpenFolder(PathBuf),
     /// Lists what sound can be recorded.
     ListSound,
@@ -47,6 +49,8 @@ pub(crate) enum Event {
     Done { title: &'static str, result: Result<String, String>, icon: ToastIcon },
     /// The settings as they are in the file now.
     Config(Box<ScytheConfig>),
+    /// A controller asks for what this key does.
+    Step(egui::Key),
     Sound(Recordable),
     Targets { screens: Vec<Monitor>, windows: Vec<WindowInfo> },
     Clips(Vec<Clip>),
@@ -87,6 +91,8 @@ pub(super) struct System {
     /// the change it is about. Nothing slow may go here.
     saves: Sender<ConfigPatch>,
     watched: Watched,
+    #[cfg(target_os = "linux")]
+    controllers: Option<crate::controller::Controllers>,
 }
 
 impl System {
@@ -99,7 +105,13 @@ impl System {
         let watched = Watched::default();
         let (report, watching) = (events.clone(), watched.clone());
         std::thread::spawn(move || feed(&watching, || ipc::query_status().ok(), |status| report(Event::Status(status.map(Box::new)))));
-        Self { events, saves, watched }
+        Self {
+            events,
+            saves,
+            watched,
+            #[cfg(target_os = "linux")]
+            controllers: None,
+        }
     }
 }
 
@@ -125,6 +137,16 @@ impl Work for System {
                 });
             }
             Job::StartRecorder => crate::platform::spawn_detached(crate::platform::self_command().arg("daemon")),
+            #[cfg(target_os = "linux")]
+            Job::Controller(on) => {
+                self.controllers = None;
+                if on {
+                    // Why not, if not, is in the recorder's status.
+                    self.controllers = crate::controller::navigate(move |step| events(Event::Step(key_for(step)))).ok();
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            Job::Controller(_) => {}
             Job::OpenFolder(folder) => {
                 let _ = std::fs::create_dir_all(&folder);
                 crate::platform::spawn_detached(std::process::Command::new("xdg-open").arg(folder));
@@ -183,6 +205,20 @@ impl Work for System {
     fn watch(&mut self, watch: Watch) {
         *self.watched.0.lock().unwrap_or_else(PoisonError::into_inner) = watch;
         self.watched.1.notify_all();
+    }
+}
+
+/// The key that does what a controller asks for.
+#[cfg(target_os = "linux")]
+fn key_for(step: crate::controller::Navigation) -> egui::Key {
+    use crate::controller::Navigation;
+    match step {
+        Navigation::Up => egui::Key::ArrowUp,
+        Navigation::Down => egui::Key::ArrowDown,
+        Navigation::Left => egui::Key::ArrowLeft,
+        Navigation::Right => egui::Key::ArrowRight,
+        Navigation::Confirm => egui::Key::Enter,
+        Navigation::Back => egui::Key::Escape,
     }
 }
 

@@ -181,6 +181,55 @@ fn test_choosing_a_hotkey_takes_every_key() {
     assert_eq!(bench.state().draft.menu_hotkey, "Alt+G");
 }
 
+/// What a controller does arrives as keys, without a window.
+fn step(bench: &mut Bench, key: egui::Key) {
+    bench.state_mut().wake(Wake::Event(Event::Step(key)));
+    for event in bench.state_mut().take_events() {
+        bench.input_mut().events.push(event);
+    }
+    bench.run_steps(3);
+}
+
+#[test]
+fn test_a_controller_reaches_and_presses_the_buttons() {
+    let jobs = Jobs::default();
+    let work = jobs.clone();
+    let mut bench = bench(FULL_HD, |overlay| overlay.work = Some(Box::new(work)));
+    let focused = |bench: &Bench| bench.ctx.memory(|memory| memory.focused());
+    step(&mut bench, egui::Key::ArrowDown);
+    assert!(focused(&bench).is_some(), "the first step does not show where one is");
+    bench.get_by_label("Start").focus();
+    bench.run_steps(2);
+    let start = focused(&bench);
+    step(&mut bench, egui::Key::ArrowRight);
+    assert_ne!(focused(&bench), start, "the arrows do not move");
+    step(&mut bench, egui::Key::ArrowLeft);
+    assert_eq!(focused(&bench), start, "left is not the way back from right");
+    step(&mut bench, egui::Key::Enter);
+    assert!(matches!(jobs.0.take().as_slice(), [Job::Tell { command: Command::StartRecording, .. }]));
+    step(&mut bench, egui::Key::Escape);
+    assert!(!bench.state().open, "Back did not close it");
+}
+
+/// While X11 windows have the keyboard, only the overlay sees its hotkey.
+#[test]
+fn test_the_menu_key_closes_however_it_is_written() {
+    for (hotkey, super_held) in [("Alt+Z", false), ("Win+Z", true), ("super+z", true)] {
+        let mut bench = bench(FULL_HD, |overlay| {
+            overlay.config.menu_hotkey = hotkey.into();
+            overlay.super_held = super_held;
+        });
+        bench.key_press(egui::Key::Z);
+        bench.run_steps(2);
+        assert_eq!(bench.state().open, !super_held, "Z without Alt, for {}", hotkey);
+        if !super_held {
+            bench.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Z);
+            bench.run_steps(2);
+            assert!(!bench.state().open, "{}", hotkey);
+        }
+    }
+}
+
 #[test]
 fn test_a_paused_recording_can_go_on() {
     let jobs = Jobs::default();
@@ -291,6 +340,7 @@ fn test_every_page_fits() {
         (Page::Video, "Low-power encoding"),
         (Page::Audio, "Microphone"),
         (Page::Files, "Show the cursor"),
+        (Page::Hotkeys, "Reset"),
         (Page::Scythe, "Reset to defaults"),
     ];
     for size in [FULL_HD, Vec2::new(1280.0, 720.0), Vec2::new(2560.0, 1080.0), Vec2::new(3840.0, 2160.0)] {
@@ -358,6 +408,11 @@ fn render_the_overlay() {
     shoot("13-hotkeys", FULL_HD, &|overlay| {
         overlay.page = Some(Page::Hotkeys);
         overlay.listening = Some(HotkeyAction::SaveReplay);
+        overlay.status.hotkey_problems = vec![crate::ipc::HotkeyProblem {
+            action: HotkeyAction::Screenshot.label().into(),
+            hotkey: "Ctrl+Shift+S".into(),
+            reason: "Another program has it".into(),
+        }];
     });
     shoot("14-scythe", FULL_HD, &on(Page::Scythe));
     shoot("16-clips", FULL_HD, &|overlay| {

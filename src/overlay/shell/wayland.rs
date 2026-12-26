@@ -245,6 +245,9 @@ impl Shell {
         window.waiting = true;
         view.stale = false;
 
+        if part == Part::Main {
+            overlay.take_events().into_iter().for_each(|event| view.canvas.push(event));
+        }
         let size = Size { pixels, scale: window.scale as f32 };
         let shown = view.canvas.draw(target, size, |ui| match part {
             Part::Main => overlay.main_ui(ui),
@@ -438,6 +441,7 @@ impl KeyboardHandler for Shell {
         _: u32,
     ) {
         self.main.canvas.set_modifiers(modifiers.ctrl, modifiers.alt, modifiers.shift);
+        self.overlay.set_super(modifiers.logo);
     }
 }
 

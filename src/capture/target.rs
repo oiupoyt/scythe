@@ -152,6 +152,10 @@ pub enum Framing {
     /// Frames of one size, of which `area` is encoded at its own size. A
     /// frame of another size means the screen's mode changed.
     Fixed { frame: (u32, u32), area: Rect, canvas: (u32, u32) },
+    /// A region of the desktop, found anew in every frame: the screen it is
+    /// cut from can move, as when a lost screencast comes back on another
+    /// monitor. A region of another size is fitted into the canvas.
+    Region { region: Rect, screen: Shared<Rect>, canvas: (u32, u32) },
     /// Frames of any size, each fitted into the canvas.
     Fit { canvas: (u32, u32) },
 }
@@ -163,15 +167,20 @@ impl Framing {
             return Framing::Fit { canvas: encodable(window_canvas(first, capturing.screen)) };
         }
         let whole = Rect::sized(first.0, first.1);
-        let area = capturing.crop.and_then(|crop| region_in_frame(&crop.region, &crop.screen, first)).unwrap_or(whole).even();
+        if let Some(crop) = capturing.crop
+            && let Some(area) = region_in_frame(&crop.region, &crop.screen, first)
+        {
+            let screen = capturing.screen_now.clone().unwrap_or_else(|| Shared::new(crop.screen));
+            return Framing::Region { region: crop.region, screen, canvas: encodable((area.width, area.height)) };
+        }
+        let area = whole.even();
         Framing::Fixed { frame: first, area, canvas: encodable((area.width, area.height)) }
     }
 
     /// The size of the encoded picture.
     pub fn canvas(&self) -> (u32, u32) {
         match self {
-            Framing::Fixed { canvas, .. } => *canvas,
-            Framing::Fit { canvas } => *canvas,
+            Framing::Fixed { canvas, .. } | Framing::Region { canvas, .. } | Framing::Fit { canvas } => *canvas,
         }
     }
 
@@ -182,6 +191,9 @@ impl Framing {
             Framing::Fixed { frame: expected, area, canvas } => {
                 (frame == *expected).then(|| View { area: *area, place: fit((area.width, area.height), *canvas) })
             }
+            // Not on the screen any more: only a new capture can say what to show.
+            Framing::Region { region, screen, canvas } => region_in_frame(region, &screen.get(), frame)
+                .map(|area| View { area, place: fit((area.width, area.height), *canvas) }),
             Framing::Fit { canvas } => {
                 (frame.0 > 0 && frame.1 > 0).then(|| View { area: Rect::sized(frame.0, frame.1), place: fit(frame, *canvas) })
             }
@@ -202,7 +214,37 @@ pub struct Capturing {
     /// The size of the screen a resizing source is on, where known. It
     /// decides the canvas together with the first frame.
     pub screen: Option<(u32, u32)>,
+    /// Where the screen of a crop lies now. The source moves it when it
+    /// shares another screen than at the start.
+    pub screen_now: Option<Shared<Rect>>,
 }
+
+/// A value the source keeps up to date and the daemon reads.
+#[derive(Debug, Clone, Default)]
+pub struct Shared<T>(Arc<Mutex<T>>);
+
+impl<T: Clone> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(Mutex::new(value)))
+    }
+
+    pub fn set(&self, value: T) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+    }
+
+    pub fn get(&self) -> T {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
+/// The same cell, not the same value.
+impl<T> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> Eq for Shared<T> {}
 
 /// A region of the desktop, and where the captured screen lies on it, in
 /// the same units. Frames may have more pixels than these units on a scaled
@@ -437,6 +479,42 @@ mod tests {
         let framing = Framing::new((1920, 1080), &tiny);
         assert_eq!(framing.canvas(), (160, 160));
         assert_eq!(framing.view((1920, 1080)), Some(View { area: Rect::new(10, 10, 80, 80), place: Rect::sized(160, 160) }));
+    }
+
+    /// A screencast that came back on another monitor went on cutting the
+    /// region where it was on the old one.
+    #[test]
+    fn test_a_region_follows_its_screen_when_the_screen_moves() {
+        let screen = Shared::new(Rect::new(1920, 0, 1920, 1080));
+        let region = Rect::new(2020, 100, 400, 300);
+        let capturing = Capturing {
+            crop: Some(Crop { region, screen: screen.get() }),
+            screen_now: Some(screen.clone()),
+            ..Capturing::default()
+        };
+        let framing = Framing::new((1920, 1080), &capturing);
+        assert_eq!(framing.view((1920, 1080)).unwrap().area, Rect::new(100, 100, 400, 300));
+        // The same region, now on a larger screen further left.
+        screen.set(Rect::new(1820, 0, 2560, 1440));
+        let moved = framing.view((2560, 1440)).expect("a screen of another size ended the capture");
+        assert_eq!(moved.area, Rect::new(200, 100, 400, 300));
+        assert_eq!(moved.place, Rect::sized(400, 300));
+        // A screen the region is not on: capture has to start over.
+        screen.set(Rect::sized(1920, 1080));
+        assert_eq!(framing.view((1920, 1080)), None);
+    }
+
+    /// Part of the region on the new screen: what there is, kept in shape.
+    #[test]
+    fn test_a_region_cut_by_the_new_screen_is_fitted_into_the_canvas() {
+        let screen = Shared::new(Rect::sized(1920, 1080));
+        let region = Rect::new(1520, 100, 400, 300);
+        let capturing = Capturing { crop: Some(Crop { region, screen: screen.get() }), screen_now: Some(screen.clone()), ..Capturing::default() };
+        let framing = Framing::new((1920, 1080), &capturing);
+        screen.set(Rect::sized(1720, 1080));
+        let view = framing.view((1720, 1080)).unwrap();
+        assert_eq!(view.area, Rect::new(1520, 100, 200, 300));
+        assert_eq!(view.place, Rect::new(100, 0, 200, 300));
     }
 
     #[test]

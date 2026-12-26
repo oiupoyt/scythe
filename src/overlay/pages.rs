@@ -7,7 +7,7 @@ use super::region::Picking;
 use super::look::*;
 use super::{Ask, Overlay};
 use crate::config::{AudioSource, AudioTrack, ScytheConfig};
-use crate::hotkey::{HotkeyAction, reset_hotkeys};
+use crate::hotkey::{Combo, HotkeyAction, modifier, reset_hotkeys};
 use crate::ipc::Command;
 use crate::updater::UpdateStatus;
 use egui::{Align2, Rect, Ui, pos2, vec2};
@@ -103,6 +103,8 @@ pub(super) enum Chosen {
     Cancel,
     /// A key that is typed with cannot be a hotkey alone.
     NeedsModifier,
+    /// Not a key hotkeys can have.
+    Unusable,
 }
 
 pub(super) fn choose_keys(key: egui::Key, held: egui::Modifiers) -> Chosen {
@@ -113,21 +115,46 @@ pub(super) fn choose_keys(key: egui::Key, held: egui::Modifiers) -> Chosen {
         Key::Backspace if plain => return Chosen::Nothing,
         _ => {}
     }
-    let name = format!("{:?}", key);
-    let name = match key {
-        Key::Enter => "Return",
-        Key::Backspace => "BackSpace",
-        Key::PageUp => "Page_Up",
-        Key::PageDown => "Page_Down",
-        _ => name.strip_prefix("Num").or(name.strip_prefix("Arrow")).unwrap_or(&name),
-    };
+    let name = key_name(key);
+    // The desktop would not know what to listen for.
+    if Combo::parse(&name).ok().and_then(|combo| combo.keysym).is_none() {
+        return Chosen::Unusable;
+    }
     let is_function = name.len() > 1 && name.starts_with('F') && name[1..].chars().all(|c| c.is_ascii_digit());
     if plain && !is_function {
         return Chosen::NeedsModifier;
     }
     let modifiers = [(held.ctrl, "Ctrl"), (held.alt, "Alt"), (held.shift, "Shift")];
-    let parts = modifiers.iter().filter(|(held, _)| *held).map(|(_, name)| *name).chain([name]);
+    let parts = modifiers.iter().filter(|(held, _)| *held).map(|(_, name)| *name).chain([name.as_str()]);
     Chosen::Keys(parts.collect::<Vec<_>>().join("+"))
+}
+
+/// A key as hotkeys are written in the config.
+fn key_name(key: egui::Key) -> String {
+    use egui::Key;
+    let name = format!("{:?}", key);
+    match key {
+        Key::Enter => "Return",
+        Key::Backspace => "BackSpace",
+        Key::PageUp => "Page_Up",
+        Key::PageDown => "Page_Down",
+        _ => name.strip_prefix("Num").or(name.strip_prefix("Arrow")).unwrap_or(&name),
+    }
+    .to_string()
+}
+
+/// Whether a hotkey has just been pressed. `super_held` is not among the
+/// modifiers egui knows.
+pub(super) fn pressed(input: &egui::InputState, hotkey: &str, super_held: bool) -> bool {
+    let Ok(wanted) = Combo::parse(hotkey) else { return false };
+    let held = input.modifiers;
+    let held = [(held.ctrl, modifier::CTRL), (held.alt, modifier::ALT), (held.shift, modifier::SHIFT), (super_held, modifier::SUPER)];
+    let held: u16 = held.iter().filter(|(held, _)| *held).map(|(_, bit)| bit).sum();
+    held == wanted.modifiers
+        && input.events.iter().any(|event| match event {
+            egui::Event::Key { key, pressed: true, .. } => Combo::parse(&key_name(*key)).is_ok_and(|combo| combo.key == wanted.key),
+            _ => false,
+        })
 }
 
 impl Overlay {
@@ -157,7 +184,7 @@ impl Overlay {
         ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
             egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let mut rows = Rows { ui, look };
+                let mut rows = Rows { ui, look, height: 66.0 };
                 match page {
                     Page::Replay => self.replay_page(&mut rows),
                     Page::Record => self.record_page(&mut rows),
@@ -349,15 +376,18 @@ impl Overlay {
 
     fn hotkeys_page(&mut self, rows: &mut Rows) {
         rows.heading("Press one to change it");
+        rows.height = 52.0;
         for action in HotkeyAction::ALL {
             let listening = self.listening == Some(action);
             let note = match (listening, self.needs_modifier) {
-                (true, true) => "Hold Ctrl, Alt or Shift as well",
+                (true, true) => "Hold Ctrl, Alt or Shift, and press a common key",
                 (true, false) => "Escape cancels, Backspace leaves it empty",
-                (false, _) => "",
+                // Why it does not work, if it does not.
+                (false, _) => self.status.hotkey_problems.iter().find(|problem| problem.action == action.label()).map_or("", |problem| &problem.reason),
             };
+            let note = note.to_string();
             let keys = action.hotkey(&mut self.draft).clone();
-            if rows.keys(action.label(), note, &keys, listening) {
+            if rows.keys(action.label(), &note, &keys, listening) {
                 self.listening = (!listening).then_some(action);
                 self.needs_modifier = false;
             }
@@ -385,7 +415,7 @@ impl Overlay {
             Chosen::Keys(keys) => *action.hotkey(&mut self.draft) = keys,
             Chosen::Nothing => action.hotkey(&mut self.draft).clear(),
             Chosen::Cancel => {}
-            Chosen::NeedsModifier => {
+            Chosen::NeedsModifier | Chosen::Unusable => {
                 self.needs_modifier = true;
                 return true;
             }
@@ -398,6 +428,9 @@ impl Overlay {
         rows.heading("Look");
         let name = ACCENTS.iter().find(|(id, _, _)| self.draft.accent_color.eq_ignore_ascii_case(id)).map_or("", |(_, name, _)| name);
         rows.swatches("Accent color", name, &mut self.draft.accent_color, &ACCENTS);
+        rows.heading("Controller");
+        let problem = self.status.controller_problem.clone().unwrap_or("Hold the home button to open the overlay".into());
+        rows.switch("Use a controller", &problem, &mut self.draft.controller_enabled);
         rows.heading("Updates");
         rows.switch("Look for updates by itself", "", &mut self.draft.auto_check_updates);
         let version = format!("Version {}", crate::updater::CURRENT_VERSION);
@@ -465,6 +498,13 @@ mod tests {
         for key in [Key::F, Key::Num1, Key::Space, Key::Enter] {
             assert_eq!(choose_keys(key, Modifiers::NONE), Chosen::NeedsModifier, "{:?}", key);
         }
+        // Whatever can be chosen, the desktop has to understand.
+        for key in Key::ALL {
+            if let Chosen::Keys(keys) = choose_keys(*key, Modifiers::ALT) {
+                assert!(Combo::parse(&keys).is_ok_and(|combo| combo.keysym.is_some()), "{}", keys);
+            }
+        }
+        assert_eq!(choose_keys(Key::BrowserBack, Modifiers::ALT), Chosen::Unusable);
         assert_eq!(choose_keys(Key::Escape, ctrl_shift), Chosen::Cancel);
         assert_eq!(choose_keys(Key::Backspace, Modifiers::NONE), Chosen::Nothing);
     }
