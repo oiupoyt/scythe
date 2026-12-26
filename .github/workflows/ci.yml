@@ -46,7 +46,8 @@ jobs:
             libswresample-dev libswscale-dev libavfilter-dev libavdevice-dev \
             libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev \
             libasound2-dev \
-            mesa-vulkan-drivers libvulkan1
+            mesa-vulkan-drivers libvulkan1 \
+            ffmpeg
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -99,6 +100,9 @@ jobs:
           ./target/release/scythe --help | head -3
           test -x target/release/scythe
           ls -la target/release/scythe
+
+      - name: Record, replay and stop without a GPU
+        run: bash tests/e2e_mock.sh target/release/scythe
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
