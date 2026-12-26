@@ -28,10 +28,13 @@ const SCREEN: (u32, u32) = (1920, 1080);
 const WINDOW_SIZES: [(u32, u32); 2] = [(1280, 720), (901, 701)];
 const FRAMES_PER_SIZE: u64 = 120;
 
+/// Pictures of one size, drawn once.
+type Pictures = Vec<Arc<Vec<u8>>>;
+
 pub struct MockCapture {
     frame_count: u64,
     /// Frames of each size it goes through.
-    sizes: Vec<((u32, u32), Vec<Arc<Vec<u8>>>)>,
+    sizes: Vec<((u32, u32), Pictures)>,
     capturing: Capturing,
 }
 
