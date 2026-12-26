@@ -30,6 +30,13 @@ const RESUME_FRAME_WAIT: Duration = Duration::from_millis(300);
 /// Two saves closer together than this are one key press.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 
+/// How often to look after everything that is not a frame.
+const CHECK: Duration = Duration::from_millis(50);
+
+/// Frames that are made up for after a delay. As many as `VideoPtsClock`
+/// numbers without a jump.
+const MAX_CATCH_UP: u32 = 4;
+
 /// How often freed memory is handed back while nothing is going on.
 const IDLE_TRIM: Duration = Duration::from_secs(5);
 
@@ -79,16 +86,17 @@ impl Pacer {
         now + self.interval / 8 >= self.next
     }
 
-    /// Whether the last frame has to be repeated because no new one came.
-    fn due_for_repeat(&self, now: Instant) -> bool {
-        self.last.is_none_or(|last| now.duration_since(last) >= self.interval - self.interval / 8)
+    /// When the last frame has to be repeated if no new one comes: a frame
+    /// late, so that a new one gets its chance.
+    fn repeat_at(&self) -> Instant {
+        if self.last.is_none() { self.next } else { self.next + self.interval }
     }
 
     fn encoded(&mut self, now: Instant) {
         self.last = Some(now);
         self.next += self.interval;
-        if self.next <= now {
-            // Fell behind: go on from here instead of catching up.
+        if now.saturating_duration_since(self.next) > self.interval * MAX_CATCH_UP {
+            // Too far behind: go on from here. The timestamps jump then.
             self.next = now + self.interval;
         }
     }
@@ -364,7 +372,11 @@ impl Recorder {
 
     /// When `tick` has to be called if nothing else happens.
     fn next_tick(&self) -> Instant {
-        self.last_tick + self.pacer.interval
+        let check = self.last_tick + CHECK;
+        // A screen that does not change sends nothing, so repeating is up to
+        // the timer. It has to follow the schedule: a fixed time from now
+        // adds up every delay.
+        if self.capture_needed() && self.screen.latest.is_some() { check.min(self.pacer.repeat_at()) } else { check }
     }
 
     fn tick(&mut self, now: Instant) {
@@ -395,7 +407,7 @@ impl Recorder {
             self.screen.latest = self.screen.paused.take();
             self.screen.fresh = true;
         }
-        if self.pacer.due_for_repeat(now) {
+        if now >= self.pacer.repeat_at() {
             self.encode(now);
         }
     }

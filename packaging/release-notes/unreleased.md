@@ -24,6 +24,7 @@
 
 ### Fixed
 - Recordings and livestreams started with their sound a few frames ahead of the picture.
+- The picture jumped by 83 ms every 6 or 7 seconds while little moved on the screen.
 - A livestream whose connection breaks says so. It used to end without a word.
 - Sound that was not ready when Scythe started at login stayed off.
 - Replays saved after a recording had their sound seconds early.
