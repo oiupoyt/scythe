@@ -358,10 +358,26 @@ fn make_executable(path: &std::path::Path) -> Result<(), String> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("Cannot make {} executable: {}", path.display(), e))
 }
 
+/// Runs a downloaded program to see whether it works here. It may need
+/// libraries that this system does not have.
+#[cfg(target_os = "linux")]
+fn starts(program: &std::path::Path) -> Result<(), String> {
+    let output = std::process::Command::new(program).arg("--version").output().map_err(|e| e.to_string())?;
+    if output.status.success() && output.stdout.starts_with(b"scythe ") {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    Err(said.lines().next().map_or_else(|| output.status.to_string(), str::to_string))
+}
+
 /// Moves a downloaded program to where the old one is.
 #[cfg(target_os = "linux")]
 fn put_in_place(new: &std::path::Path, program: &std::path::Path) -> Result<(), String> {
     make_executable(new)?;
+    if let Err(why) = starts(new) {
+        let _ = std::fs::remove_file(new);
+        return Err(format!("The update does not start on this system, so nothing was changed: {}", why));
+    }
     std::fs::rename(new, program).map_err(|e| format!("Cannot replace {}: {}", program.display(), e))
 }
 
