@@ -26,6 +26,9 @@ pub(super) const OUTLINE: Color32 = Color32::from_rgb(104, 113, 128);
 /// Recording, being live, and errors, whatever the accent is.
 pub(super) const RED: Color32 = Color32::from_rgb(235, 60, 66);
 
+/// Sound at a good level.
+pub(super) const LEVEL: Color32 = Color32::from_rgb(34, 197, 94);
+
 /// The accents to choose from: config value, name, colour.
 pub(super) const ACCENTS: [(&str, &str, Color32); 8] = [
     ("nvidia", "NVIDIA green", Color32::from_rgb(118, 185, 0)),
