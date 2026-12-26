@@ -47,7 +47,7 @@ jobs:
             libpipewire-0.3-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev \
             libasound2-dev \
             mesa-vulkan-drivers libvulkan1 \
-            ffmpeg
+            ffmpeg xvfb dbus python3-dbus python3-gi
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -103,6 +103,9 @@ jobs:
 
       - name: Record, replay and stop without a GPU
         run: bash tests/e2e_mock.sh target/release/scythe
+
+      - name: Start in every kind of session
+        run: bash tests/launch.sh target/release/scythe
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
