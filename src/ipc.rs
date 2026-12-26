@@ -355,7 +355,21 @@ pub fn runtime_dir_from(xdg: Option<String>, uid: u32) -> std::path::PathBuf {
 
 #[cfg(unix)]
 pub fn runtime_dir() -> std::path::PathBuf {
-    runtime_dir_from(std::env::var("XDG_RUNTIME_DIR").ok(), unsafe { libc::getuid() })
+    let uid = unsafe { libc::getuid() };
+    let dir = runtime_dir_from(std::env::var("XDG_RUNTIME_DIR").ok(), uid);
+    // Systems without systemd or elogind have neither.
+    if dir.is_dir() { dir } else { private_dir(&std::env::temp_dir(), uid).unwrap_or(dir) }
+}
+
+/// A folder in `base` that only this user can use. None if someone else has
+/// taken its name.
+#[cfg(unix)]
+fn private_dir(base: &std::path::Path, uid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let dir = base.join(format!("scythe-{}", uid));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    let found = std::fs::symlink_metadata(&dir).ok()?;
+    (found.is_dir() && found.uid() == uid && found.mode() & 0o077 == 0).then_some(dir)
 }
 
 /// Largest IPC message accepted, in bytes. Commands and status replies are
@@ -441,6 +455,26 @@ mod tests {
     fn test_runtime_dir_prefers_xdg_and_falls_back_to_run_user() {
         assert_eq!(runtime_dir_from(Some("/tmp/rt".into()), 1000), std::path::PathBuf::from("/tmp/rt"));
         assert_eq!(runtime_dir_from(None, 1000), std::path::PathBuf::from("/run/user/1000"));
+    }
+
+    /// Without XDG_RUNTIME_DIR and /run/user the daemon could not open its
+    /// socket at all.
+    #[cfg(unix)]
+    #[test]
+    fn test_the_fallback_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("scythe-rt-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let uid = unsafe { libc::getuid() };
+        let made = private_dir(&base, uid);
+        let again = private_dir(&base, uid);
+        let open = made.clone().unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let shared = private_dir(&base, uid);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(made, again);
+        assert!(made.is_some());
+        assert_eq!(shared, None, "used a folder that others can write to");
     }
 
     fn reply_to(wire: &[u8]) -> Option<Reply> {
