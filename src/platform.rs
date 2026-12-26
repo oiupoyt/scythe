@@ -70,8 +70,12 @@ fn ensure_desktop_entry_in(home: &std::path::Path, system: &[std::path::PathBuf]
     let entry = home.join(&name);
     let present = std::fs::read_to_string(&entry).ok();
     let ours = present.as_ref().is_some_and(|text| text.contains(ENTRY_MARK));
-    if (present.is_some() && !ours) || (!ours && system.iter().any(|dir| dir.join(&name).exists())) {
+    if present.is_some() && !ours {
         return Ok(());
+    }
+    if system.iter().any(|dir| dir.join(&name).exists()) {
+        // The one in the home would come first, and hide it from menus.
+        return if ours { std::fs::remove_file(&entry) } else { Ok(()) };
     }
     // As the desktop entry specification has it: these are special inside
     // quotes, and the backslash once more in any value.
