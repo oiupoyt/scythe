@@ -29,7 +29,11 @@ use std::time::{Duration, Instant};
 type Outcome = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 pub fn run_daemon() -> Outcome {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
+    let outcome = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run());
+    // A compositor keeps binds of a program that ended.
+    #[cfg(target_os = "linux")]
+    crate::hotkey_binding::stop();
+    outcome
 }
 
 async fn run() -> Outcome {
@@ -50,8 +54,8 @@ async fn run() -> Outcome {
     unfinished::recover();
 
     let config = ScytheConfig::load();
-    crate::hyprland_binds::register_hyprland_binds(&config);
-    crate::hyprland_binds::spawn_hyprland_reload_watcher();
+    #[cfg(target_os = "linux")]
+    crate::hotkey_binding::start(&config, crate::client::act_in_background);
 
     let (requests_tx, requests) = bounded(32);
     let (shutdown_tx, shutdown) = bounded(1);

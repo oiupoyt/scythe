@@ -26,7 +26,8 @@ fn wait_for_shutdown_ack(ack: &Receiver<()>, limit: Duration) -> bool {
 /// Used by StopDaemon, SIGINT and SIGTERM.
 pub(super) fn shut_down(state: &DaemonState, recorder: &ShutdownSender, reason: &str) -> ! {
     println!("{}: finalizing recordings before exit...", reason);
-    crate::hyprland_binds::unregister_hyprland_binds();
+    #[cfg(target_os = "linux")]
+    crate::hotkey_binding::stop();
     finish_files(state, recorder);
     #[cfg(unix)]
     let _ = std::fs::remove_file(crate::ipc::get_socket_path());

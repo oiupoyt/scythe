@@ -299,26 +299,25 @@ Implemented in [`src/overlay/`](src/overlay/).
   - Rebuilt from scratch replicating the 1:1 visual architecture of `gpu-screen-recorder-ui` (`gsr-notify`).
   - Borderless, shadowless pitch-black (`#000000`) background card with zero rounding (`border-radius: 0`).
   - 4px vertical accent bar on left edge, left icon matching notification type, bold text label, and smooth 0.15s cubic ease-out sliding animation with automatic fade out.
-  - Hyprland window rules configured with `border_size = 0` and `no_shadow = true` to eliminate compositor-drawn borders.
 
 ---
 
 ## 10. Global Hotkeys & Window Hooks
 
-Implemented in [`src/hotkey.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/hotkey.rs) and [`src/hyprland_binds.rs`](file:///home/oiupoyt/my%20stuff%20yea/projects/scythe/src/hyprland_binds.rs).
+Implemented in `src/hotkey.rs` (what there is), `src/hotkey_binding/` (Linux), `src/hotkey_loop.rs` (Windows) and `src/controller/`. See `docs/hotkeys.md`.
 
 ### Keybind Registry:
 1. Open or close the overlay: `Alt+Z`
 2. Save the replay: `Ctrl+Shift+R`
-3. Start or stop recording: `Ctrl+Shift+F9`, or `Ctrl+Shift+F8`
+3. Start or stop recording: `Ctrl+Shift+F9`; pause it: `Ctrl+Shift+F8`
 4. Take a screenshot: `Ctrl+Shift+S`
 5. Show or hide the cursor: `Ctrl+Shift+F10`
 6. Mute the microphone: `Ctrl+Shift+M`
 7. Mute system sound: `Ctrl+Shift+N`
 
 ### Dispatch Strategies:
-1. **Hyprland Direct IPC**: Registers binds dynamically using `hyprctl keyword bind` to bypass Wayland global hotkey restrictions. Watches `hyprland.conf` modifications and auto-reapplies.
-2. **Universal Desktop**: Uses the `global-hotkey` crate for standard Windows and X11 hotkey registration.
+1. **Linux**: the daemon asks Hyprland, Sway, the GlobalShortcuts portal or X11, whichever the session has, and carries out what is pressed.
+2. **Windows**: `scythe --hotkeys` listens through the `global-hotkey` crate.
 
 ---
 

@@ -26,7 +26,6 @@ pub fn run(request: Request) -> Outcome {
         Request::Overlay => crate::overlay::run().map_err(Into::into),
         Request::HotkeyLoop => crate::hotkey_loop::run(),
         Request::Act(action) => act(action),
-        Request::ToggleStreaming => toggle_streaming(),
         Request::StartRecording => tell(Command::StartRecording, "RECORDING", "Recording started", ToastIcon::Record),
         Request::StopRecording => tell(Command::StopRecording, "RECORDING", &saved_to(), ToastIcon::Save),
         Request::SaveReplayLast(seconds) => {
@@ -54,6 +53,16 @@ pub fn run(request: Request) -> Outcome {
     }
 }
 
+/// Does what a hotkey is for, and returns at once.
+pub fn act_in_background(action: HotkeyAction) {
+    std::thread::spawn(move || {
+        println!("Hotkey: {}", action.label());
+        if let Err(e) = act(action) {
+            eprintln!("{}: {}", action.label(), e);
+        }
+    });
+}
+
 /// Does what a hotkey is for.
 pub fn act(action: HotkeyAction) -> Outcome {
     match action {
@@ -64,6 +73,10 @@ pub fn act(action: HotkeyAction) -> Outcome {
         HotkeyAction::SaveReplay => save_replay(),
         HotkeyAction::ToggleRecord => toggle_recording(),
         HotkeyAction::PauseRecord => toggle_pause(),
+        HotkeyAction::ToggleReplay => toggle_replay(),
+        HotkeyAction::SaveLastMinute => save_last(60),
+        HotkeyAction::SaveLastTenMinutes => save_last(600),
+        HotkeyAction::ToggleStream => toggle_streaming(),
         HotkeyAction::Screenshot => screenshot(),
         HotkeyAction::ToggleCursor => toggle_cursor(),
         HotkeyAction::MuteMic => toggle_mute("MICROPHONE", 0.60, |config| &mut config.mic_volume),
@@ -100,7 +113,7 @@ fn start_daemon(wait: bool) {
 }
 
 /// Starts the process that listens for hotkeys, unless one is running.
-/// Only Windows needs it: on Hyprland the compositor has the hotkeys.
+/// Only Windows needs it: on Linux the recorder listens.
 fn start_hotkey_loop() {
     #[cfg(target_os = "windows")]
     if !crate::hotkey_loop::is_running() {
@@ -126,6 +139,16 @@ fn saved_to() -> String {
 
 fn save_replay() -> Outcome {
     tell(Command::SaveReplay, "INSTANT REPLAY", &saved_to(), ToastIcon::Replay)
+}
+
+fn save_last(seconds: u32) -> Outcome {
+    tell(Command::SaveReplayLast(seconds), "INSTANT REPLAY", &saved_to(), ToastIcon::Replay)
+}
+
+fn toggle_replay() -> Outcome {
+    start_daemon(true);
+    let on = !query_status().is_ok_and(|status| status.is_replay_active);
+    tell(Command::SetReplay(on), "INSTANT REPLAY", if on { "Replay is on" } else { "Replay is off" }, ToastIcon::Replay)
 }
 
 fn toggle_recording() -> Outcome {

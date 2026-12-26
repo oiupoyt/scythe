@@ -12,18 +12,19 @@ path = "src/main.rs"
 crossbeam-channel = "0.5.16"
 ffmpeg-next = "9.1.0"
 ffmpeg-sys-next = "9.1.1"
-global-hotkey = "0.8.0"
 libc = "0.2.189"
 ringbuf = "0.5.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-tokio = { version = "1.53.1", features = ["rt", "macros", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1.53.1", features = ["rt", "macros", "rt-multi-thread", "signal", "sync", "time"] }
 dirs = "6.0.0"
 cpal = "0.18.2"
 egui = { version = "0.38.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
+# Checks that every hotkey can be written for Windows.
+global-hotkey = "0.8.0"
 # Renders the overlay without a display for the screenshot test.
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 
@@ -51,6 +52,7 @@ panic = "abort"
 strip = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+global-hotkey = "0.8.0"
 windows = { version = "0.58.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

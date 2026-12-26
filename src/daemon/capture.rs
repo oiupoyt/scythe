@@ -64,9 +64,15 @@ async fn open_screen(_config: &ScytheConfig, _state: &DaemonState) -> Result<Box
 }
 
 #[cfg(target_os = "linux")]
+fn is_hyprland() -> bool {
+    let set = |name: &str| std::env::var(name).unwrap_or_default();
+    !set("HYPRLAND_INSTANCE_SIGNATURE").is_empty() || set("XDG_CURRENT_DESKTOP").to_lowercase().contains("hyprland")
+}
+
+#[cfg(target_os = "linux")]
 async fn open_wayland(config: &ScytheConfig, state: &DaemonState) -> Result<Box<dyn FrameSource>, Failure> {
     use crate::capture::wayland::{PortalRequest, PortalSource, ShareError, WaylandCapture};
-    if crate::hyprland_binds::is_hyprland() {
+    if is_hyprland() {
         // Hyprland's part of the portal does not always start by itself.
         let _ = std::process::Command::new("systemctl").args(["--user", "start", "xdg-desktop-portal-hyprland"]).status();
     }
