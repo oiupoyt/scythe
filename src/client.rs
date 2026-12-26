@@ -65,7 +65,8 @@ pub fn act(action: HotkeyAction) -> Outcome {
             Ok(())
         }
         HotkeyAction::SaveReplay => save_replay(),
-        HotkeyAction::ToggleRecord | HotkeyAction::PauseRecord => toggle_recording(),
+        HotkeyAction::ToggleRecord => toggle_recording(),
+        HotkeyAction::PauseRecord => toggle_pause(),
         HotkeyAction::Screenshot => screenshot(),
         HotkeyAction::ToggleCursor => toggle_cursor(),
         HotkeyAction::MuteMic => toggle_mute("MICROPHONE", 0.60, |config| &mut config.mic_volume),
@@ -149,6 +150,15 @@ fn toggle_recording() -> Outcome {
     } else {
         tell(Command::StartRecording, "RECORDING", "Recording started", ToastIcon::Record)
     }
+}
+
+fn toggle_pause() -> Outcome {
+    let (done, icon) = if query_status().is_ok_and(|status| status.is_paused) {
+        ("Recording resumed", ToastIcon::Record)
+    } else {
+        ("Recording paused", ToastIcon::Info)
+    };
+    tell(Command::TogglePause, "RECORDING", done, icon)
 }
 
 fn toggle_streaming() -> Outcome {

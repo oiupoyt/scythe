@@ -172,6 +172,8 @@ impl DaemonState {
             is_streaming: streaming.is_some(),
             streaming_duration_sec: streaming.unwrap_or(0),
             problem: self.problem(),
+            is_paused: false,
+            replay_buffered_sec: 0,
         }
     }
 }
