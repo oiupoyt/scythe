@@ -7,9 +7,11 @@
 # With Xvfb installed it runs on a private Xvfb: no window manager and no
 # compositor, as on a bare X server. Without it, in a private headless KWin
 # with XWayland, which adds both, plus a nested rootful Xwayland for the bare
-# case. Nothing reaches the user's session: every display is used only once
-# its lock file shows it belongs to a server this script started, and the
-# script refuses to run otherwise. XTEST input does not reach clients of
+# case. Nothing reaches the user's session. With bubblewrap it runs in a
+# sandbox with its own /tmp, /run, network, IPC and process namespaces, where
+# no live display is even visible. Inside it as well as without it, every
+# display is used only once its lock file shows it belongs to a server this
+# script started, and the script refuses to run otherwise. XTEST input does not reach clients of
 # KWin's own Xwayland, so the input checks run on the other servers.
 #
 # Needs python3 and libX11, libXext, libXtst and libXi. The layout checks need
@@ -35,6 +37,18 @@ if [ "${1:-}" != --inside ]; then
     BIN=$(readlink -f "${1:?usage: tests/overlay_x11.sh path/to/scythe}")
     [ -x "$BIN" ] || { echo "not executable: $BIN"; exit 2; }
     command -v python3 >/dev/null || { echo "missing tool: python3"; exit 2; }
+    # /tmp and its X11 socket folder as the system makes them: X servers only
+    # put their sockets in a folder that is there.
+    SANDBOX=(bwrap --dev-bind / / --perms 1777 --tmpfs /tmp --perms 1777 --dir /tmp/.X11-unix --tmpfs /run --proc /proc
+        --unshare-net --unshare-ipc --unshare-pid --die-with-parent)
+    if [ -z "${SCYTHE_X11_SANDBOX:-}" ]; then
+        if command -v bwrap >/dev/null && "${SANDBOX[@]}" true 2>/dev/null; then
+            # The binary and this script may be under the /tmp the sandbox hides.
+            exec "${SANDBOX[@]}" --ro-bind "$BIN" /run/scythe-test/scythe --ro-bind "$(readlink -f "$0")" /run/scythe-test/overlay_x11.sh \
+                --setenv SCYTHE_X11_SANDBOX 1 bash /run/scythe-test/overlay_x11.sh /run/scythe-test/scythe
+        fi
+        echo "NOTE  no working bubblewrap: the displays are checked by pid only"
+    fi
     T=$(mktemp -d /tmp/scythe-overlay-x11.XXXXXX)
     chmod 700 "$T"
     mkdir -p "$T/home"
@@ -48,7 +62,7 @@ if [ "${1:-}" != --inside ]; then
     trap cleanup EXIT
     trap 'exit 1' INT TERM
     if command -v Xvfb >/dev/null; then
-        N=90
+        N=70
         while [ -e "/tmp/.X11-unix/X$N" ] || [ -e "/tmp/.X$N-lock" ]; do N=$((N + 1)); done
         setsid Xvfb ":$N" -screen 0 1920x1080x24 -nolisten tcp > "$T/server.log" 2>&1 & SERVER=$!
         for _ in $(seq 100); do [ -e "/tmp/.X11-unix/X$N" ] && break; sleep 0.05; done
@@ -283,6 +297,20 @@ elif cmd == "state":
     wm = prop(w, "WM_STATE", atom("WM_STATE"))
     net = [x.XGetAtomName(d, a).decode() for a in prop(w, "_NET_WM_STATE", 4)]
     print(f"wm_state {wm[0] if wm else 0} {' '.join(net)}")
+elif cmd == "activate":
+    # Asks the window manager to focus a window, as a pager would; without one, focuses it directly.
+    w = window_arg(args[0])
+    event = (C.c_long * 24)()
+    C.memmove(C.addressof(event), (C.c_int * 1)(33), 4)  # ClientMessage
+    class Message(C.Structure):
+        _fields_ = [("type", C.c_int), ("serial", ulong), ("send_event", C.c_int), ("display", vp), ("window", ulong),
+                    ("message_type", ulong), ("format", C.c_int), ("l", C.c_long * 5)]
+    m = Message.from_buffer(event)
+    m.window, m.message_type, m.format = w, atom("_NET_ACTIVE_WINDOW"), 32
+    m.l[0], m.l[1] = 2, 0
+    sig(x, "XSendEvent", [vp, ulong, C.c_int, C.c_long, vp])(d, root, 0, 0x100000 | 0x80000, C.addressof(event))
+    x.XSetInputFocus(d, w, 2, 0)
+    sync()
 elif cmd == "focus":
     focus, revert = ulong(), C.c_int()
     x.XGetInputFocus(d, C.byref(focus), C.byref(revert))
@@ -369,12 +397,12 @@ PY
 session_checks() {
     local WM=$1 COMPOSITED=$2 NAME=$3
     echo "-- $NAME"
-    P game > "$T/game-$NAME.log" & local GAME_PID=$!
+    python3 "$T/x.py" game > "$T/game-$NAME.log" & local GAME_PID=$!
     wait_for "$T/game-$NAME.log" '^0x' 1 10 || { fail "$NAME: the stand-in game did not start"; return; }
     local GAME; GAME=$(head -1 "$T/game-$NAME.log")
     read -r GX GY < <(P centre "$GAME")
-    P raw masters > "$T/raw-masters-$NAME.log" & local RM=$!
-    P raw all > "$T/raw-all-$NAME.log" & local RA=$!
+    python3 "$T/x.py" raw masters > "$T/raw-masters-$NAME.log" & local RM=$!
+    python3 "$T/x.py" raw all > "$T/raw-all-$NAME.log" & local RA=$!
     wait_for "$T/raw-masters-$NAME.log" listening 1 && wait_for "$T/raw-all-$NAME.log" listening 1
     start_overlay "$NAME"
 
@@ -386,7 +414,11 @@ session_checks() {
     if [ "$(count "$T/raw-masters-$NAME.log" 'button down')" -lt 1 ] || [ "$(count "$T/game-$NAME.log" 'game click')" -lt 1 ]; then
         INPUT=0
         skip "$NAME: XTEST input does not reach X11 windows here, so the input checks are left to the other servers"
+        # KWin routes XTEST through its own input, where the click lands on
+        # nothing and takes the focus from the game. Give it back.
+        P activate "$GAME"; sleep 0.5
     fi
+    [ "$(P focus)" = "$GAME" ] || fail "$NAME: the stand-in game does not have the focus before the overlay opens: $(P focus)"
 
     show || { fail "$NAME: the overlay did not show"; kill "$O" "$GAME_PID" "$RM" "$RA" 2>/dev/null; return; }
     P windows | grep -q "^$MAIN .*depth 32 override_redirect 1" && pass "$NAME: an override-redirect window with alpha" \
@@ -512,7 +544,7 @@ session_checks() {
             || fail "$NAME: fallback window: $state, focus $(P focus)"
         if [ "$INPUT" = 1 ]; then P key 9; sleep 0.6; else hide; fi
         ! P windows | grep -q "^$MAIN " && pass "$NAME: the fullscreen window closes" || fail "$NAME: the fullscreen window did not close"
-        P game > "$T/game2-$NAME.log" & GAME_PID=$!
+        python3 "$T/x.py" game > "$T/game2-$NAME.log" & GAME_PID=$!
         wait_for "$T/game2-$NAME.log" '^0x' 1 10
     fi
 
@@ -533,7 +565,7 @@ session_checks() {
 # middle of a request. The watchdog has to end the overlay.
 watchdog_check() {
     local SERVER_PID=$1 NAME=$2
-    P game > "$T/game-w.log" & local GAME_PID=$!
+    python3 "$T/x.py" game > "$T/game-w.log" & local GAME_PID=$!
     wait_for "$T/game-w.log" '^0x' 1 10
     start_overlay "$NAME-watchdog"
     show
@@ -561,7 +593,7 @@ case "$KIND" in
         ;;
     kwin)
         session_checks 1 1 xwayland
-        N=90
+        N=70
         while [ -e "/tmp/.X11-unix/X$N" ] || [ -e "/tmp/.X$N-lock" ]; do N=$((N + 1)); done
         Xwayland ":$N" -geometry 1920x1080 > "$T/rootful.log" 2>&1 & ROOTFUL=$!
         for _ in $(seq 100); do [ -e "/tmp/.X11-unix/X$N" ] && break; sleep 0.05; done
