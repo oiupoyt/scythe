@@ -163,9 +163,8 @@ pub fn start(config: &ScytheConfig, on_press: impl Fn(HotkeyAction) + Send + Syn
     let sender = messages.clone();
     let open = move || open_first(methods(is_wayland()), |method| {
         let opened = open(method, &on_press, &sender);
-        match &opened {
-            Ok(_) => println!("Hotkeys: using {:?}", method),
-            Err(e) => println!("Hotkeys: not {:?}: {}", method, e),
+        if opened.is_ok() {
+            println!("Hotkeys: using {:?}", method);
         }
         opened
     });

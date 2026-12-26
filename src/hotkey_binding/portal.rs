@@ -366,6 +366,9 @@ mod tests {
     }
 
     type Shortcuts<'a> = Vec<(String, HashMap<String, Value<'a>>)>;
+    type Options = HashMap<String, OwnedValue>;
+    /// Session, hotkeys, window and options.
+    type BindCall<'a> = (ObjectPath<'a>, Vec<(String, Options)>, String, Options);
 
     impl Fake {
         fn new(bus: &Bus, user: User) -> Self {
@@ -446,7 +449,7 @@ mod tests {
             }
             "BindShortcuts" => {
                 let body = message.body();
-                let (_, wanted, _, options): (ObjectPath, Vec<(String, HashMap<String, OwnedValue>)>, String, HashMap<String, OwnedValue>) = body.deserialize().unwrap();
+                let (_, wanted, _, options) = body.deserialize::<BindCall>().unwrap();
                 let wanted: Vec<_> = wanted.into_iter().map(|(id, info)| (id, token(&info, "preferred_trigger"))).collect();
                 seen.lock().unwrap().asked.push(wanted.clone());
                 let bound: Shortcuts = wanted

@@ -251,6 +251,8 @@ mod tests {
         /// What it does, as Hyprland lists it.
         does: String,
         description: String,
+        /// The keys as written. `hl.unbind` looks for nothing else.
+        written: String,
     }
 
     #[derive(Default)]
@@ -287,18 +289,18 @@ mod tests {
             if code.starts_with("return") {
                 return "ok".into();
             }
-            let (modifiers, key) = read_keys(&texts[0].split('+').map(str::trim).collect::<Vec<_>>());
             if code.contains("hl.unbind(") {
-                self.binds.retain(|b| (b.modifiers, b.key.to_lowercase()) != (modifiers, key.to_lowercase()));
+                self.binds.retain(|bind| !texts.iter().any(|text| as_compared(text) == as_compared(&bind.written)));
                 return "ok".into();
             }
+            let (modifiers, key) = read_keys(&texts[0].split('+').map(str::trim).collect::<Vec<_>>());
             assert!(code.starts_with("hl.bind("), "unexpected Lua: {}", code);
             if code.contains("hl.dsp.event(") && !self.events {
                 return "error: attempt to call a nil value (field 'event')".into();
             }
             let kind = if code.contains("hl.dsp.event(") { "event" } else { "exec_cmd" };
             let description = texts.get(2).unwrap_or(&"").to_string();
-            self.binds.push(Bind { modifiers, key, does: format!("{} {}", kind, texts[1]), description });
+            self.binds.push(Bind { modifiers, key, does: format!("{} {}", kind, texts[1]), description, written: texts[0].into() });
             "ok".into()
         }
 
@@ -310,11 +312,16 @@ mod tests {
             match kind {
                 "unbind" => self.binds.retain(|b| (b.modifiers, b.key.to_lowercase()) != (modifiers, key.to_lowercase())),
                 "bindd" if fields[3] == "event" && !self.events => return "Invalid dispatcher, requested \"event\" does not exist".into(),
-                "bindd" => self.binds.push(Bind { modifiers, key, does: format!("{} {}", fields[3], fields[4]), description: fields[2].into() }),
+                "bindd" => self.binds.push(Bind { modifiers, key, does: format!("{} {}", fields[3], fields[4]), description: fields[2].into(), written: String::new() }),
                 other => return format!("no such keyword: {}", other),
             }
             "ok".into()
         }
+    }
+
+    /// Hyprland ignores case and spaces when it compares keys.
+    fn as_compared(keys: &str) -> String {
+        keys.to_lowercase().replace(' ', "")
     }
 
     fn read_keys(keys: &[&str]) -> (u16, String) {
@@ -382,7 +389,7 @@ mod tests {
     }
 
     fn foreign(modifiers: u16, key: &str, description: &str) -> Bind {
-        Bind { modifiers, key: key.into(), does: "exec_cmd".into(), description: description.into() }
+        Bind { modifiers, key: key.into(), does: "exec_cmd".into(), description: description.into(), written: format!("{} + {}", modifiers, key) }
     }
 
     #[test]
@@ -447,17 +454,31 @@ mod tests {
         assert_eq!(fake.binds().len(), 2);
     }
 
-    /// People bind Scythe's commands in their own config too. Both binds on
-    /// one key would start a recording and stop it again.
+    /// People bind Scythe's commands in their own config too, and write the
+    /// keys their own way. Both binds on one key would start a recording and
+    /// stop it again.
     #[test]
     fn test_a_bind_for_scythe_in_the_users_config_is_replaced() {
-        let theirs = foreign(5, "F9", "scythe: Toggle normal recording");
-        let fake = Fake::new("hypr-own", Compositor { binds: vec![theirs], ..lua() });
+        for written in ["CONTROL + SHIFT + F9", "ctrl+shift+f9", "SHIFT + CTRL + F9"] {
+            let theirs = Bind { written: written.into(), ..foreign(5, "F9", "scythe: Toggle normal recording") };
+            let fake = Fake::new("hypr-own", Compositor { binds: vec![theirs], ..lua() });
+            let (mut binder, _presses) = fake.open();
+            assert_eq!(refused(binder.bind(&[hotkey(HotkeyAction::ToggleRecord, "Ctrl+Shift+F9")])), [], "written {}", written);
+            let does: Vec<_> = fake.binds().into_iter().map(|bind| bind.does).collect();
+            assert_eq!(does, ["event scythe:record"], "written {}", written);
+        }
+    }
+
+    /// Hyprland takes keys written in ways nobody can guess. The hotkey does
+    /// not work then, and must not count as bound.
+    #[test]
+    fn test_a_bind_that_cannot_be_replaced_is_reported() {
+        let theirs = Bind { written: "code:75 + CTRL + SHIFT".into(), ..foreign(5, "F9", "scythe: record") };
+        let fake = Fake::new("hypr-stuck", Compositor { binds: vec![theirs.clone()], ..lua() });
         let (mut binder, _presses) = fake.open();
-        assert_eq!(refused(binder.bind(&[hotkey(HotkeyAction::ToggleRecord, "Ctrl+Shift+F9")])), []);
-        let binds = fake.binds();
-        assert_eq!(binds.len(), 1, "one press does two things: {:?}", binds);
-        assert_eq!(binds[0].does, "event scythe:record");
+        let refused = refused(binder.bind(&[hotkey(HotkeyAction::ToggleRecord, "Ctrl+Shift+F9")]));
+        assert_eq!(refused.iter().map(|(action, _)| *action).collect::<Vec<_>>(), [HotkeyAction::ToggleRecord]);
+        assert_eq!(fake.binds(), [theirs]);
     }
 
     #[test]
